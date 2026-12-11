@@ -24,7 +24,15 @@ blender --background --python-exit-code 1 --python assets/source/ak47/build.py
 
 The [exporter](../assets/source/ak47/build.py) checks the authored marks and glove finish, then installs `ak47.glb` and provenance under `apps/client/public/assets/models/weapons/ak47-next/`. Its `--blend` option selects the input scene. The output still goes to the runtime asset directory.
 
-Rebuilding the authored clip requires its original v1 scene. The checked-in scene already contains the upgrade and the authoring script rejects it as input.
+For a reload edit, bake the clip from the finished scene in a headless process, then run the exporter above. A scratch output path is useful for comparing the motion before installing it.
+
+```sh
+blender --background --python-exit-code 1 --python assets/source/ak47/viewmodel_v2.py -- --reload-only --out assets/source/ak47/ak47.blend
+```
+
+Both magazines use the same hand placement and joint angles in the grip calibration. The left cuff enters from the lower left. The back of the glove faces the player as the fingers curl around one edge and the thumb closes against the other. The reload bake evaluates the arm against the authored rifle presentation and preserves the magazine visibility keys when the gameplay marks match. [Grip calibration](../assets/source/ak47/grips/reload-fit.json)
+
+Rebuilding the original mesh, finish and rig starts from the v1 scene.
 
 1. In a shallow checkout missing the v1 revision, run `git fetch --depth=1 origin 828ad9c88762b0303a7a7a62b0c43bc19ddaf443`. Extract the source into a separate scratch directory with `git show 828ad9c:assets/source/ak47/ak47.blend > /path/to/scratch/v1.blend`.
 2. Run [viewmodel_v2.py](../assets/source/ak47/viewmodel_v2.py) with headless Blender and `-- --in <scratch-v1.blend> --out assets/source/ak47/ak47.blend`. It uses the [grip data](../assets/source/ak47/grips/) and [hand pose calibration](../assets/source/ak47/hand_pose.py).
@@ -36,4 +44,4 @@ The Python tools parse TypeScript literals for `AK47_RELOAD_DURATION_S`, `AK47_R
 
 Run the relevant weapon unit tests and both focused browser specs. The viewmodel spec measures thumb contact, magazine visibility, glove intersection, trigger framing and cancel/restart continuity. Listen to shots, reload interruptions and ambient balance after audio edits. These specs run outside the CI smoke subset. [Viewmodel spec](../apps/client/playwright/weapon-viewmodel.spec.ts) · [Audio spec](../apps/client/playwright/weapon-audio.spec.ts) · [Test commands](development.md#focused-browser-checks)
 
-The reload thumb-wrap test fails for the asset at `17e4376`. Across 38 sampled poses, 0% of the measured thumb-pad vertices came within 2 mm of the held magazine. The test requires at least 20%. Recheck this assertion when changing the grip.
+The held-thumb check samples 38 poses on the exported glove. It checks pad contact within 2 mm, joint bends in the game camera and whether the magazine fills the opening between the thumb and index finger. The camera checks cover the dorsal knuckles, wrist direction and thumb opposition. The game-camera pose is based on the Tarkov and Sandstorm clips at 0:32 and 0:52 in the supplied animation reference. The collision check samples the moving glove at 240 Hz. [Animation reference](https://www.youtube.com/watch?v=fS3e7FXFTCQ&t=32s)

@@ -123,7 +123,11 @@ async function installGloveProbe(): Promise<void> {
     }
     return best;
   };
-  (window as unknown as { __gloveProbe: unknown }).__gloveProbe = { solids, penetration, nearest };
+  const insideDepth = (list: Solid[], world: import("three").Vector3) => Math.max(0, ...list.map((solid) => {
+    const point = solid.mesh.worldToLocal(world.clone());
+    return Math.abs(winding(solid, point.x, point.y, point.z)) >= .5 ? depthOf(solid, point) : 0;
+  }));
+  (window as unknown as { __gloveProbe: unknown }).__gloveProbe = { solids, penetration, nearest, insideDepth };
 }
 
 /** Glove vertices may sit this far inside a magazine: cloth resting on its ribs, not a finger through it. */
@@ -287,7 +291,7 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
       hold.spareMaxRotationDeg = Math.max(hold.spareMaxRotationDeg, r.quaternion.angleTo(reference.quaternion) * 180 / Math.PI);
       hold.spareMinScale = Math.min(hold.spareMinScale, worldScale(spare));
     }
-    let maxArmStepDeg = 0, maxDigitDisplacement = 0, maxBoltTravel = 0;
+    let maxArmStepDeg = 0, maxDigitStepDeg = 0, maxDigitDisplacement = 0, maxBoltTravel = 0;
     // From the hook to the end one magazine is always at full size: the swap
     // at the latch must not blink at any sampled time between frames.
     let minSeatedScale = Infinity;
@@ -301,14 +305,18 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
       if (!/^L_(?:f_|thumb)/.test(bone.name)) return [];
       const parent = skeleton.bones.indexOf(bone.parent as Bone);
       const local = skeleton.boneInverses[parent]!.clone().multiply(skeleton.boneInverses[index]!.clone().invert());
-      return [{ bone, position: new Vector3().setFromMatrixPosition(local) }];
+      return [{ bone, position: new Vector3().setFromMatrixPosition(local), previousRotation: bone.quaternion.clone() }];
     }));
     const armBones = ["L_upper_arm", "L_forearm", "L_forearm001", "SupportHand"].filter((name) => scene.getObjectByName(name));
     const previous = new Map<string, import("three").Quaternion>();
     for (let frame = 0; frame <= Math.round(duration * 120); frame++) {
       at(frame / 120);
       maxBoltTravel = Math.max(maxBoltTravel, Math.abs(bolt.position.x - rest.bolt));
-      for (const { bone, position } of digitRest) maxDigitDisplacement = Math.max(maxDigitDisplacement, bone.position.distanceTo(position));
+      for (const { bone, position, previousRotation } of digitRest) {
+        maxDigitDisplacement = Math.max(maxDigitDisplacement, bone.position.distanceTo(position));
+        if (frame > 0) maxDigitStepDeg = Math.max(maxDigitStepDeg, bone.quaternion.angleTo(previousRotation) * 180 / Math.PI);
+        previousRotation.copy(bone.quaternion);
+      }
       for (const name of armBones) {
         const bone = get(name);
         const rotation = rig.getWorldQuaternion(rig.quaternion.clone()).invert().multiply(bone.getWorldQuaternion(bone.quaternion.clone()));
@@ -417,7 +425,7 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
     return {
       packageScale, marks, duration, clip, provenance: { animations: provenance.animations, clips: provenance.reload?.clips, audioMarks: provenance.reload?.audioMarks },
       rest, readyGrip, foreEndFingerGaps, fired, frozen, paused, lowFpsBolt, flashEnded, reloadWeight, start, end, windows, hold,
-      maxBoltTravel, minSeatedScale, partialScale, midSwap, afterLatch, armBones, maxArmStepDeg, maxDigitDisplacement, wrists,
+      maxBoltTravel, minSeatedScale, partialScale, midSwap, afterLatch, armBones, maxArmStepDeg, maxDigitStepDeg, maxDigitDisplacement, wrists,
       firstSequence, caseTravel, caseExpired, resetSequence, beforeCameraKick, afterCameraKick, finalRound, socketParent,
       texturedMaterials: [...texturedMaterials].sort(), detailTextures, handContactOcclusion, persistentOcclusion: persistentOcclusion.sort(), armTriangles,
     };
@@ -486,6 +494,8 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
   }
   expect(result.armBones).toContain("SupportHand");
   expect(result.maxArmStepDeg, "no arm bone jumps between 120 Hz frames").toBeLessThan(10);
+  // The previous clip snapped the thumb base 18 degrees and the index joint 34 degrees in one authored frame.
+  expect(result.maxDigitStepDeg, "no finger joint snaps between 120 Hz frames").toBeLessThan(15);
   expect(result.maxDigitDisplacement, "digit joints must not translate from their bind positions").toBeLessThan(.000001);
   expect(result.wrists.maxScaleError).toBeLessThan(.001);
   expect(result.wrists.maxShear).toBeLessThan(.001);
@@ -714,6 +724,7 @@ const THUMB_HINGE = [.32, 0, -.948] as const;
 const HELD_THUMB = {
   ipMinDeg: 30, mcpMinDeg: 15, sideBendMaxDeg: 15, distalPadMaxM: .002, padSideMinShare: .2, proximalMaxM: .003, tipBehindRearMaxM: .002,
   screenIpMinDeg: 35, screenMcpMinDeg: 20, ringMagazineMinShare: .8,
+  dorsalFacingMin: .25, knucklePixelsMin: 100, cuffRightMin: .1, cuffUpMin: .1, opposedDepthMinM: .003,
 };
 
 type RingFrame = { minX: number; maxX: number; minY: number; maxY: number; minDepth: number; maxDepth: number };
@@ -794,7 +805,11 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
     const threeUrl = "/node_modules/.vite/deps/three.js";
     const { MeshBasicMaterial, PerspectiveCamera, Quaternion, Vector3, WebGLRenderer } = await import(threeUrl);
     type V3 = import("three").Vector3;
-    type Probe = { solids(root: Object3D): unknown[]; nearest(solids: unknown[], world: V3): number };
+    type Probe = {
+      solids(root: Object3D): unknown[];
+      nearest(solids: unknown[], world: V3): number;
+      insideDepth(solids: unknown[], world: V3): number;
+    };
     const probe = (window as unknown as { __gloveProbe: Probe }).__gloveProbe;
     const vm = createAk47ViewModel();
     await vm.load();
@@ -877,11 +892,17 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
       // The left glove and its trims are the meshes skinned to the left skeleton
       // (SupportHand and the L_ bones); the right hand has its own skin.
       const leftHand = mesh.isSkinnedMesh && mesh.skeleton.bones.some((bone) => bone.name === "L_thumb01");
-      mesh.material = new MeshBasicMaterial({ color: magazine ? 0x00ff00 : leftHand ? 0xff0000 : 0x0000ff });
+      const material = new MeshBasicMaterial({ color: magazine ? 0x00ff00 : leftHand ? 0xff0000 : 0x0000ff });
+      // Magenta still counts as hand in the ring test and isolates the dorsal knuckle guard.
+      if (mesh.name === "Moulded_knuckle_guard") material.color.setHex(0xff00ff);
+      mesh.material = material;
     });
     const boneNamed = (name: string) => skeleton.bones.find((bone) => bone.name === name)!;
     const thumbChain = [...thumb, scene.getObjectByName("GripContact_thumb")!];
     const indexChain = [scene.getObjectByName("GripContact_f_index")!, ...["L_f_index03", "L_f_index02", "L_f_index01"].map(boneNamed)];
+    const fingers = ["index", "middle", "ring", "pinky"];
+    const knuckles = fingers.map((finger) => boneNamed(`L_f_${finger}01`));
+    const wrist = boneNamed("SupportHand");
     // Pixel coordinates with y up, matching readPixels rows.
     const toScreen = (object: Object3D) => {
       const ndc = object.getWorldPosition(new Vector3()).project(vm.viewModelCamera);
@@ -904,7 +925,18 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
     };
     const gameView = () => {
       renderer.render(scene, vm.viewModelCamera);
-      renderer.getContext().readPixels(0, 0, W, H, renderer.getContext().RGBA, renderer.getContext().UNSIGNED_BYTE, pixels);
+      const gl = renderer.getContext();
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      // In a left hand, wrist-to-knuckles crossed with index-to-little-finger points out of the back of the hand.
+      const row = knuckles.map((bone) => bone.getWorldPosition(new Vector3()));
+      const center = row.reduce((sum, point) => sum.add(point), new Vector3()).divideScalar(row.length);
+      const dorsal = center.clone().sub(wrist.getWorldPosition(new Vector3())).cross(row[3]!.clone().sub(row[0]!)).normalize();
+      const eye = vm.viewModelCamera.getWorldPosition(new Vector3()).sub(center).normalize();
+      const wristScreen = toScreen(wrist), centerScreen = center.clone().project(vm.viewModelCamera);
+      const dx = (centerScreen.x + 1) * W / 2 - wristScreen[0], dy = (centerScreen.y + 1) * H / 2 - wristScreen[1];
+      const length = Math.max(1, Math.hypot(dx, dy));
+      let knucklePixels = 0;
+      for (let i = 0; i < pixels.length; i += 4) if (pixels[i] === 255 && pixels[i + 2] === 255) knucklePixels++;
       const thumbScreen = thumbChain.map(toScreen), indexScreen = indexChain.map(toScreen);
       // The ring: thumb from its CMC to its tip, across to the index tip, down
       // the index to its MCP and back across the thumb-index web.
@@ -927,6 +959,7 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
       return {
         screenMcpDeg: screenTurn(thumbScreen[0]!, thumbScreen[1]!, thumbScreen[2]!),
         screenIpDeg: screenTurn(thumbScreen[1]!, thumbScreen[2]!, thumbScreen[3]!),
+        dorsalFacing: dorsal.dot(eye), knucklePixels, cuffRight: dx / length, cuffUp: dy / length,
         ring: count, ringMagazineShare: seen >= 50 ? count.magazine / seen : 1,
         ringFrame: {
           minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys),
@@ -946,11 +979,14 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
       return list;
     });
     const world = ({ mesh, vertex }: { mesh: SkinnedMesh; vertex: number }) => mesh.getVertexPosition(vertex, new Vector3()).applyMatrix4(mesh.matrixWorld);
-    const samples = times.map((seconds) => {
+    const poseAt = (seconds: number) => {
       vm.reset();
       vm.setAmmoState({ mag: 12, reserve: 90, reloading: true, reloadT01: seconds / duration });
       vm.updateFromMainCamera(camera, .1);
       vm.updateFromMainCamera(camera, .1);
+    };
+    const samples = times.map((seconds) => {
+      poseAt(seconds);
       const head = thumb.map((bone) => bone.getWorldPosition(new Vector3()));
       const turn = thumb.map((bone) => bone.getWorldQuaternion(new Quaternion()));
       const metacarpal = head[1]!.clone().sub(head[0]!).normalize(), proximalAxis = head[2]!.clone().sub(head[1]!).normalize();
@@ -980,13 +1016,33 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
         ...gameView(),
       };
     });
+    // The thumb may sit along the lower contour. Verify the deformed thumb pad and a
+    // curled fingertip contact opposite surfaces with solid magazine between them.
+    const fingerTips = fingers.map((finger) => skinned(`L_f_${finger}03`));
+    const thumbPad = distal.filter((_, i) => padSide[i]);
+    const contactCenter = (vertices: typeof distal, solids: unknown[]) => {
+      const contact = vertices.map(world).filter((point) => probe.nearest(solids, point) <= .003);
+      if (contact.length < 5) return null;
+      return contact.reduce((sum, point) => sum.add(point), new Vector3()).divideScalar(contact.length);
+    };
+    const opposition = [.40, .88, marks.latch!].map((seconds) => {
+      poseAt(seconds);
+      const held = shells.find(({ root }) => shown(root))!;
+      const thumbCenter = contactCenter(thumbPad, held.solids);
+      const depths = fingerTips.map((vertices) => {
+        const tipCenter = contactCenter(vertices, held.solids);
+        return thumbCenter && tipCenter ? probe.insideDepth(held.solids, tipCenter.lerp(thumbCenter, .5)) : 0;
+      });
+      return { seconds, depth: Math.max(...depths) };
+    });
     vm.dispose();
     renderer.dispose();
-    return { alongBone, padOffHingeSideDeg, distalCount: distal.length, padSideCount: padSide.filter(Boolean).length, proximalCount: proximal.length, samples, windows };
+    return { alongBone, padOffHingeSideDeg, distalCount: distal.length, padSideCount: padSide.filter(Boolean).length, proximalCount: proximal.length, samples, windows, opposition };
   }, { hingeArray: [...THUMB_HINGE] as [number, number, number] });
   const r = (value: number, digits = 1) => +value.toFixed(digits);
   console.info("Reload held thumb:", JSON.stringify({
     alongBoneDeg: r(result.alongBone, 3), padOffHingeSideDeg: r(result.padOffHingeSideDeg), distal: result.distalCount, padSide: result.padSideCount, proximal: result.proximalCount,
+    opposition: result.opposition,
     samples: result.samples.map((s) => `${s.seconds} ${s.magazine}: mcp ${r(s.mcpDeg)} (side ${r(s.mcpSideDeg)}) ip ${r(s.ipDeg)} (side ${r(s.ipSideDeg)}) distal ${r(s.distalMin * 1000, 2)} mm, ${r(s.distalShare * 100)}% <= 2 mm, pad side ${r(s.padSideShare * 100)}%; proximal ${r(s.proximalMin * 1000, 2)} mm; tip ${r(s.tipBehindRear * 1000)} mm behind rear edge; screen mcp ${s.screenMcpDeg === null ? "out of frame" : r(s.screenMcpDeg)} ip ${s.screenIpDeg === null ? "out of frame" : r(s.screenIpDeg)}; ring magazine ${r(s.ringMagazineShare * 100)}% ${JSON.stringify(s.ring)}`),
   }));
   console.info("Reload held thumb ring, top-left pixels (thumb CMC, MCP, IP, tip, index tip, DIP, PIP, MCP):", JSON.stringify(result.samples.map((s) => [s.seconds, s.ringScreen])));
@@ -1014,6 +1070,16 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
     expect.soft(s.tipBehindRear, `thumb tip behind the magazine's rear edge at ${at}`).toBeLessThanOrEqual(HELD_THUMB.tipBehindRearMaxM);
     if (s.screenIpDeg !== null) expect.soft(s.screenIpDeg, `game-camera thumb IP bend (L_thumb02-03 to L_thumb03-tip) at ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.screenIpMinDeg);
     if (s.screenMcpDeg !== null) expect.soft(s.screenMcpDeg, `game-camera thumb MCP bend (L_thumb01-02 to L_thumb02-03) at ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.screenMcpMinDeg);
+  }
+  for (const s of result.samples.filter((sample) => fullyObservedRing(sample.ringFrame))) {
+    const at = `at ${s.seconds} s (${s.magazine})`;
+    expect.soft(s.dorsalFacing, `back of the left hand faces the camera ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.dorsalFacingMin);
+    expect.soft(s.knucklePixels, `visible left knuckle guard pixels ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.knucklePixelsMin);
+    expect.soft(s.cuffRight, `knuckle row is to the right of the wrist ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.cuffRightMin);
+    expect.soft(s.cuffUp, `knuckle row is above the wrist ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.cuffUpMin);
+  }
+  for (const { seconds, depth } of result.opposition) {
+    expect.soft(depth, `magazine depth between contacting thumb and fingertip at ${seconds} s`).toBeGreaterThanOrEqual(HELD_THUMB.opposedDepthMinM);
   }
   expect(heldRingFailures(result.samples, result.windows)).toEqual([]);
 });
