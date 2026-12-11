@@ -12,9 +12,9 @@ export const AK47_RELOAD_DURATION_S = 1.7;
 export const AK47_RELOAD_MARKS = Object.freeze({
   /** Support hand starts leaving the handguard; the rifle begins its cant. */
   leaveHandguard: 0.0,
-  /** Hand closes on the seated magazine (index on the front edge, thumb onto the paddle). */
+  /** Support hand reaches its grasp on the seated magazine. */
   grip: 0.24,
-  /** Thumb pushes the paddle release: the release click. */
+  /** Release click. The seated magazine starts moving with the hand. */
   release: 0.3,
   /** Magazine fully rocked forward about the front lug. */
   rockedOut: 0.42,

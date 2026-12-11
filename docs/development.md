@@ -8,7 +8,7 @@ From the repository root, run the same gates as the [CI workflow](../.github/wor
 
 | Command | Coverage |
 |---|---|
-| `pnpm check:maps` | Committed runtime maps match current authoring inputs. Run before build or dev regenerates them. |
+| `pnpm check:maps` | Read-only freshness check. CI verifies that committed runtime maps match authoring inputs before the build regenerates them. |
 | `pnpm typecheck` | Server, tooling, browser, worker and Playwright TypeScript |
 | `pnpm lint:unused` | Knip checks for unused files, exports and dependencies |
 | `pnpm test` | Client/shared unit tests, tooling tests and server tests. Run a layer with `test:unit`, `test:tools` or `test:server`. |
@@ -18,7 +18,9 @@ From the repository root, run the same gates as the [CI workflow](../.github/wor
 
 ## Focused browser checks
 
-The Playwright wrapper starts an isolated Vite server and sets `PW_BASE_URL`. The local configuration launches Google Chrome. To use pinned Chromium, install it with `pnpm --filter @clawd-strike/client exec playwright install chromium` and run the test with `CI=1`. CI also uses a smaller gameplay viewport. To exercise SwiftShader explicitly, set `PW_SOFTWARE_RENDERING=1`. [Browser configuration](../apps/client/playwright.config.ts)
+The [Playwright wrapper](../apps/client/scripts/run-playwright-qa.mjs) starts an isolated Vite server and sets `PW_BASE_URL`. Its child process has a default timeout of 20 minutes (`PLAYWRIGHT_QA_TIMEOUT_MS`). Playwright defaults to one worker and 150 seconds per test.
+
+The local configuration launches Google Chrome. To use pinned Chromium, install it with `pnpm --filter @clawd-strike/client exec playwright install chromium` and run the test with `CI=1`. CI also uses a smaller gameplay viewport. To exercise SwiftShader explicitly, set `PW_SOFTWARE_RENDERING=1`. [Browser configuration](../apps/client/playwright.config.ts)
 
 Run the full suite with `pnpm test:e2e`. For a change to touch onboarding, for example, run only its spec through the same wrapper:
 
@@ -32,7 +34,8 @@ Native desktop input was still awaiting hands-on review at the previous handoff.
 
 ## Map and visual checks
 
-- Run `pnpm map:check` for protected gameplay and authored placement clearance. Check which task baseline or Git revision it compares before interpreting a difference. [Map guide](map.md)
+- For visual or motion changes, compare the affected views or rendered sequence with the expected behavior. Report any physical-device checks you could not perform.
+- For map, protected gameplay or placement changes, run `pnpm map:check`. It regenerates runtime files and checks protected gameplay and authored placement clearance. Check which task baseline or Git revision it compares before interpreting a difference. [Map guide](map.md)
 - `pnpm test:e2e:traversal` runs the canonical routes on the shipped map. Set `BAZAAR_ROUTE` to a route ID and run `pnpm test:e2e:traversal:focused` for a targeted check. The separate `test:e2e:traversal:blockout` profile helps diagnose geometry.
 - `pnpm capture:shots` captures the authored review cameras. `pnpm qa:completion` checks traversal, capture coverage, asset readiness and performance budgets. Inspect comparable desktop and mobile frames for route visibility, missing models, seams and framing. Keep review output in ignored `artifacts/`. [Capture runner](../apps/client/scripts/capture-map-shots.mjs) · [Completion gate](../apps/client/scripts/qa-completion-gate.mjs)
 - `pnpm qa:release` combines map freshness, non-browser tests, final traversal, completion QA, bot smoke and build. The other CI gates and full browser suite remain separate.

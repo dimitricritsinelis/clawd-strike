@@ -32,6 +32,12 @@ Inspect options with `pnpm <command> -- --help` before selecting a target. For t
 3. Vercel sends `vercel.deployment.ready` to GitHub. The [gameplay workflow](../.github/workflows/public-agent-smoke.yml) opens the candidate through the real menu, waits for a live player and fires. The check passes when the magazine count drops and the browser reports no errors. It also compares the served `skills.md` with the deployed commit. Vercel keeps serving the previous version until both required checks pass.
 4. After promotion, a half-hour [uptime check](../.github/workflows/uptime.yml) probes the homepage and leaderboard API. The daily and manual monitors repeat the same short gameplay check on the live URL. The PR browser suite covers death and restart. For map, animation or device-specific changes, run the additional [focused checks](development.md) before release.
 
+The candidate check uses the immutable deployment URL and candidate SHA. After promotion, confirm which commit the authorized live URL serves. From a clean checkout of that commit, set `LIVE_URL` to the intended live origin and run the following at the repository root. The [verifier](../apps/client/scripts/verify-skills-contract.mjs) otherwise defaults to `http://127.0.0.1:5174/` and `apps/client/dist/skills.md`.
+
+```sh
+SKILLS_URL=/skills.md BASE_URL="${LIVE_URL:?Set the authorized live origin}" LOCAL_SKILLS_PATH=public/skills.md pnpm verify:skills
+```
+
 Testing the leaderboard on a PR preview requires a separate preview database. An unconfigured preview can play the game while its leaderboard endpoints return HTTP 503.
 
 ## Release settings and recovery
