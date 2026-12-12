@@ -204,12 +204,14 @@ test("reveals the loading-screen overlay only after the first-paint art is fully
   const recorder = attachConsoleRecorder(page);
   const baseUrl = testInfo.project.use.baseURL as string;
   let delayedButtonRequestCount = 0;
+  let releaseButtons!: () => void;
+  const buttonsReady = new Promise<void>(resolve => { releaseButtons = resolve; });
 
   await page.route("**/loading-screen/assets/*", async (route) => {
     const url = route.request().url();
     if (/\/loading-button-(human|agent|skill-md|enter-agent-mode)-(desktop|mobile)\.(avif|webp)$/.test(url)) {
       delayedButtonRequestCount += 1;
-      await new Promise((resolve) => setTimeout(resolve, 4200));
+      await buttonsReady;
     }
     await route.continue();
   });
@@ -219,24 +221,28 @@ test("reveals the loading-screen overlay only after the first-paint art is fully
     waitUntil: "domcontentloaded",
   });
 
-  await page.waitForSelector("#start[data-background-ready=\"true\"]");
+  try {
+    await expect.poll(() => delayedButtonRequestCount).toBeGreaterThan(0);
+    await page.waitForSelector("#start[data-background-ready=\"true\"]");
 
-  await expect.poll(async () => readLoadingScreenRevealState(page)).toMatchObject({
-    backgroundReady: "true",
-    assetsReady: "false",
-    overlayOpacity: "0",
-    overlayVisibility: "hidden",
-  });
+    await expect.poll(async () => readLoadingScreenRevealState(page)).toMatchObject({
+      backgroundReady: "true",
+      assetsReady: "false",
+      overlayOpacity: "0",
+      overlayVisibility: "hidden",
+    });
 
-  const stalledOverlayState = await readLoadingScreenRevealState(page);
-  expect(
-    stalledOverlayState.images.some((image) => image.currentSrc.length === 0 || image.complete === false || image.naturalWidth === 0),
-  ).toBe(true);
+    const stalledOverlayState = await readLoadingScreenRevealState(page);
+    expect(
+      stalledOverlayState.images.some((image) => image.currentSrc.length === 0 || image.complete === false || image.naturalWidth === 0),
+    ).toBe(true);
+  } finally {
+    releaseButtons();
+  }
 
   await page.waitForSelector("#start[data-assets-ready=\"true\"]", { timeout: 20_000 });
 
   const readyOverlayState = await readLoadingScreenRevealState(page);
-  expect(delayedButtonRequestCount).toBeGreaterThan(0);
   expect(readyOverlayState.backgroundReady).toBe("true");
   expect(readyOverlayState.assetsReady).toBe("true");
   expect(Number(readyOverlayState.overlayOpacity)).toBeGreaterThan(0.99);

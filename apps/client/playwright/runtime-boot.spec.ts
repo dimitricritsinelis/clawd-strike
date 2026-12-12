@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { getGameplayProfileIdentity } from "../../shared/gameplayProfile";
+import { FACADE_TEXTURES, MOBILE_FACADE_TEXTURES } from "../src/runtime/assetManifests";
 import {
   attachConsoleRecorder,
   buildRuntimeUrl,
@@ -20,7 +21,7 @@ const MOBILE_HUMAN_IDENTITY = getGameplayProfileIdentity("mobile-human");
 
 const cacheTest = test.extend({ trace: "off" });
 
-cacheTest("revalidates maps and manifests cached by the previous deployment", async ({ page }, testInfo) => {
+cacheTest("revalidates maps and manifests cached by the previous deployment", { tag: "@smoke" }, async ({ page }, testInfo) => {
   const currentMap = JSON.parse(await readFile(new URL("../public/maps/bazaar-map/map_spec.json", import.meta.url), "utf8"));
   const currentShots = JSON.parse(await readFile(new URL("../public/maps/bazaar-map/shots.json", import.meta.url), "utf8"));
   const oldMap = structuredClone(currentMap);
@@ -124,7 +125,7 @@ cacheTest("revalidates maps and manifests cached by the previous deployment", as
   }
 });
 
-test("boots runtime in agent mode without console errors", async ({ page }, testInfo) => {
+test("boots runtime in agent mode without console errors", { tag: "@smoke" }, async ({ page }, testInfo) => {
   const recorder = attachConsoleRecorder(page);
   const state = await gotoAgentRuntime(page, {
     baseUrl: testInfo.project.use.baseURL as string,
@@ -149,7 +150,7 @@ test("boots runtime in agent mode without console errors", async ({ page }, test
   expect(recorder.counts().errorCount).toBe(0);
 });
 
-test("keeps reveal-stage camera framing stable through runtime activation", async ({ page }, testInfo) => {
+test("keeps reveal-stage camera framing stable through runtime activation", { tag: "@smoke" }, async ({ page }, testInfo) => {
   const recorder = attachConsoleRecorder(page);
   const baseUrl = testInfo.project.use.baseURL as string;
 
@@ -195,7 +196,7 @@ test("keeps reveal-stage camera framing stable through runtime activation", asyn
   expect(recorder.counts().errorCount).toBe(0);
 });
 
-test("boots mobile bazaar final dressing with registered models", async ({ browser }, testInfo) => {
+test("boots mobile bazaar final dressing with registered models", { tag: "@smoke" }, async ({ browser }, testInfo) => {
   const context = await browser.newContext({
     viewport: { width: 844, height: 390 },
     screen: { width: 844, height: 390 },
@@ -206,6 +207,11 @@ test("boots mobile bazaar final dressing with registered models", async ({ brows
   });
   const page = await context.newPage();
   const recorder = attachConsoleRecorder(page);
+  const facadeTextures: { path: string; ok: boolean }[] = [];
+  page.on("response", response => {
+    const path = new URL(response.url()).pathname;
+    if (path.startsWith(FACADE_TEXTURES)) facadeTextures.push({ path, ok: response.ok() });
+  });
 
   try {
     const state = await gotoHumanShot(page, {
@@ -221,6 +227,8 @@ test("boots mobile bazaar final dressing with registered models", async ({ brows
 
     expect(state.mode).toBe("runtime");
     expect(state.profile).toEqual(MOBILE_HUMAN_IDENTITY);
+    expect(facadeTextures.length).toBeGreaterThan(0);
+    expect(facadeTextures.filter(({ path, ok }) => !ok || !path.startsWith(MOBILE_FACADE_TEXTURES))).toEqual([]);
     expect(state.map?.loaded).toBe(true);
     expect(state.gameplay?.health).toBe(100);
     expect(state.bots).toMatchObject({ waveNumber: 1, tier: 0, aliveCount: 10 });
@@ -240,7 +248,7 @@ test("boots mobile bazaar final dressing with registered models", async ({ brows
 });
 
 
-test("manual zero-time QA renders cannot manufacture a higher runtime FPS", async ({ page }, testInfo) => {
+test("manual zero-time QA renders cannot manufacture a higher runtime FPS", { tag: "@smoke" }, async ({ page }, testInfo) => {
   await gotoHumanShot(page, {
     baseUrl: testInfo.project.use.baseURL as string,
     shot: "SHOT_02_SPAWN_A_TO_BAZAAR",
@@ -249,6 +257,7 @@ test("manual zero-time QA renders cannot manufacture a higher runtime FPS", asyn
   type PerfState = { perf: { fps: number; msPerFrame: number } };
   const before = await readQaPerformanceState(page) as PerfState;
   const beforeCounter = await page.evaluate(() => window.__qa_heartbeat?.().frameCounter);
+  await expect(page.evaluate(() => window.advanceTime!(Infinity))).rejects.toThrow(/finite simulation duration/);
   for (let index = 0; index < 20; index += 1) await renderRuntimeFrame(page);
   const after = await readQaPerformanceState(page) as PerfState;
   const afterCounter = await page.evaluate(() => window.__qa_heartbeat?.().frameCounter);
@@ -259,7 +268,7 @@ test("manual zero-time QA renders cannot manufacture a higher runtime FPS", asyn
 });
 
 
-test("desktop preserves PBR and its weapon after a warmup network timeout", async ({ page }, testInfo) => {
+test("desktop preserves PBR and its weapon after a warmup network timeout", { tag: "@smoke" }, async ({ page }, testInfo) => {
   const recorder = attachConsoleRecorder(page);
   let delayedRequests = 0;
   await page.route("**/assets/models/weapons/ak47-next/ak47.glb", async (route) => {

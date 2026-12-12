@@ -13,7 +13,7 @@
     },
     "apps/client": {
       "entry": ["src/**/*.test.ts", "scripts/**/*.test.mjs", "playwright/**/*.spec.ts"],
-      "project": ["src/**/*.ts", "scripts/**/*.mjs", "playwright/**/*.ts"],
+      "project": ["src/**/*.ts", "scripts/**/*.{ts,mjs}", "playwright/**/*.ts"],
       "playwright": false
     }
   }

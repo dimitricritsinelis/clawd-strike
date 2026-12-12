@@ -11,32 +11,14 @@ test("wide touch name entry dismisses the keyboard and can retry a failed launch
   const page = await context.newPage();
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  // Exercise menu submission and recovery without depending on GPU startup.
-  await page.route("**/src/runtime/warmup.ts", (route) => route.fulfill({
-    contentType: "text/javascript",
-    body: "export async function warmupRuntimeAssets() { return null; }",
-  }));
-  await page.route("**/src/runtime/bootstrap.ts", (route) => route.fulfill({
-    contentType: "text/javascript",
-    body: `
-      let attempts = 0;
-      export async function bootstrapRuntime() {
-        if (++attempts === 1) throw new Error("Startup recovery probe");
-        const root = document.createElement("div");
-        root.id = "recovered-runtime";
-        document.body.append(root);
-        return {
-          getRootElement: () => root,
-          beginReveal() {},
-          activate() { root.dataset.active = "true"; },
-          teardown() { root.remove(); },
-        };
-      }
-    `,
-  }));
+  // Fail once before mounting and once after the renderer and HUD exist.
+  const map = "**/maps/bazaar-map/map_spec.json";
+  const props = "**/bazaar/props/models.json";
+  await page.route(map, route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.route(props, route => route.fulfill({ status: 503 }), { times: 1 });
 
   try {
-    await page.goto(testInfo.project.use.baseURL as string, { waitUntil: "domcontentloaded" });
+    await page.goto(new URL("/?qa=1&qaAssetTimeoutMs=60000", testInfo.project.use.baseURL).href, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('#start[data-assets-ready="true"]');
     await expect(page.locator(".orientation-overlay")).toHaveCount(0);
     await page.locator("#single-player-btn").tap();
@@ -45,13 +27,22 @@ test("wide touch name entry dismisses the keyboard and can retry a failed launch
     await input.focus();
     const enter = page.locator("#enter-game-btn");
     await expect(enter).toBeVisible();
+    for (const failingRequest of [map, props]) {
+      const response = page.waitForResponse(failingRequest);
+      await enter.tap();
+      await expect(input).not.toBeFocused();
+      expect((await response).status()).toBe(503);
+      await expect(page.locator("#start")).toHaveAttribute("data-transitioning", "false");
+      await expect(page.getByText("Could not start game. Submit your name to retry.")).toBeVisible();
+      await expect(page.locator("#runtime-root")).toHaveCount(0);
+      expect(await page.evaluate(() => JSON.parse(window.agent_observe!()).mode)).toBe("loading-screen");
+    }
+
     await enter.tap();
-    await expect(input).not.toBeFocused();
-    await expect(page.locator("#start")).toHaveAttribute("data-transitioning", "false");
-    await expect(page.getByText("Could not start game. Submit your name to retry.")).toBeVisible();
-    await enter.tap();
-    await expect(page.locator("#recovered-runtime")).toHaveAttribute("data-active", "true");
-    await expect(page.locator("#overlay")).toBeHidden();
+    await expect(page.locator("#overlay")).toBeHidden({ timeout: 90_000 });
+    await expect(page.locator("#runtime-root")).toHaveCount(1);
+    await expect(page.getByTestId("game-canvas")).toBeVisible();
+    expect(await page.evaluate(() => JSON.parse(window.agent_observe!()).runtimeReady)).toBe(true);
     expect(pageErrors).toEqual([]);
   } finally {
     await context.close();

@@ -10,20 +10,6 @@ export function getAppRoot(): HTMLElement {
 }
 
 export function createRuntimeRoot(appRoot: HTMLElement): HTMLDivElement {
-  const existing = appRoot.querySelector<HTMLDivElement>("#runtime-root");
-  if (existing) {
-    existing.style.position = "absolute";
-    existing.style.inset = "0";
-    existing.style.background = "#0b0b0b";
-    existing.style.overflow = "hidden";
-    existing.style.userSelect = "none";
-    existing.style.opacity = "0";
-    existing.style.pointerEvents = "none";
-    existing.style.willChange = "opacity";
-    existing.style.transition = "none";
-    return existing;
-  }
-
   const runtimeRoot = document.createElement("div");
   runtimeRoot.id = "runtime-root";
   runtimeRoot.style.position = "absolute";

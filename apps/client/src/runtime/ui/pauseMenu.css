@@ -1,0 +1,197 @@
+.pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 34;
+  background: rgba(10, 6, 3, 0.62);
+  backdrop-filter: blur(2px);
+  user-select: none;
+  pointer-events: auto;
+  font-family: var(--pause-serif);
+  color: rgba(255, 241, 224, 0.94);
+}
+.pause-overlay:not([hidden]) {
+  display: grid;
+  place-items: center;
+  animation: pause-in 0.2s linear;
+}
+@keyframes pause-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .pause-overlay:not([hidden]) { animation: none; }
+}
+.pause-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 38px 64px 36px;
+  max-width: calc(100vw - 32px);
+  max-height: min(94dvh, 100dvh - 32px);
+  box-sizing: border-box;
+  overflow: auto;
+  border: 1px solid rgba(247, 214, 160, 0.22);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(44, 24, 10, 0.82), rgba(20, 11, 5, 0.78));
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 232, 202, 0.08);
+}
+.pause-panel h2 {
+  margin: 0;
+  font: 700 52px var(--pause-serif);
+  letter-spacing: 0.14em;
+  text-shadow: 0 0 30px rgba(255, 200, 100, 0.3);
+}
+.pause-divider {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 20px 0;
+  width: min(220px, 100%);
+}
+.pause-divider::before, .pause-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(247, 214, 160, 0.3));
+}
+.pause-divider::after { transform: scaleX(-1); }
+.pause-divider span {
+  width: 8px;
+  height: 8px;
+  background: rgba(255, 200, 100, 0.4);
+  transform: rotate(45deg);
+}
+.pause-panel small {
+  color: rgba(241, 213, 175, 0.55);
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  margin-bottom: 18px;
+}
+.pause-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  width: 100%;
+}
+.pause-actions button {
+  border: 1px solid rgba(255, 214, 150, 0.26);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font: 600 13px var(--pause-sans);
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  background: rgba(44, 24, 10, 0.86);
+  color: inherit;
+}
+.pause-actions button:nth-child(n+3) { background: rgba(22, 12, 5, 0.82); color: rgba(241, 213, 175, 0.70); }
+.pause-actions button:hover { border-color: rgba(255, 214, 150, 0.40); background: rgba(56, 30, 12, 0.90); }
+.pause-actions button:nth-child(n+3):hover { background: rgba(34, 18, 8, 0.88); }
+.pause-detail {
+  z-index: 35;
+  background: rgba(10, 6, 3, 0.72);
+  backdrop-filter: blur(3px);
+}
+.pause-detail .pause-panel {
+  padding: 32px 48px 36px;
+  background: linear-gradient(180deg, rgba(44, 24, 10, 0.88), rgba(20, 11, 5, 0.84));
+}
+.pause-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: rgba(241, 213, 175, 0.75);
+  font-size: 24px;
+  cursor: pointer;
+  padding: 8px 12px;
+  line-height: 1;
+}
+.pause-close:hover { color: #fff1e0; }
+.pause-detail h2 { font-size: 36px; }
+.pause-detail .pause-divider { margin: 16px 0 20px; }
+.pause-detail small { margin: 18px 0 0; font-size: 13px; }
+.pause-binding {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: min(320px, 100%);
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(247, 214, 160, 0.08);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+.pause-binding span { margin-left: auto; text-align: right; }
+.pause-binding kbd {
+  padding: 0 12px;
+  border-radius: 6px;
+  background: rgba(44, 24, 10, 0.72);
+  border: 1px solid rgba(255, 214, 150, 0.30);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.3), 0 1px 0 rgba(255, 232, 202, 0.06);
+  font: 700 13px/34px var(--pause-sans);
+  color: #ffd78d;
+}
+.pause-panel:has(.pause-binding) { width: 418px; }
+.pause-panel:has(.pause-rally) { width: 650px; padding: 24px 44px 28px; }
+.pause-panel:has(.pause-rally) h2 { font-size: 30px; }
+.pause-panel:has(.pause-rally) .pause-divider { margin: 12px 0; }
+.pause-panel p + .pause-divider { width: 100%; }
+.pause-panel h3 {
+  width: 100%;
+  margin: 2px 0 8px;
+  color: rgba(255, 214, 150, 0.85);
+  font-size: 18px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.pause-panel p {
+  width: 100%;
+  font-size: 14px;
+  line-height: 1.5;
+  color: rgba(255, 241, 224, 0.78);
+  letter-spacing: 0.02em;
+  margin: 0 0 4px;
+}
+.pause-panel table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
+.pause-panel th, .pause-panel td { padding: 8px 6px; border-bottom: 1px solid rgba(247, 214, 160, 0.12); }
+.pause-panel thead { font: 700 11px var(--pause-sans); letter-spacing: 0.08em; text-transform: uppercase; color: #ffd696; }
+.pause-panel tbody th { width: 38%; font: 600 14px var(--pause-serif); text-align: left; }
+.pause-panel td:first-of-type { text-align: center; color: #ffd78d; font: 600 13px var(--pause-sans); }
+.pause-panel td:last-child { color: rgba(255, 241, 224, 0.72); line-height: 1.4; }
+.pause-icon {
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  margin-right: 12px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: linear-gradient(135deg, rgba(var(--accent), 0.7), rgba(var(--accent), 0.3));
+  border: 1px solid rgba(var(--accent), 0.45);
+  box-shadow: 0 0 8px rgba(var(--accent), 0.20);
+}
+.pause-icon img { width: 100%; height: 100%; object-fit: cover; }
+.pause-rally {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  margin-top: 12px;
+  background: rgba(255, 68, 0, 0.08);
+  border: 1px solid rgba(255, 68, 0, 0.25);
+  border-radius: 8px;
+  font-size: 14px;
+  color: #ffb464;
+}
+.pause-rally .pause-icon { width: 40px; height: 40px; }
+.pause-rally p { margin: 3px 0 0; font-size: 13px; }
+@media (max-width: 560px) {
+  .pause-overlay .pause-panel { padding: 24px 14px; }
+  .pause-overlay .pause-panel h2 { font-size: clamp(19px, 5vw, 28px); }
+  .pause-panel th, .pause-panel td { padding: 7px 3px; overflow-wrap: break-word; }
+  .pause-panel tbody th { width: 32%; }
+  .pause-panel thead th:nth-child(2) { white-space: nowrap; }
+  .pause-panel tbody .pause-icon { display: block; margin-bottom: 4px; }
+  .pause-binding kbd { padding: 0 7px; }
+}

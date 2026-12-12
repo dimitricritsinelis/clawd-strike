@@ -1,6 +1,4 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { mkdir } from "node:fs/promises";
-import path from "node:path";
 import { getGameplayProfileIdentity } from "../../shared/gameplayProfile";
 import {
   attachConsoleRecorder,
@@ -10,7 +8,7 @@ import {
 const IPHONE_USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 test.use({ trace: "off" });
 const VIEWPORTS = [
-  { name: "portrait iPhone", width: 390, height: 844 },
+  { name: "portrait iPhone", tag: "@smoke", width: 390, height: 844 },
   { name: "landscape iPhone", width: 844, height: 390 },
   { name: "open square screen", width: 900, height: 900 },
 ];
@@ -38,7 +36,7 @@ async function expectNoOverlap(status: Locator, control: Locator): Promise<void>
 }
 
 for (const viewport of VIEWPORTS) {
-  test(`human name entry launches touch gameplay on ${viewport.name}`, async ({ browser }, testInfo) => {
+  test(`human name entry launches touch gameplay on ${viewport.name}`, { tag: viewport.tag ?? [] }, async ({ browser }, testInfo) => {
     const context = await browser.newContext({
       viewport: { width: viewport.width, height: viewport.height },
       screen: { width: viewport.width, height: viewport.height },
@@ -70,10 +68,7 @@ for (const viewport of VIEWPORTS) {
       await name.fill("TouchPilot");
       const enter = page.getByRole("button", { name: "Enter game", exact: true });
       await expectWithinViewport(enter, viewport.width, viewport.height);
-      const evidenceDir = path.resolve(process.cwd(), "../../artifacts/iphone-open-screen");
-      await mkdir(evidenceDir, { recursive: true });
-      const evidenceName = viewport.name.replaceAll(" ", "-");
-      await page.screenshot({ path: path.join(evidenceDir, `${evidenceName}-name.png`) });
+      await page.screenshot({ path: testInfo.outputPath("name.png") });
       await enter.tap();
 
       const state = await waitForRuntimeReady(page, { routeId: `mobile-onboarding-${viewport.name}` });
@@ -91,7 +86,7 @@ for (const viewport of VIEWPORTS) {
           await expectNoOverlap(status, control);
         }
       }
-      await page.screenshot({ path: path.join(evidenceDir, `${evidenceName}-game.png`) });
+      await page.screenshot({ path: testInfo.outputPath("game.png") });
 
       const canvas = page.getByTestId("game-canvas");
       await expectWithinViewport(canvas, viewport.width, viewport.height);

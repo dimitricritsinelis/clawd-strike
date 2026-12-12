@@ -11,7 +11,7 @@ import {
 
 const DESKTOP_HUMAN_IDENTITY = getGameplayProfileIdentity("desktop-human");
 
-test("desktop-human profile freezes its five-second intermission and continues once after two seconds", async ({ page }, testInfo) => {
+test("desktop-human profile freezes its five-second intermission and continues once after two seconds", { tag: "@smoke" }, async ({ page }, testInfo) => {
   const recorder = attachConsoleRecorder(page);
   const championReadUrls: string[] = [];
   page.on("request", (request) => {
