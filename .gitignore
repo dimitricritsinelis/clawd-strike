@@ -1,6 +1,7 @@
 # Dependencies and build output
 node_modules/
 dist/
+*.tsbuildinfo
 **/test-results/
 **/playwright-report/
 
@@ -15,8 +16,7 @@ artifacts/
 !.env.example
 .vercel/
 /.codex/
-/.claude/*
-!/.claude/settings.json
+/.claude/
 
 # OS junk and Finder duplicate copies ("unit 2.glb")
 .DS_Store

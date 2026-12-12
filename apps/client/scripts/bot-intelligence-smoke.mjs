@@ -64,6 +64,7 @@ const MIN_HIDDEN_SWEEP_CLOSURE_M = 3.5;
 const BASE_URL = parseBaseUrl(process.env.BASE_URL ?? "http://127.0.0.1:5174");
 const MAP_ID = (process.env.MAP_ID ?? "bazaar-map").trim() || "bazaar-map";
 const HEADLESS = parseBooleanEnv(process.env.HEADLESS, true);
+const CAPTURE_TRACE = parseBooleanEnv(process.env.CAPTURE_TRACE, false);
 const MAP_MID_Z = 46;
 const EXPECTED_BOT_COUNT = GAMEPLAY_TUNING.waves.enemiesPerWave;
 const BOT_OVERLAP_DISTANCE_M = 0.59;
@@ -556,18 +557,6 @@ const stableDir = path.resolve(process.cwd(), "../../artifacts/playwright/comple
 await ensureDir(outputDir);
 await ensureDir(stableDir);
 
-const { browser, context, page: initialPage } = await launchBrowser({ headless: HEADLESS });
-let page = initialPage;
-let consoleRecorder = attachConsoleRecorder(page);
-await startTracing(context);
-let tracingActive = true;
-
-async function stopTracingOnce(tracePath) {
-  if (!tracingActive) return;
-  tracingActive = false;
-  await stopTracing(context, tracePath);
-}
-
 const summary = {
   baseUrl: BASE_URL,
   mapId: MAP_ID,
@@ -596,7 +585,13 @@ const summary = {
   assertions: [],
 };
 
+const { browser, context, page: initialPage } = await launchBrowser({ headless: HEADLESS });
+let page = initialPage;
+let consoleRecorder = attachConsoleRecorder(page);
+let tracing = false;
 try {
+  await startTracing(context);
+  tracing = true;
   // Bot behavior uses the existing deterministic QA clock. Rendering and
   // screenshot latency must not advance AI between timed checkpoints.
   const url = buildRuntimeUrl(BASE_URL, {
@@ -1112,33 +1107,30 @@ try {
 
   summary.assertions.push(...assertions);
   summary.passed = assertions.every((assertion) => assertion.passed);
-  summary.finishedAt = new Date().toISOString();
-
-  await stopTracingOnce(path.join(outputDir, "trace.zip"));
-  await writeJson(path.join(outputDir, "summary.json"), summary);
-  const review = renderReview(summary);
-  await writeFile(path.join(outputDir, "review.md"), review, "utf8");
-  await copyFile(path.join(outputDir, "summary.json"), path.join(stableDir, "latest-summary.json"));
-  await copyFile(path.join(outputDir, "review.md"), path.join(stableDir, "latest-review.md"));
 
   if (!summary.passed) {
     const failed = assertions.filter((assertion) => !assertion.passed).map((assertion) => assertion.label).join(", ");
     fail(`assertions failed: ${failed}`);
   }
-
-  console.log(`[smoke:bots] pass | output=${outputDir}`);
 } catch (error) {
   summary.passed = false;
-  summary.finishedAt = new Date().toISOString();
   summary.failure = error instanceof Error ? error.message : String(error);
-  await stopTracingOnce(path.join(outputDir, "trace.zip"));
-  await writeJson(path.join(outputDir, "summary.json"), summary);
-  const review = renderReview(summary);
-  await writeFile(path.join(outputDir, "review.md"), review, "utf8");
-  await copyFile(path.join(outputDir, "summary.json"), path.join(stableDir, "latest-summary.json"));
-  await copyFile(path.join(outputDir, "review.md"), path.join(stableDir, "latest-review.md"));
   throw error;
 } finally {
-  await context.close();
-  await browser.close();
+  summary.finishedAt = new Date().toISOString();
+  try {
+    // The full network trace includes hundreds of megabytes of scene assets.
+    if (tracing) {
+      if (!summary.passed || CAPTURE_TRACE) await stopTracing(context, path.join(outputDir, "trace.zip"));
+      else await context.tracing.stop();
+    }
+    await writeJson(path.join(outputDir, "summary.json"), summary);
+    await writeFile(path.join(outputDir, "review.md"), renderReview(summary), "utf8");
+    await copyFile(path.join(outputDir, "summary.json"), path.join(stableDir, "latest-summary.json"));
+    await copyFile(path.join(outputDir, "review.md"), path.join(stableDir, "latest-review.md"));
+  } finally {
+    await context.close();
+    await browser.close();
+  }
 }
+console.log(`[smoke:bots] pass | output=${outputDir}`);

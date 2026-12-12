@@ -1,49 +1,49 @@
 # Development and verification
 
-Use the [root setup instructions](../README.md) to install dependencies and run the game. Vite uses port 5174 by default and honors `PORT` with strict port selection. The local API stores scores in memory.
+[Start the game](../README.md#run-locally) from the repository root. Vite uses port 5174 unless `PORT` is set. The local leaderboard resets when Vite restarts.
 
-## CI checks
+## Choose a check
 
-From the repository root, run the same gates as the [CI workflow](../.github/workflows/ci.yml). The workflow supplies an isolated PostgreSQL 16 service and Playwright's pinned Chromium.
+Run the smallest relevant case while iterating. A single network recovery test waits out the real startup deadline, so running browser smoke on every edit slows unrelated work. Keep that coverage in PR CI. Widen local checks when a change crosses systems or an earlier check fails. For documentation, check accuracy, links and the diff.
 
-| Command | Coverage |
+| Change | Example from the root |
 |---|---|
-| `pnpm check:maps` | Read-only freshness check. CI verifies that committed runtime maps match authoring inputs before the build regenerates them. |
-| `pnpm typecheck` | Server, tooling, browser, worker and Playwright TypeScript |
-| `pnpm lint:unused` | Knip checks for unused files, exports and dependencies |
-| `pnpm test` | Client/shared unit tests, tooling tests and server tests. Run a layer with `test:unit`, `test:tools` or `test:server`. |
-| `pnpm test:postgres` | Real store integration using an explicit local database, as described below |
-| `pnpm build` | Production client bundle |
-| `pnpm test:e2e:smoke` | Runtime boot, agent traversal, death/restart, the desktop human profile and the portrait touch menu, name entry and gameplay HUD. CI installs Chromium after the build succeeds. |
+| One test file | `pnpm test apps/client/src/runtime/game/LocalRunStats.test.ts` |
+| Related tests | `pnpm test 'apps/client/src/runtime/input/*.test.ts'` |
+| One browser feature | `pnpm test:e2e mobile-human-onboarding.spec.ts` |
+| One browser scenario | `pnpm test:e2e runtime-boot.spec.ts -g "boots runtime in agent mode"` |
+| Public gameplay | Update [skills.md](../apps/client/public/skills.md) and run `pnpm test:e2e public-agent-contract.spec.ts` |
+| Type or module change | `pnpm typecheck` checks server, tooling, client, browser, worker and Playwright. Run `pnpm lint:unused` to check dependencies and exports. |
+| Assets or animation | Use the [asset](assets.md) or [animation](weapons.md) checks for that asset. |
+
+`pnpm test` runs all non-browser tests. `test:unit`, `test:tools` and `test:server` select one layer. Each accepts root-relative files or quoted globs and rejects unmatched selectors.
+
+[PR CI](../.github/workflows/ci.yml) checks map freshness, types, unused code, non-browser tests, PostgreSQL, the production build and `pnpm test:e2e:smoke`. Smoke covers the cases tagged `@smoke`, including a real network deadline. The full browser suite and map review are separate.
 
 ## Focused browser checks
 
-The [Playwright wrapper](../apps/client/scripts/run-playwright-qa.mjs) starts an isolated Vite server and sets `PW_BASE_URL`. Its child process has a default timeout of 20 minutes (`PLAYWRIGHT_QA_TIMEOUT_MS`). Playwright defaults to one worker and 150 seconds per test.
+`pnpm test:e2e` runs all [browser specs](../apps/client/playwright/). Pass a filename or `file:line` to focus. Some specs import modules by URL. Run those specs if you move their targets.
 
-The local configuration launches Google Chrome. To use pinned Chromium, install it with `pnpm --filter @clawd-strike/client exec playwright install chromium` and run the test with `CI=1`. CI also uses a smaller gameplay viewport. To exercise SwiftShader explicitly, set `PW_SOFTWARE_RENDERING=1`. [Browser configuration](../apps/client/playwright.config.ts)
+The [wrapper](../apps/client/scripts/run-qa.mjs) owns an isolated Vite server. [Playwright](../apps/client/playwright.config.ts) uses local Chrome, one worker and 150 seconds per test. The wrapper timeout is 20 minutes (`PLAYWRIGHT_QA_TIMEOUT_MS`). To reproduce CI, install Chromium with `pnpm --filter @clawd-strike/client exec playwright install chromium` and set `CI=1` for the test. Set `PW_SOFTWARE_RENDERING=1` for SwiftShader.
 
-Run the full suite with `pnpm test:e2e`. For a change to touch onboarding, for example, run only its spec through the same wrapper:
-
-```sh
-pnpm --filter @clawd-strike/client exec node scripts/run-playwright-qa.mjs test playwright/mobile-human-onboarding.spec.ts
-```
-
-Use the [spec directory](../apps/client/playwright/) to select coverage for viewmodel animation, audio, public agent behavior, startup recovery and other features outside the smoke suite. Run affected browser specs after moving runtime modules because TypeScript cannot validate URLs imported as strings.
-
-Native desktop input was still awaiting hands-on review at the previous handoff. Run `pnpm test:e2e:pointer-lock` for the headed check, then play with a mouse and keyboard to assess look, movement and pointer reacquisition after restart. Check touch controls and frame rate on a physical phone after touch or rendering changes.
+For input changes, use `pnpm test:e2e:pointer-lock` and check movement, look and pointer reacquisition after restart with a mouse. Check touch response and frame rate on a phone after mobile or rendering changes. Report any unverified device, visual or audio behavior.
 
 ## Map and visual checks
 
-- For visual or motion changes, compare the affected views or rendered sequence with the expected behavior. Report any physical-device checks you could not perform.
-- For map, protected gameplay or placement changes, run `pnpm map:check`. It regenerates runtime files and checks protected gameplay and authored placement clearance. Check which task baseline or Git revision it compares before interpreting a difference. [Map guide](map.md)
-- `pnpm test:e2e:traversal` runs the canonical routes on the shipped map. Set `BAZAAR_ROUTE` to a route ID and run `pnpm test:e2e:traversal:focused` for a targeted check. The separate `test:e2e:traversal:blockout` profile helps diagnose geometry.
-- `pnpm capture:shots` captures the authored review cameras. `pnpm qa:completion` checks traversal, capture coverage, asset readiness and performance budgets. Inspect comparable desktop and mobile frames for route visibility, missing models, seams and framing. Keep review output in ignored `artifacts/`. [Capture runner](../apps/client/scripts/capture-map-shots.mjs) · [Completion gate](../apps/client/scripts/qa-completion-gate.mjs)
-- `pnpm qa:release` combines map freshness, non-browser tests, final traversal, completion QA, bot smoke and build. The other CI gates and full browser suite remain separate.
+Run `pnpm map:check` after map, placement or protected gameplay edits. It regenerates runtime maps, compares protected inputs with the task baseline or HEAD and checks placement clearance. A protected path causes a nonzero exit even if geometry matches. Inspect each diff and the [generated map](map.md). Report intentional edits and verify affected behavior. Never rebaseline to clear the report. `pnpm check:maps` only verifies freshness.
 
-For focused performance checks, `smoke:headshot-kill-perf`, `smoke:orb-scaling-perf` and `smoke:wave-ammo-reset` use a running dev server on 5174 by default. For `smoke:loading-screen-perf`, build and start `pnpm --filter @clawd-strike/client preview --port 4174` first. Invoke these scripts with `pnpm --filter @clawd-strike/client <command>`.
+| Scope | Check |
+|---|---|
+| One path | `BAZAAR_ROUTE=main-a-to-b pnpm test:e2e:traversal:focused` |
+| One view | `SHOT_IDS=SHOT_03_FOUNTAIN_COURT pnpm capture:shots` |
+| Whole map | `pnpm test:e2e:traversal` runs all 12 routes. Use `test:e2e:traversal:blockout` to diagnose geometry. `pnpm capture:shots` captures all review views. |
+| Full visual review | `pnpm qa:completion` checks three routes, camera coverage, asset readiness and performance. Compare relevant desktop and mobile frames or motion. |
+| Extended release rehearsal | `pnpm qa:release` combines map freshness, non-browser tests, traversal, completion QA, bot smoke and build. |
+
+`pnpm smoke:bots` keeps screenshots, observations and a report in `artifacts/playwright/`. It saves a full trace on failure. Set `CAPTURE_TRACE=1` to keep one on success.
+
+Run `smoke:headshot-kill-perf`, `smoke:orb-scaling-perf` or `smoke:wave-ammo-reset` with `pnpm --filter @clawd-strike/client <command>` against dev port 5174. For `smoke:loading-screen-perf`, build first and run `pnpm --filter @clawd-strike/client preview --port 4174`.
 
 ## Real PostgreSQL integration
 
-Set `TEST_POSTGRES_URL` to a disposable local PostgreSQL target named `clawdstrike_test` or `clawdstrike_test_<suffix>`. Use a loopback host or local Unix socket and a database role with permission to create databases. Each run creates a separate database and retains it for diagnosis. The test covers concurrent token claims, rate limits, competing scores, rollback, constraints, profile isolation and connection recovery. [Integration test and target restrictions](../server/realPostgres.integration.test.ts)
-
-Without `TEST_POSTGRES_URL`, the ordinary server suite skips the real database test and the required `pnpm test:postgres` gate fails.
+For store changes or CI failures, set `TEST_POSTGRES_URL` to a disposable local database named `clawdstrike_test` or `clawdstrike_test_<suffix>` on loopback or a local Unix socket. The role needs database creation rights. `pnpm test:postgres` creates a separate database and retains it for diagnosis. Without that URL the normal server suite skips this test and the required integration command fails. [Coverage and target restrictions](../server/realPostgres.integration.test.ts)

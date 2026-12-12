@@ -9,5 +9,7 @@ output
 tmp
 assets/source
 /docs
+/HANDOFF.md
 apps/client/dist
 **/test-results
+**/*.tsbuildinfo

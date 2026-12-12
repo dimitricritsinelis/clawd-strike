@@ -6,17 +6,13 @@ const SIGNAL_EXIT_CODES = Object.freeze({
   SIGTERM: 143,
 });
 
-function positiveTimeout(value, fallback, label) {
+export function parseChildTimeout(value, fallback, label) {
   if (value === undefined || value === null || value === "") return fallback;
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     throw new Error(`${label} must be a positive number`);
   }
   return parsed;
-}
-
-export function parseChildTimeout(value, fallback, label) {
-  return positiveTimeout(value, fallback, label);
 }
 
 export function normalizeChildExitCode(code, signal) {
@@ -30,8 +26,8 @@ export async function waitForChildLifecycle(child, options = {}) {
     killGraceMs = DEFAULT_CHILD_KILL_GRACE_MS,
     signalEmitter = process,
   } = options;
-  const boundedTimeoutMs = positiveTimeout(timeoutMs, null, "child timeout");
-  const boundedKillGraceMs = positiveTimeout(
+  const boundedTimeoutMs = parseChildTimeout(timeoutMs, null, "child timeout");
+  const boundedKillGraceMs = parseChildTimeout(
     killGraceMs,
     DEFAULT_CHILD_KILL_GRACE_MS,
     "child kill grace",
@@ -136,7 +132,7 @@ export function installSignalCleanup(cleanup, options = {}) {
       );
     },
   } = options;
-  const boundedCleanupTimeoutMs = positiveTimeout(
+  const boundedCleanupTimeoutMs = parseChildTimeout(
     cleanupTimeoutMs,
     DEFAULT_SIGNAL_CLEANUP_TIMEOUT_MS,
     "signal cleanup timeout",

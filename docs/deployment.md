@@ -28,7 +28,7 @@ Inspect options with `pnpm <command> -- --help` before selecting a target. For t
 ## From pull request to production
 
 1. On a PR, GitHub runs the [CI job](../.github/workflows/ci.yml) and Vercel builds a preview. The required GitHub check on `main` is `build`.
-2. After merge, GitHub tests the merged commit and Vercel builds the production candidate in parallel. Production deployments must pass the Vercel Deployment Checks for the GitHub contexts `build` and `production-gameplay` before Vercel assigns the live domain.
+2. After merge, GitHub runs the non-browser gates and Vercel builds the production candidate in parallel. CI skips Chromium installation and browser smoke only when a successful PR run tested the identical Git tree. Missing evidence or a changed tree triggers the full suite. Manual runs always run all gates. Vercel requires both `build` and `production-gameplay` before assigning the live domain.
 3. Vercel sends `vercel.deployment.ready` to GitHub. The [gameplay workflow](../.github/workflows/public-agent-smoke.yml) opens the candidate through the real menu, waits for a live player and fires. The check passes when the magazine count drops and the browser reports no errors. It also compares the served `skills.md` with the deployed commit. Vercel keeps serving the previous version until both required checks pass.
 4. After promotion, a half-hour [uptime check](../.github/workflows/uptime.yml) probes the homepage and leaderboard API. The daily and manual monitors repeat the same short gameplay check on the live URL. The PR browser suite covers death and restart. For map, animation or device-specific changes, run the additional [focused checks](development.md) before release.
 
