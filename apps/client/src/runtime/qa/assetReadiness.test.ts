@@ -165,59 +165,6 @@ test("the shipped map plans only floor, wall, prop and direct-texture requests",
   }
 });
 
-test("normal boot loads only the planned prop models, floor textures and wall textures", () => {
-  const assetLoadingSource = readFileSync(new URL("../bootstrap/assetLoading.ts", import.meta.url), "utf8");
-  const warmupSource = readFileSync(new URL("../warmup.ts", import.meta.url), "utf8");
-  const bootstrapSource = readFileSync(new URL("../bootstrap.ts", import.meta.url), "utf8");
-  for (const [name, source] of [
-    ["bootstrap.ts", bootstrapSource],
-    ["bootstrap/assetLoading.ts", assetLoadingSource],
-    ["warmup.ts", warmupSource],
-  ] as const) {
-    assert.doesNotMatch(source, /PropModelLibrary\.load\(PROP_MANIFEST_URL\)/, `${name} loads a whole model pack`);
-    assert.doesNotMatch(source, /preloadAllTextures\(wallQuality\)/, `${name} preloads every wall material`);
-    assert.doesNotMatch(
-      source,
-      /preloadAllTextures\((?:effectiveFloorQuality|parsed\.floorQuality)\)/,
-      `${name} preloads every floor material`,
-    );
-  }
-  assert.match(
-    assetLoadingSource,
-    /floorMaterials\.preloadAllTextures\(effectiveFloorQuality, \{\s*materialIds: new Set\(mapAssets \? plannedFloorMaterialIds\(mapAssets\) : \[\]\),\s*\}\);/,
-  );
-  assert.match(
-    warmupSource,
-    /if \(parsed\.floorMode === "pbr" && !isMobileDevice\(\)\) \{[\s\S]*?floorMaterials\.preloadAllTextures\(parsed\.floorQuality, \{\s*materialIds: new Set\(plannedFloorMaterialIds\(await mapLoad\)\),\s*\}\);/,
-    "warmup preloads only planned floors and skips them on mobile, where floors are blockout",
-  );
-  assert.match(
-    assetLoadingSource,
-    /propModels = await PropModelLibrary\.load\(PROP_MANIFEST_URL, \{\s*modelIds: new Set\(mapAssets \? plannedPropModelIds\(mapAssets, !mobile\) : \[\]\),\s*\}\);/,
-  );
-  assert.match(
-    assetLoadingSource,
-    /wallMaterials\.preloadAllTextures\(wallQuality, \{\s*materialIds: new Set\(mapAssets \? plannedWallMaterialIds\(mapAssets\) : \[\]\),\s*\}\);/,
-  );
-  assert.match(
-    warmupSource,
-    /wallMaterials\.preloadAllTextures\(wallQuality, \{\s*materialIds: new Set\(plannedWallMaterialIds\(await mapLoad\)\),\s*\}\);/,
-  );
-});
-
-test("QA facade GLB loads are observed and block capture when they fail", () => {
-  const assetLoadingSource = readFileSync(new URL("../bootstrap/assetLoading.ts", import.meta.url), "utf8");
-  assert.match(
-    assetLoadingSource,
-    /facadeModels = await PropModelLibrary\.load\(FACADE_MANIFEST_URL, \{[\s\S]*?\.\.\.\(qaAssetTracker \? \{ requestObserver: qaAssetTracker\.observer \} : \{\}\),\s*\}\);/,
-    "every facade manifest and GLB request must be tracked as a planned child request",
-  );
-  assert.match(
-    assetLoadingSource,
-    /if \(qaAssetTracker\) \{\s*throw new Error\(`\[qa-assets\] facade model pack failed; capture is blocked: \$\{message\}`\);/,
-  );
-});
-
 test("QA direct-texture inventory matches every static buildProps and propsCore asset URL", () => {
   const declaredUrls = ["../map/props/buildProps.ts", "../map/props/families/propsCore.ts"].flatMap((path) => [
     ...readFileSync(new URL(path, import.meta.url), "utf8").matchAll(

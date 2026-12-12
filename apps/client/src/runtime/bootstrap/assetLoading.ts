@@ -17,7 +17,7 @@ export async function loadRuntimeMaterials({
   performanceSafeFallback: boolean;
   mobile: boolean;
   warmupAssets: RuntimeWarmupAssets | null;
-  mapAssets: RuntimeMapAssets | null;
+  mapAssets: RuntimeMapAssets;
   qaAssetPlan: QaAssetPlan | null;
   qaAssetTracker: QaAssetReadinessTracker | null;
   effectiveFloorQuality: RuntimeFloorQuality;
@@ -54,7 +54,7 @@ export async function loadRuntimeMaterials({
       } else {
         floorMaterials = warmupAssets?.floorMaterials ?? await FloorMaterialLibrary.load(FLOOR_MANIFEST_URL);
         await floorMaterials.preloadAllTextures(effectiveFloorQuality, {
-          materialIds: new Set(mapAssets ? plannedFloorMaterialIds(mapAssets) : []),
+          materialIds: new Set(plannedFloorMaterialIds(mapAssets)),
         });
       }
     } catch (error) {
@@ -107,7 +107,7 @@ export async function loadRuntimeMaterials({
       } else {
         wallMaterials = warmupAssets?.wallMaterials ?? await WallMaterialLibrary.load(WALL_MANIFEST_URL);
         await wallMaterials.preloadAllTextures(wallQuality, {
-          materialIds: new Set(mapAssets ? plannedWallMaterialIds(mapAssets) : []),
+          materialIds: new Set(plannedWallMaterialIds(mapAssets)),
         });
       }
     } catch (error) {
@@ -143,7 +143,7 @@ export async function loadRuntimeMaterials({
       // Mobile has never loaded the R8 wall-foot clutter models; buildR8Clutter
       // skips records whose model is absent.
       propModels = await PropModelLibrary.load(PROP_MANIFEST_URL, {
-        modelIds: new Set(mapAssets ? plannedPropModelIds(mapAssets, !mobile) : []),
+        modelIds: new Set(plannedPropModelIds(mapAssets, !mobile)),
       });
     }
   } catch (error) {
@@ -166,8 +166,8 @@ export async function loadRuntimeMaterials({
   // blockout walls. Collision never depends on these models.
   let facadeModels: PropModelLibrary | null = null;
   const facadeModelIds = new Set([
-    ...(mapAssets?.blockout.sectionModels ?? []).map((section) => section.modelId),
-    ...(mapAssets?.blockout.authoredPlacements ?? []).map((placement) => placement.modelId),
+    ...(mapAssets.blockout.sectionModels ?? []).map((section) => section.modelId),
+    ...(mapAssets.blockout.authoredPlacements ?? []).map((placement) => placement.modelId),
   ]);
   if (facadeModelIds.size > 0) {
     try {

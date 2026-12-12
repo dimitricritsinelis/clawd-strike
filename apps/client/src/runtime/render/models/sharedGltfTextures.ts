@@ -6,6 +6,8 @@ import {
   Texture,
   TextureLoader,
 } from "three";
+import { FACADE_TEXTURE_NAME, FACADE_TEXTURES, MOBILE_FACADE_TEXTURES } from "../../assetManifests";
+import { isMobileDevice } from "../../input/MobileDetect";
 
 // glTF images referenced by URL. Installed facade GLBs point every finish at a
 // content-addressed file under facades/textures/, so one image is shared by
@@ -26,28 +28,36 @@ function prefersImageBitmap(): boolean {
   return true;
 }
 
+function decodeSource(url: string): Promise<Source<unknown>> {
+  return new Promise((resolve, reject) => {
+    const done = (image: unknown): void => {
+      const source = new Source(image);
+      source.needsUpdate = true;
+      resolve(source);
+    };
+    if (prefersImageBitmap()) {
+      new ImageBitmapLoader(DefaultLoadingManager).load(url, done, undefined, reject);
+    } else {
+      new TextureLoader(DefaultLoadingManager).load(url, (texture) => done(texture.image), undefined, reject);
+    }
+  });
+}
+
 function loadSource(requestedUrl: string): Promise<Source<unknown>> {
-  // GLTFLoader joins the GLB's directory with "../textures/<file>", so each
-  // area directory spells the same file differently.
-  const url = typeof location === "undefined" ? requestedUrl : new URL(requestedUrl, location.href).href;
-  let pending = sourcesByUrl.get(url);
-  if (!pending) {
-    pending = new Promise<Source<unknown>>((resolve, reject) => {
-      const done = (image: unknown): void => {
-        const source = new Source(image);
-        source.needsUpdate = true;
-        resolve(source);
-      };
-      if (prefersImageBitmap()) {
-        // GLTFLoader's own defaults: no premultiply, orientation from the file.
-        new ImageBitmapLoader(DefaultLoadingManager).load(url, done, undefined, reject);
-      } else {
-        new TextureLoader(DefaultLoadingManager).load(url, (texture) => done(texture.image), undefined, reject);
-      }
-    });
-    pending.catch(() => sourcesByUrl.delete(url));
-    sourcesByUrl.set(url, pending);
-  }
+  // Each GLB references the same texture relative to a different area folder.
+  const original = typeof location === "undefined" ? requestedUrl : new URL(requestedUrl, location.href).href;
+  const existing = sourcesByUrl.get(original);
+  if (existing) return existing;
+
+  const prefix = typeof location === "undefined" ? "" : location.origin + FACADE_TEXTURES;
+  const name = prefix && original.startsWith(prefix) ? original.slice(prefix.length) : "";
+  // Share both the mobile request and its fallback. A missing or undecodable
+  // derivative must not leave every model using this finish untextured.
+  const pending = FACADE_TEXTURE_NAME.test(name) && isMobileDevice()
+    ? decodeSource(`${MOBILE_FACADE_TEXTURES}${name}.webp`).catch(() => decodeSource(original))
+    : decodeSource(original);
+  pending.catch(() => sourcesByUrl.delete(original));
+  sourcesByUrl.set(original, pending);
   return pending;
 }
 

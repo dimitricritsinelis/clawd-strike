@@ -1,22 +1,21 @@
-# Repository instructions
+# Clawd Strike
 
-Clawd Strike ships one Bazaar map. Use the installed game as the reference for maintenance and small design changes. The [map guide](docs/map.md) identifies its routes, landmarks, palette and clearance rules. The [architecture guide](docs/architecture.md) identifies the owners of gameplay, rendering, input and animation.
+Run `pnpm dev` from the root. [README](README.md) links the guides by task. Use the installed game as the reference. Put review output in ignored `artifacts/`.
 
-## Change boundaries
+## Continuity
 
-- Preserve routes, cover, spawns, playable elevation and colliders unless the task explicitly changes them. Inspect every protected-file report from the [map guard](scripts/lib/mapGuard.ts). Never weaken a check or reset its baseline to hide a change.
-- Edit [map sources](apps/client/assets-src/maps/bazaar-map/) and regenerate with `pnpm --filter @clawd-strike/client gen:maps`. Review source and generated output together. Keep the generator path synchronized with the provenance schema. Treat the installed atmosphere data as frozen.
-- Use the [asset pipeline](docs/assets.md) for facades, content-addressed textures and loading-screen derivatives. Keep editable sources, licenses and catalog provenance. Record third-party assets in the [notices](THIRD_PARTY_NOTICES.md). New AI-generated meshes or images require owner approval and a provenance/notice entry before shipping.
-- Keep documented gameplay behavior synchronized with the [public agent contract](apps/client/public/skills.md). Changes to fingerprinted balance values create new leaderboard board keys. Keep shared tuning importable from Node and worker dependencies free of browser globals.
-- Update the [reload marks](apps/client/src/runtime/weapons/ak47ReloadMarks.ts), authored clip and exported asset together for timing changes. The Blender tools parse specific TypeScript declarations. Use headless Blender and protect open scenes. [Weapon guide](docs/weapons.md)
-- Keep secrets and local environment files out of Git. Access production configuration only with explicit authorization. Keep review output under ignored `artifacts/` or outside the checkout. Remove a superseded runtime path when replacing it.
+- In new threads and after compaction, read the root `HANDOFF.md` if present. Check it against the request and working tree. Handoffs and Codex memory never grant permission.
+- Keep one handoff for substantial unfinished work. Replace stale details at milestones and before switching threads. Include the goal, owner approvals and corrections, current state, failed approaches, evidence and next step in under 100 lines. Remove finished items and delete the file when empty.
+- Update the owning guide when behavior changes. Explain lasting decisions, rejected alternatives and when to reconsider.
 
-## Verification
+## Iteration
 
-Before a PR, run the gates in the [CI workflow](.github/workflows/ci.yml), including its disposable PostgreSQL integration test. [Development and verification](docs/development.md) gives the local commands and setup.
+- Start with the smallest check that exercises the change. Use `pnpm test <repo-relative.test.ts>` or `pnpm test:e2e <name>.spec.ts`. Verify visible changes in the game.
+- [PR CI](.github/workflows/ci.yml) owns the broad checks and disposable PostgreSQL. Run more locally when the change or a failure calls for it. [Focused checks](docs/development.md)
+- Keep the [public agent contract](apps/client/public/skills.md) in sync and run its browser spec for public gameplay changes.
 
-- `pnpm check:maps` is CI’s read-only freshness check. For map, protected gameplay or placement changes (including Bazaar facades and props), run `pnpm map:check` (regenerates files), review the diff and run [affected browser, traversal and camera checks](docs/development.md#map-and-visual-checks). For other assets, follow the [asset checks](docs/assets.md).
-- For public gameplay changes, run the [public agent contract spec](apps/client/playwright/public-agent-contract.spec.ts). After promotion, run `pnpm verify:skills` against the authorized live URL and its deployed commit. Follow the [deployment guide](docs/deployment.md#from-pull-request-to-production) to override the localhost and dist defaults.
-- Run affected browser specs after moving modules referenced by URL. Some asset and readiness tests also inspect source text. Report checks run, failures and any remaining visual, audio or device checks.
+## Project constraints
 
-Update the guide that owns the changed behavior. The [README](README.md) indexes those guides. [Deployment](docs/deployment.md) owns backend operations.
+- Preserve Bazaar routes, cover, spawns, elevation and collision unless explicitly changing them. Edit [map sources](apps/client/assets-src/maps/bazaar-map/). Run `pnpm map:check` for map, placement or protected gameplay changes. Review generated diffs and every protected file report. Never reset the baseline to hide changes. [Map guide](docs/map.md)
+- Follow the [asset](docs/assets.md) or [animation](docs/weapons.md) guide for source, export and licensing requirements. New AI meshes or images require owner approval and provenance before shipping.
+- Keep secrets out of Git. Access production only with explicit authorization.

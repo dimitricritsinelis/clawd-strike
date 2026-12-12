@@ -231,7 +231,7 @@ export function computeAccuracyPercent(shotsHit: number, shotsFired: number): nu
 }
 
 /** Base kill value for a 1-indexed wave number. */
-function getWaveKillValue(wave: number): number {
+export function getWaveKillValue(wave: number): number {
   return SHARED_CHAMPION_KILL_SCORE + (Math.max(1, wave) - 1) * SHARED_CHAMPION_WAVE_SCORE_INCREMENT;
 }
 

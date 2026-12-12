@@ -1,33 +1,20 @@
 import path from "node:path";
-import { exportAgentSdkRepo, type ExportAgentSdkOptions } from "./lib/agentSdkExport";
+import { parseArgs } from "node:util";
+import { exportAgentSdkRepo } from "./lib/agentSdkExport";
 
-function readFlagValue(argv: string[], flag: string): string | undefined {
-  const index = argv.indexOf(flag);
-  if (index === -1) return undefined;
-  return argv[index + 1];
-}
-
-function hasFlag(argv: string[], flag: string): boolean {
-  return argv.includes(flag);
-}
-
-function parseArgs(argv: string[]): ExportAgentSdkOptions {
-  const options: ExportAgentSdkOptions = {
-    dryRun: hasFlag(argv, "--dry-run"),
-  };
-  const outDir = readFlagValue(argv, "--out");
-  const expectOrigin = readFlagValue(argv, "--expect-origin");
-  if (outDir) {
-    options.outDir = outDir;
-  }
-  if (expectOrigin) {
-    options.expectOrigin = expectOrigin;
-  }
-  return options;
-}
-
-const options = parseArgs(process.argv.slice(2));
-const result = await exportAgentSdkRepo(options);
+const { values } = parseArgs({
+  args: process.argv.slice(process.argv[2] === "--" ? 3 : 2),
+  options: {
+    "dry-run": { type: "boolean", default: false },
+    out: { type: "string" },
+    "expect-origin": { type: "string" },
+  },
+});
+const result = await exportAgentSdkRepo({
+  dryRun: values["dry-run"],
+  ...(values.out && { outDir: values.out }),
+  ...(values["expect-origin"] && { expectOrigin: values["expect-origin"] }),
+});
 
 console.log(JSON.stringify({
   dryRun: result.dryRun,

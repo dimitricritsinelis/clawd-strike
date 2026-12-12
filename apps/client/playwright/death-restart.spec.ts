@@ -22,7 +22,7 @@ function planarDistance(a: { x: number; z: number }, b: { x: number; z: number }
   return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
-test("death restart returns the runtime to a fresh wave-1 run", async ({ page }, testInfo) => {
+test("death restart returns the runtime to a fresh wave-1 run", { tag: "@smoke" }, async ({ page }, testInfo) => {
   const recorder = attachConsoleRecorder(page);
   const initialState = await gotoAgentRuntime(page, {
     baseUrl: testInfo.project.use.baseURL as string,

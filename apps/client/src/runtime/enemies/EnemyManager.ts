@@ -1,3 +1,4 @@
+import { SHARED_CHAMPION_WAVE_ENEMY_COUNT as ENEMIES_PER_WAVE } from "../../../../shared/highScore";
 import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import { clamp01 } from "../utils/math";
 import { Mesh, PerspectiveCamera, Raycaster, Scene, Vector3 } from "three";
@@ -106,8 +107,6 @@ const STATE_COMMIT_S: Record<EnemyState, number> = {
   FALLBACK: 0.8,
   RELOAD: 0.8,
 };
-
-export const ENEMIES_PER_WAVE = 10;
 
 export type VisibleTarget = {
   id: string;

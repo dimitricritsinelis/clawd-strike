@@ -1,16 +1,15 @@
 import { PointLight, Vector3 } from "three";
 import { RUNTIME_TEXT_API_VERSION } from "../shared/runtimeTextApi";
 import { Game } from "./game/Game";
+import { LocalRunStats } from "./game/LocalRunStats";
 import { createViewModelLighting } from "./weapons/viewModelLighting";
 import { DEFAULT_FIRE_INTERVAL_S } from "./weapons/Ak47FireController";
 import { resolveEnemyHitDamage } from "./combat/enemyHitZone";
 import { PerfHud } from "./debug/PerfHud";
 import { preloadEnemyVisualAssets, setEnemyVisualModelStreamingEnabled } from "./enemies/EnemyVisual";
-import { ENEMIES_PER_WAVE } from "./enemies/EnemyManager";
 import { PointerLockController } from "./input/PointerLock";
-import { loadMap, RuntimeMapLoadError } from "./map/spec/loadMap";
+import { loadMap } from "./map/spec/loadMap";
 import { resolveShot } from "./map/spec/shots";
-import type { RuntimeMapAssets } from "./map/spec/types";
 import { Renderer } from "./render/Renderer";
 import {
   collectSceneTextures,
@@ -33,12 +32,10 @@ import { KillFeed } from "./ui/KillFeed";
 import { HitMarker } from "./ui/HitMarker";
 import { ScoreHud } from "./ui/ScoreHud";
 import { MobileScoreStrip } from "./ui/MobileScoreStrip";
-import { RoundEndScreen, type RoundStats } from "./ui/RoundEndScreen";
+import { RoundEndScreen } from "./ui/RoundEndScreen";
 import { TimerHud } from "./ui/TimerHud";
 import { DamageNumbers } from "./ui/DamageNumbers";
 import { PauseMenu } from "./ui/PauseMenu";
-import { HowToPlayOverlay } from "./ui/HowToPlayOverlay";
-import { ControlsOverlay } from "./ui/ControlsOverlay";
 import { FadeOverlay } from "./ui/FadeOverlay";
 import { HeadshotBanner } from "./ui/HeadshotBanner";
 import { CountdownHud } from "./ui/CountdownHud";
@@ -122,7 +119,6 @@ const AGENT_BACKGROUND_STEP_INTERVAL_MS = 500;
 /** Frames that may throw back-to-back before the loop stops trying. */
 const MAX_CONSECUTIVE_FRAME_ERRORS = 10;
 const TEXTURE_STABLE_WINDOW_MS = 500;
-const SCENE_COMPILE_TIMEOUT_MS = 2_500;
 // Human-play boot gate budgets. Every stage is individually bounded so a bad
 // network or driver can delay the reveal by at most the sum of these caps.
 const MAP_ASSET_SETTLE_TIMEOUT_MS = 10_000;
@@ -182,17 +178,6 @@ function isDebugBuffType(value: string): value is BuffType {
   return (BUFF_TYPES as readonly string[]).includes(value);
 }
 
-function formatMapLoadError(error: unknown): string {
-  if (error instanceof RuntimeMapLoadError) {
-    const status = typeof error.status === "number" ? ` (status ${error.status})` : "";
-    return `Failed to load map JSON\nURL: ${error.url}${status}\n${error.message}`;
-  }
-  if (error instanceof Error) {
-    return `Failed to load map JSON\n${error.message}`;
-  }
-  return `Failed to load map JSON\n${String(error)}`;
-}
-
 function splitOverlayMessages(text: string | null | undefined): string[] {
   if (!text) return [];
   return text
@@ -201,9 +186,34 @@ function splitOverlayMessages(text: string | null | undefined): string[] {
     .filter((line) => line.length > 0);
 }
 
+function releaseResources(cleanup: Array<() => void>): void {
+  while (cleanup.length) {
+    try {
+      cleanup.pop()!();
+    } catch (error) {
+      console.error("[runtime] cleanup failed", error);
+    }
+  }
+}
+
 export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): Promise<RuntimeHandle> {
-  const appRoot = getAppRoot();
-  const runtimeRoot = createRuntimeRoot(appRoot);
+  // A rejected bootstrap never hands a teardown handle back to the menu.
+  const cleanup: Array<() => void> = [];
+  try {
+    return await mountRuntime(options, cleanup);
+  } catch (error) {
+    releaseResources(cleanup);
+    throw error;
+  }
+}
+
+async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() => void>): Promise<RuntimeHandle> {
+  function own<T extends { dispose(): void }>(resource: T): T {
+    cleanup.push(() => resource.dispose());
+    return resource;
+  }
+  let viewModel: ViewModelInstance | null = options.warmup?.viewModel ?? null;
+  cleanup.push(() => viewModel?.dispose());
   const parsedUrlParams = parseRuntimeUrlParams(window.location.search);
   const qaAssetProfile = resolveQaAssetProfile(window.location.search);
   const deterministicQa = qaAssetProfile !== null;
@@ -255,6 +265,10 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
   const performanceSafeFallback = mobile && warmupTimedOut;
   const bootStartedAtMs = performance.now();
 
+  // Without a map there is no playable runtime. Reject before mounting any UI.
+  const mapAssets = warmupAssets?.mapAssets ?? await loadMap(runtimeParams.mapId);
+  const runtimeRoot = createRuntimeRoot(getAppRoot());
+  cleanup.push(() => runtimeRoot.remove());
   const warningOverlay = createOverlay(runtimeRoot, {
     left: "16px",
     top: "16px",
@@ -267,64 +281,34 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     lineHeight: "1.35",
   });
 
-  const errorOverlay = createOverlay(runtimeRoot, {
-    left: "50%",
-    top: "50%",
-    transform: "translate(-50%, -50%)",
-    borderRadius: "12px",
-    padding: "12px 14px",
-    border: "1px solid rgba(138, 12, 12, 0.45)",
-    background: "rgba(255, 236, 236, 0.96)",
-    color: "#730f0f",
-    fontSize: "13px",
-    lineHeight: "1.35",
-  });
   const crosshair = createCrosshair(runtimeRoot);
-  const perfHud = new PerfHud(runtimeRoot, runtimeParams.perf);
-  const ammoHud = new AmmoHud(runtimeRoot);
-  const healthHud = new HealthHud(runtimeRoot);
+  const perfHud = own(new PerfHud(runtimeRoot, runtimeParams.perf));
+  const ammoHud = own(new AmmoHud(runtimeRoot));
+  const healthHud = own(new HealthHud(runtimeRoot));
   healthHud.setGodModeEnabled(effectiveUnlimitedHealth);
-  const hitVignette = new HitVignette(runtimeRoot);
-  const deathScreen = new DeathScreen(runtimeRoot, gameplayTuning.flow.deathRestart);
-  const hitMarker = new HitMarker(crosshair);
-  const scoreHud = mobile
-    ? new MobileScoreStrip(runtimeRoot)
-    : new ScoreHud(runtimeRoot, runtimeParams.playerName);
-  const killFeed = new KillFeed(runtimeRoot, {
+  const hitVignette = own(new HitVignette(runtimeRoot));
+  const deathScreen = own(new DeathScreen(runtimeRoot, gameplayTuning.flow.deathRestart));
+  const hitMarker = own(new HitMarker(crosshair));
+  let runStats = new LocalRunStats();
+  const desktopScoreHud = mobile ? null : own(new ScoreHud(runtimeRoot, runtimeParams.playerName));
+  const scoreHud = desktopScoreHud ?? own(new MobileScoreStrip(runtimeRoot));
+  const killFeed = own(new KillFeed(runtimeRoot, {
     anchorEl: scoreHud.root,
     gapPx: 8,
-  });
-  const roundEndScreen = new RoundEndScreen(runtimeRoot);
-  const timerHud = new TimerHud(runtimeRoot);
-  const headshotBanner = new HeadshotBanner(runtimeRoot);
-  const countdownHud = new CountdownHud(runtimeRoot);
-  const damageNumbers = new DamageNumbers(runtimeRoot);
-  const pauseMenu = new PauseMenu(runtimeRoot);
-  const howToPlayOverlay = new HowToPlayOverlay(runtimeRoot, gameplayTuning);
-  const controlsOverlay = new ControlsOverlay(runtimeRoot);
-  const fadeOverlay = new FadeOverlay(runtimeRoot);
+  }));
+  const roundEndScreen = own(new RoundEndScreen(runtimeRoot));
+  const timerHud = own(new TimerHud(runtimeRoot));
+  const headshotBanner = own(new HeadshotBanner(runtimeRoot));
+  const countdownHud = own(new CountdownHud(runtimeRoot));
+  const damageNumbers = own(new DamageNumbers(runtimeRoot));
+  const pauseMenu = own(new PauseMenu(runtimeRoot, gameplayTuning, mobile));
+  const fadeOverlay = own(new FadeOverlay(runtimeRoot));
   killFeed.prewarm(4);
   damageNumbers.prewarm(4);
 
-  let mapLoaded = false;
-  let mapErrorMessage: string | null = null;
-  let shotActive = false;
-  let shotId: string | null = null;
-  let inputFrozen = false;
   let respawnInProgress = false;
-
-  let mapAssets: RuntimeMapAssets | null = null;
-  try {
-    mapAssets = warmupAssets?.mapAssets ?? await loadMap(runtimeParams.mapId);
-    mapLoaded = true;
-  } catch (error) {
-    mapErrorMessage = formatMapLoadError(error);
-    errorOverlay.textContent = mapErrorMessage;
-      errorOverlay.style.display = "block";
-  }
-
   const effectiveFloorQuality = mobile ? "1k" : runtimeParams.floorQuality;
-  const qaAssetPlan = qaAssetProfile && mapAssets
+  const qaAssetPlan = qaAssetProfile
     ? createQaAssetPlan(mapAssets, qaAssetProfile, {
         floorPbr: runtimeParams.floorMode === "pbr" && !performanceSafeFallback && !mobile,
         wallPbr: runtimeParams.wallMode === "pbr" && !performanceSafeFallback && !mobile,
@@ -339,6 +323,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     : null;
   if (qaAssetTracker) {
     window.__qa_capture_state = () => qaAssetTracker.state();
+    cleanup.push(() => { delete window.__qa_capture_state; });
   }
   const qaDirectTextureResult = qaAssetTracker && qaAssetPlan
     ? preloadQaDirectTextures(qaAssetPlan, qaAssetTracker).then(
@@ -347,7 +332,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       )
     : null;
 
-  const resolvedShot = mapAssets ? resolveShot(mapAssets.shots, runtimeParams.shot) : null;
+  const resolvedShot = resolveShot(mapAssets.shots, runtimeParams.shot);
   const overviewShotAtBoot =
     (resolvedShot?.cameraPose?.pos.y ?? 0) > OVERVIEW_VIEWMODEL_DISABLE_HEIGHT_M;
 
@@ -357,21 +342,20 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       && (warmupAssets?.enemyVisualsReady ?? true),
   );
 
-  const renderer = new Renderer(runtimeRoot, {
+  const renderer = own(new Renderer(runtimeRoot, {
     ao: (performanceSafeFallback || mobile || overviewShotAtBoot) ? false : runtimeParams.ao,
     post: !(performanceSafeFallback || mobile || overviewShotAtBoot),
     maxPixelRatio: mobile ? 1.0 : undefined,
     minPixelRatio: mobile ? 0.75 : undefined,
     disableShadows: mobile || overviewShotAtBoot || !shadowsEnabled,
-  });
+  }));
   let disposed = false;
   let qaFrameCounter = 0;
   let qaRenderedFrameCounter = 0;
   let qaLastFrameAt: number | null = null;
   let qaLastStateSerializationAt: number | null = null;
   let qaStateSerializationInProgress = false;
-  let shadowWarmupFrames = 0;
-  const weaponAudio = new WeaponAudio();
+  const weaponAudio = own(new WeaponAudio());
   // Keep tooling silent. A person watching an LLM or a spec drive the game
   // should not get gunfire and ambience out of their speakers, and agent mode
   // is by definition nobody sitting at the keyboard. Real players match none of
@@ -389,7 +373,6 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
   }
   weaponAudio.prewarmCombatFeedback();
   const viewModelEnabled = runtimeParams.vm && !performanceSafeFallback && !deterministicQa;
-  let viewModel: ViewModelInstance | null = warmupAssets?.viewModel ?? null;
   let viewModelVisible = false;
 
   const appendWarning = (message: string): void => {
@@ -464,10 +447,9 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
   if (viewModelEnabled && !viewModel) {
     try {
       const { createAk47ViewModel } = await import("./weapons/Ak47AnimatedViewModel");
-      const nextViewModel = createAk47ViewModel();
-      nextViewModel.setAspect(renderer.getAspect());
-      await nextViewModel.load();
-      viewModel = nextViewModel;
+      viewModel = createAk47ViewModel();
+      viewModel.setAspect(renderer.getAspect());
+      await viewModel.load();
     } catch (error: unknown) {
       const message = `Failed to load AK47 viewmodel\n${error instanceof Error ? error.message : String(error)}`;
       appendWarning(message);
@@ -500,10 +482,6 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     const perfInfo = renderer.getPerfInfo();
     bootTelemetry.readyAtMs = now - bootStartedAtMs;
     bootTelemetry.readyTextureCount = perfInfo.textures;
-    if (bootTelemetry.textureStableAtMs === null) {
-      bootTelemetry.textureStableAtMs = bootTelemetry.readyAtMs;
-      bootTelemetry.stableTextureCount = perfInfo.textures;
-    }
     trackedBootTextureCount = perfInfo.textures;
     lastBootTextureChangeAtMs = now;
   };
@@ -533,20 +511,9 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     }
   };
 
-  const waitForHiddenTextureStability = async (): Promise<void> => {
-    // Texture uploads may keep the browser main thread busy even when a timer
-    // deadline is armed. Sampling once and revealing is the only truly bounded
-    // policy; late texture growth continues to be tracked after activation.
-    const perfInfo = renderer.getPerfInfo();
-    bootTelemetry.textureStabilityTimedOut = true;
-    bootTelemetry.textureStableAtMs = performance.now() - bootStartedAtMs;
-    bootTelemetry.stableTextureCount = perfInfo.textures;
-    console.info(`[runtime:boot] texture-stability wait bypassed; revealing with ${perfInfo.textures} resident textures`);
-  };
-
-  shotActive = resolvedShot?.active ?? false;
-  shotId = resolvedShot?.id ?? null;
-  inputFrozen = resolvedShot?.freezeInput ?? false;
+  const shotActive = resolvedShot?.active ?? false;
+  const shotId = resolvedShot?.id ?? null;
+  const inputFrozen = resolvedShot?.freezeInput ?? false;
   runtimeRoot.dataset.beautyShot = shotActive ? "true" : "false";
 
   let bulletHoles: BulletHoleManager | null = null;
@@ -572,8 +539,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       viewModel?.triggerShotFx(shot);
       weaponAudio.playAk47Shot();
       game.reportPlayerGunshot();
-      waveStats.shotsFired++;
-      runStats.shotsFired++;
+      runStats.recordShotFired();
       sharedChampionRunLifecycle.recordShotFired();
 
       // Enemy hit detection: re-raycast against enemy AABBs to see if the bullet
@@ -587,8 +553,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
         const enemyHit = game.checkEnemyRaycastHit(camPos, shotDir, worldHitDist + 0.1);
         if (enemyHit.hit && enemyHit.distance <= worldHitDist + 0.05) {
           const { damage, isHeadshot } = resolveEnemyHitDamage(enemyHit.hitY, enemyHit.feetY);
-          waveStats.shotsHit++;
-          runStats.shotsHit++;
+          runStats.recordShotHit();
           sharedChampionRunLifecycle.recordShotHit();
           pushPublicFeedback({ type: "enemy-hit" });
           game.applyDamageToEnemy(enemyHit.enemyId, damage, isHeadshot);
@@ -631,6 +596,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     unlimitedHealth: effectiveUnlimitedHealth,
     ...(runtimeParams.debug ? { onTogglePerfHud: () => perfHud.toggle() } : {}),
   });
+  cleanup.push(() => game.teardown());
   game.setEnemyNameplatesVisible(!shotActive);
   game.setEnemyVisualsVisible(!shotActive);
   // The shot briefly lights nearby walls and floor. It stays in the scene at
@@ -645,14 +611,16 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     getSurfaceRoots: () => game.getBulletDecalSurfaceRoots(),
   });
 
+  cleanup.push(() => bulletHoles?.dispose(game.scene));
+
   // ── Buff system ─────────────────────────────────────────────────────────────
-  const buffManager = new BuffManager(game.scene, {
+  const buffManager = own(new BuffManager(game.scene, {
     seed: runtimeParams.seed ?? 1,
     tuning: gameplayTuning.buffs,
-  });
-  const buffHud = new BuffHud(runtimeRoot);
-  const buffTextHud = new BuffTextHud(runtimeRoot, gameplayTuning);
-  const buffVignette = new BuffVignette(runtimeRoot);
+  }));
+  const buffHud = own(new BuffHud(runtimeRoot));
+  const buffTextHud = own(new BuffTextHud(runtimeRoot, gameplayTuning));
+  const buffVignette = own(new BuffVignette(runtimeRoot));
 
   const resetAllBuffModifiers = (): void => {
     game.setPlayerSpeedMultiplier(1.0);
@@ -755,26 +723,13 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       pointerLock?.requestLock();
     }
   };
-  if (mobile) {
-    pauseMenu.setMobileMode(true);
-  }
   pauseMenu.onReturnToLobby = () => {
     const lobbyUrl = `${window.location.origin}${window.location.pathname}`;
     window.location.href = lobbyUrl;
   };
-  pauseMenu.onShowHowToPlay = () => {
-    howToPlayOverlay.show();
-  };
-  pauseMenu.onShowControls = () => {
-    controlsOverlay.show();
-  };
 
-  // Wire kill feed
-  // Wire kill events → feed + ding + score counter
-  const TOTAL_ENEMIES = ENEMIES_PER_WAVE;
   let pendingKillHeal = 0;
   let pendingKillReserveAmmo = 0;
-  scoreHud.setTotal(TOTAL_ENEMIES);
   game.setEnemyKillCallback((name, isHeadshot, deathPos, enemyIndex, isWaveClosingKill) => {
     enqueueCombatFeedback({
       type: "kill",
@@ -792,19 +747,13 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
 
   // New wave → keep run score, but reset per-wave breakdowns and timing.
   game.setEnemyNewWaveCallback((_wave) => {
-    scoreHud.setTotal(TOTAL_ENEMIES);
     roundEndScreen.hide();
     roundEndShowing = false;
     roundEndElapsedS = 0;
     waveElapsedS = 0;
     timerHud.reset();
     timerHud.start();
-    // Reset per-wave stats
-    waveStats.kills = 0;
-    waveStats.totalEnemies = TOTAL_ENEMIES;
-    waveStats.shotsFired = 0;
-    waveStats.shotsHit = 0;
-    waveStats.headshots = 0;
+    runStats.startWave();
 
     // Carry behavior is part of the immutable tuning identity, so future
     // profile revisions do not need mode-specific branches here.
@@ -874,16 +823,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       waveElapsedS = 0;
       timerHud.reset();
       timerHud.start();
-      waveStats.kills = 0;
-      waveStats.totalEnemies = TOTAL_ENEMIES;
-      waveStats.shotsFired = 0;
-      waveStats.shotsHit = 0;
-      waveStats.headshots = 0;
-      runStats.kills = 0;
-      runStats.shotsFired = 0;
-      runStats.shotsHit = 0;
-      runStats.headshots = 0;
-      runHeadshotsPerWave = [];
+      runStats = new LocalRunStats();
       runActiveTimeS = 0;
       lastDamageCause = null;
       previousHealth = game.getPlayerHealth();
@@ -894,8 +834,6 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       beginSharedChampionRun();
       game.setFreezeInput(false);
       pauseMenu.hide();
-      howToPlayOverlay.hide();
-      controlsOverlay.hide();
       respawnInProgress = false;
       // Brief hold at black, then fade back in
       setTimeout(() => {
@@ -904,28 +842,14 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     });
   };
 
-  // The human boot gate below serves desktop players in real browsers. It must
-  // never run for deterministic QA (own readiness tracker), automation
-  // (Playwright specs and smokes boot autostart=human without qa=1 and their
-  // wall-clock budgets assume the historical fast boot), authored-shot runs
-  // (review cameras, including tens-of-seconds overview frames), or software
-  // rasterizers, where whole-scene compiles and renders have monopolized the
-  // main thread in the past.
-  // ?bootGate=1 opts hardware-backed automation back in. Without it this gate — the one every
-  // desktop player goes through — is unreachable from any test by construction,
-  // so nothing would catch it hanging or regressing. It only ever makes boot do
-  // more work behind the loading overlay. Software GL remains excluded because
-  // synchronous driver work cannot be interrupted by the timer budgets.
-  const forceHumanBootGate = runtimeParams.forceHumanBootGate;
+  // Only precompile the entire scene for hardware desktop players. Automation
+  // can opt in with ?bootGate=1. Software GL has its own completion fence.
   const humanBootGateEligible =
-    mapAssets !== null
-    && !deterministicQa
-    // Whole-scene shader compilation can monopolize Safari's main thread;
-    // Promise timers cannot interrupt that driver work. Use staged mobile boot.
+    !deterministicQa
     && !mobile
     && runtimeParams.controlMode === "human"
     && runtimeParams.shot === null
-    && (navigator.webdriver !== true || forceHumanBootGate)
+    && (navigator.webdriver !== true || runtimeParams.forceHumanBootGate)
     && !isLikelySoftwareGl(renderer);
 
   if (
@@ -953,17 +877,13 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     }
   }
 
-  if (mapAssets) {
-    game.setMapSpecs(mapAssets.blockout, mapAssets.anchors);
-    shadowWarmupFrames = 0;
-  }
-  let restoreOverviewRenderLod = (): void => {};
+  game.setMapSpecs(mapAssets.blockout, mapAssets.anchors);
   if (overviewShotAtBoot) {
     // At overview altitude sub-2.5 m meshes are only a few pixels wide, yet the
     // uncullable whole-map draw list makes the deterministic review camera take
     // tens of seconds per frame. Preserve all landmark assemblies and macro
     // architecture while omitting only sub-pixel detail for this debug view.
-    restoreOverviewRenderLod = applyOverviewRenderLod(game.scene);
+    cleanup.push(applyOverviewRenderLod(game.scene));
   }
   if (resolvedShot?.cameraPose) {
     game.setCameraPose(resolvedShot.cameraPose);
@@ -994,162 +914,53 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     game.setWeaponDebugSnapshot(false, -1, 180);
   }
 
-  // Full-map software initialization is staged below: shaders and textures
-  // first, then an actual GPU completion fence before readiness and reveal.
-  bootTelemetry.hiddenWarmupRenderDone = false;
-
-  // Pre-warm buff orb materials so shader variants compile during warmup (not on first orb spawn)
+  // Prime the first draw behind the menu. Hardware can reveal after a
+  // compile timeout. Software must finish the draw before timed QA starts.
   const disposeWarmupOrb = buffManager.warmupOrbRenderer(game.camera);
-
-  // The staged overview frame already visits every map-visible shader. Running
-  // compileAsync again from that camera asks Three to traverse the entire bazaar
-  // at once and can leave deterministic top-down review shots stuck in warmup.
-  // Gameplay cameras keep the explicit precompile so their first reveal remains
-  // hitch-free; overview shots proceed to the texture-stability renders below.
-  if (!overviewCameraAtBoot && !mapAssets) {
-    try {
-      if (syncViewportIfChanged()) {
-        renderStagedFrame();
-      }
-      console.info("[runtime:boot] scene precompile started");
-      let compileTimeoutId = 0;
-      const compileResult = await Promise.race<"compiled" | "timed-out">([
-        renderer.compileSceneAsync(
-          game.scene,
-          game.camera,
-          viewModel?.viewModelScene ?? null,
-          viewModel?.viewModelCamera ?? null,
-          viewModelVisible,
-        ).then(() => "compiled" as const),
-        new Promise<"timed-out">((resolve) => {
-          compileTimeoutId = window.setTimeout(() => resolve("timed-out"), SCENE_COMPILE_TIMEOUT_MS);
-        }),
-      ]);
-      window.clearTimeout(compileTimeoutId);
-      bootTelemetry.precompiled = compileResult === "compiled";
-      bootTelemetry.precompileTimedOut = compileResult === "timed-out";
-      console.info(
-        compileResult === "compiled"
-          ? "[runtime:boot] scene precompile completed"
-          : `[runtime:boot] scene precompile expired after ${SCENE_COMPILE_TIMEOUT_MS}ms; revealing without blocking`,
-      );
-    } catch (error) {
-      appendWarning(
-        `Shader precompile failed. Continuing without compile warmup.\n${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  } else if (mapAssets && humanBootGateEligible) {
-    // Live human play in a real browser on hardware GL: pay the whole
-    // first-frame cost here, behind the loading overlay, so the reveal frame
-    // renders at full speed with no shader-compile freeze and no texture
-    // pop-in. QA, automation, shot runs, and software rasterizers are excluded
-    // by humanBootGateEligible and keep the historical fast boot below.
-    try {
-      console.info("[runtime:boot] human map readiness gate started");
-      // 1. Let stragglers started through the default loading manager settle
-      //    (prop GLB textures load fire-and-forget during the map build).
+  try {
+    if (humanBootGateEligible || renderer.softwareRendering) {
+      const software = renderer.softwareRendering;
       const assetSettle = await waitForPendingAssetLoads(MAP_ASSET_SETTLE_TIMEOUT_MS);
-      // 2. Compile every shader variant the scene needs.
       let compileTimeoutId = 0;
-      const compileResult = await Promise.race<"compiled" | "timed-out">([
-        renderer.compileSceneAsync(
-          game.scene,
-          game.camera,
-          viewModel?.viewModelScene ?? null,
-          viewModel?.viewModelCamera ?? null,
-          viewModelVisible,
-        ).then(() => "compiled" as const),
-        new Promise<"timed-out">((resolve) => {
-          compileTimeoutId = window.setTimeout(() => resolve("timed-out"), MAP_SCENE_COMPILE_TIMEOUT_MS);
-        }),
-      ]);
-      window.clearTimeout(compileTimeoutId);
-      bootTelemetry.precompiled = compileResult === "compiled";
-      bootTelemetry.precompileTimedOut = compileResult === "timed-out";
-      // 3. Upload every referenced texture to the GPU in overlay-friendly
-      //    batches instead of letting the first visible frames pay for it.
-      const webglRenderer = renderer.getWebGLRenderer();
-      let uploadedTextures = 0;
-      if (webglRenderer) {
-        const sceneTextures = collectSceneTextures(game.scene);
-        const viewModelTextures = viewModel?.viewModelScene
-          ? collectSceneTextures(viewModel.viewModelScene)
-          : [];
-        uploadedTextures = await uploadTexturesInBatches(webglRenderer, [
-          ...sceneTextures,
-          ...viewModelTextures,
+      try {
+        bootTelemetry.precompiled = await Promise.race([
+          renderer.compileSceneAsync(
+            game.scene, game.camera, viewModel?.viewModelScene ?? null,
+            viewModel?.viewModelCamera ?? null, viewModelVisible,
+          ).then(() => true),
+          new Promise<boolean>((resolve) => {
+            compileTimeoutId = window.setTimeout(() => resolve(false), MAP_SCENE_COMPILE_TIMEOUT_MS);
+          }),
         ]);
+      } finally {
+        window.clearTimeout(compileTimeoutId);
       }
-      // 4. One hidden render primes the remaining lazy paths (static shadow
-      //    map, sky, sprites) so the reveal frame has nothing left to build.
-      renderer.renderWithViewModel(
-        game.scene,
-        game.camera,
-        viewModel?.viewModelScene ?? null,
-        viewModel?.viewModelCamera ?? null,
-        viewModelVisible,
-      );
-      bootTelemetry.hiddenWarmupRenderDone = true;
-      console.info(
-        `[runtime:boot] human map readiness gate done (assets=${assetSettle}, compile=${compileResult}, texturesUploaded=${uploadedTextures})`,
-      );
-    } catch (error) {
-      appendWarning(
-        `Map readiness gate failed. Revealing anyway.\n${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  } else if (mapAssets && renderer.softwareRendering) {
-    // Keep first-paint shader linking and texture uploads out of the first
-    // synchronous gameplay frame. Compile asynchronously and yield between
-    // texture batches while the loading overlay is still active; keep full quality.
-    console.info("[runtime:boot] software scene precompile started");
-    let compileTimeoutId = 0;
-    try {
-      await waitForPendingAssetLoads(MAP_ASSET_SETTLE_TIMEOUT_MS);
-      await Promise.race([
-        renderer.compileSceneAsync(game.scene, game.camera,
-          viewModel?.viewModelScene ?? null, viewModel?.viewModelCamera ?? null, viewModelVisible),
-        new Promise<never>((_, reject) => {
-          compileTimeoutId = window.setTimeout(() => reject(new Error(`Software scene precompile exceeded ${MAP_SCENE_COMPILE_TIMEOUT_MS}ms`)), MAP_SCENE_COMPILE_TIMEOUT_MS);
-        }),
-      ]);
-      bootTelemetry.precompiled = true;
-      const webglRenderer = renderer.getWebGLRenderer();
-      if (webglRenderer) {
-        await uploadTexturesInBatches(webglRenderer, [
-          ...collectSceneTextures(game.scene),
-          ...(viewModel?.viewModelScene ? collectSceneTextures(viewModel.viewModelScene) : []),
-        ]);
+      bootTelemetry.precompileTimedOut = !bootTelemetry.precompiled;
+      if (software && !bootTelemetry.precompiled) {
+        throw new Error(`Software scene precompile exceeded ${MAP_SCENE_COMPILE_TIMEOUT_MS}ms`);
       }
-      console.info("[runtime:boot] software scene precompile completed");
-      // compileAsync and initTexture do not initialize geometry buffers, shadow
-      // programs or postprocessing passes. Complete that first draw during boot,
-      // before readiness lets QA apply its steady-state frame deadline.
-      const firstDrawStartedAt = performance.now();
-      console.info("[runtime:boot] software first draw started");
-      renderer.renderWithViewModel(game.scene, game.camera,
-        viewModel?.viewModelScene ?? null, viewModel?.viewModelCamera ?? null, viewModelVisible);
-      // WebGL finish() can return before the browser's GPU service retires the
-      // submitted commands. Poll the actual fence under the startup-only budget
-      // so Ready never hands an unfinished initialization draw to a QA request.
-      await renderer.waitForFrameReady(SOFTWARE_FRAME_INIT_TIMEOUT_MS);
+      const webgl = renderer.getWebGLRenderer();
+      const uploaded = webgl ? await uploadTexturesInBatches(webgl, [
+        ...collectSceneTextures(game.scene),
+        ...(viewModel?.viewModelScene ? collectSceneTextures(viewModel.viewModelScene) : []),
+      ]) : 0;
+      console.info(`[runtime:boot] map readiness (assets=${assetSettle}, compiled=${bootTelemetry.precompiled}, texturesUploaded=${uploaded})`);
+      const started = performance.now();
+      renderFrameNow();
+      if (software) {
+        await renderer.waitForFrameReady(SOFTWARE_FRAME_INIT_TIMEOUT_MS);
+        console.info(`[runtime:boot] software first draw completed (${(performance.now() - started).toFixed(1)}ms)`);
+      }
       bootTelemetry.hiddenWarmupRenderDone = true;
-      console.info(`[runtime:boot] software first draw completed (${(performance.now() - firstDrawStartedAt).toFixed(1)}ms)`);
-    } finally {
-      window.clearTimeout(compileTimeoutId);
     }
-  } else if (mapAssets) {
-    // Deterministic QA and agent runs keep the historical behavior: their
-    // readiness tracking and boot budgets live in the QA harness, and three's
-    // compileAsync has monopolized software GPUs here in the past.
-    console.info("[runtime:boot] scene precompile skipped for staged map scene");
+  } catch (error) {
+    if (renderer.softwareRendering) throw error;
+    appendWarning(`Map readiness gate failed. Revealing anyway.\n${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    disposeWarmupOrb();
   }
 
-  // Clean up warmup orb now that shaders are compiled
-  disposeWarmupOrb();
-
   syncViewportIfChanged();
-  await waitForHiddenTextureStability();
   markBootReady();
   bootTelemetry.revealPhase = "ready";
   console.info(`[runtime:boot] runtime marked ready at ${bootTelemetry.readyAtMs?.toFixed(1) ?? "n/a"}ms`);
@@ -1166,19 +977,18 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
   ) {
     // ── Mobile: touch controls instead of pointer lock ──────────────
     game.setMobileActive(true);
-    touchInput = new TouchInputManager(runtimeRoot, {
+    touchInput = own(new TouchInputManager(runtimeRoot, {
       joystickRadiusPx: gameplayTuning.touch.joystickRadiusPx,
       moveDeadzone: gameplayTuning.touch.moveDeadzone,
       aimAssistEnabled: gameplayTuning.touch.aimAssist.enabled,
-    });
-    mobileTouchHud = new MobileTouchHud(runtimeRoot, touchInput);
+    }));
+    mobileTouchHud = own(new MobileTouchHud(runtimeRoot, touchInput));
 
     // Pause button wiring
     mobileTouchHud.onPause = () => {
       if (game.getIsDead() || inputFrozen) return;
       if (pauseMenu.isVisible()) {
-        pauseMenu.hide();
-        pauseMenu.onResume?.();
+        pauseMenu.resume();
       } else {
         pauseMenu.show();
       }
@@ -1202,7 +1012,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     fullscreenHint.show();
   } else if (!inputFrozen && runtimeParams.controlMode === "human") {
     // ── Desktop: pointer lock as before ─────────────────────────────
-    pointerLock = new PointerLockController({
+    pointerLock = own(new PointerLockController({
       lockEl: renderer.canvas,
       onLockChange: (locked) => {
         game.setPointerLocked(locked);
@@ -1227,7 +1037,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
         swayMouseDeltaX += deltaX;
         swayMouseDeltaY += deltaY;
       },
-    });
+    }));
   }
 
   let runtimeActive = false;
@@ -1248,15 +1058,10 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
   let startCountdownS = 0;      // pre-combat countdown after the loading screen; sim and wave timer wait on it
   let pendingRallyingCry = false;  // true when rallying cry should fire after delay
   let rallyingCryDelayS = 0;       // countdown before rallying cry activates
-  const isGameplayOverlaySuspended = (): boolean => Boolean(
-    pauseMenu.isVisible()
-    || howToPlayOverlay.isVisible()
-    || controlsOverlay.isVisible()
-  );
   roundEndScreen.onContinue = () => {
     const skipAfterS = gameplayTuning.flow.skipAvailableAfterS;
     if (
-      isGameplayOverlaySuspended()
+      pauseMenu.isVisible()
       || !roundEndShowing
       || skipAfterS === null
       || roundEndElapsedS < skipAfterS
@@ -1266,21 +1071,6 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     }
   };
 
-  // Per-wave stats counters (reset each new wave)
-  const waveStats: RoundStats = {
-    kills: 0,
-    totalEnemies: TOTAL_ENEMIES,
-    shotsFired: 0,
-    shotsHit: 0,
-    headshots: 0,
-  };
-  const runStats = {
-    kills: 0,
-    shotsFired: 0,
-    shotsHit: 0,
-    headshots: 0,
-  };
-  let runHeadshotsPerWave: number[] = [];
   let perfMsPerFrame = 16.67;
   let perfFps = 60;
   const perfCpuFrameSamples: number[] = [];
@@ -1319,7 +1109,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     deriveSharedChampionBoardKey(gameplayProfileIdentity),
   );
   let bestScore = readBestScore(scoreStorageKey);
-  scoreHud.setBestScore(bestScore);
+  desktopScoreHud?.setBestScore(bestScore);
   let sharedChampionSnapshot: SharedChampionSnapshot = getSharedChampionSnapshot(gameplayProfileIdentity);
   let sharedChampionFinalizedForCurrentRun = false;
   const applySharedChampionSnapshot = (snapshot: SharedChampionSnapshot): void => {
@@ -1330,7 +1120,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       status: nextChampion ? "ready" : snapshot.status,
       champion: nextChampion,
     };
-    scoreHud.setSharedChampion(sharedChampionSnapshot);
+    desktopScoreHud?.setSharedChampion(sharedChampionSnapshot);
     deathScreen.setSharedChampion(sharedChampionSnapshot);
   };
   applySharedChampionSnapshot(sharedChampionSnapshot);
@@ -1385,7 +1175,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     const nextEvent = {
       id: feedbackEventId,
       ...event,
-    } as PublicAgentFeedbackEvent;
+    };
     recentPublicFeedbackEvents = [...recentPublicFeedbackEvents, nextEvent].slice(-PUBLIC_AGENT_FEEDBACK_MAX_EVENTS);
   };
   const applyQueuedAgentActions = (): void => {
@@ -1462,19 +1252,9 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
           const killStartedAtMs = performance.now();
           killFeed.addKill(runtimeParams.playerName, event.enemyName, event.isHeadshot);
           weaponAudio.playKillDing();
-          const waveIndex = Math.floor(runStats.kills / TOTAL_ENEMIES); // before increment
-          scoreHud.recordKill({ isHeadshot: event.isHeadshot });
-          waveStats.kills++;
-          runStats.kills++;
+          runStats.recordKill(event.isHeadshot);
           sharedChampionRunLifecycle.recordKill(event.isHeadshot);
-          if (event.isHeadshot) {
-            waveStats.headshots++;
-            runStats.headshots++;
-            while (runHeadshotsPerWave.length <= waveIndex) {
-              runHeadshotsPerWave.push(0);
-            }
-            runHeadshotsPerWave[waveIndex] = (runHeadshotsPerWave[waveIndex] ?? 0) + 1;
-          }
+          scoreHud.showKill(runStats, event.isHeadshot);
           killFeedbackMs += performance.now() - killStartedAtMs;
           break;
         }
@@ -1492,28 +1272,28 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     const playerCollision = game.getPlayerCollisionState();
     const botDebug = game.getBotDebugSnapshot();
     const currentZone = findCurrentZone(
-      mapAssets?.blockout ?? null,
+      mapAssets.blockout,
       playerPosition.x,
       playerPosition.y,
       playerPosition.z,
     );
     const warningMessages = splitOverlayMessages(warningOverlay.textContent);
     const visibleAnchorIds = collectVisibleAnchorIds(
-      mapAssets?.anchors.anchors ?? null,
+      mapAssets.anchors.anchors,
       game.getRenderedAnchorIds(),
       game.scene,
       game.camera,
     );
     const visualTelemetry = collectVisibleAssetTelemetry(
       game,
-      mapAssets?.blockout ?? null,
+      mapAssets.blockout,
       qaTelemetryTargets,
     );
     for (const asset of visualTelemetry.visibleAssets) {
       if (asset.anchorId) visibleAnchorIds.add(asset.anchorId);
     }
     const landmarkState = collectLandmarkState(
-      mapAssets?.anchors.anchors ?? null,
+      mapAssets.anchors.anchors,
       visibleAnchorIds,
       game.camera,
       renderer.getWidth(),
@@ -1522,7 +1302,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     const shotCameraPosition = resolvedShot?.cameraPose?.pos ?? null;
     const shotCameraZone = shotCameraPosition
       ? findCurrentZone(
-          mapAssets?.blockout ?? null,
+          mapAssets.blockout,
           shotCameraPosition.x,
           shotCameraPosition.y,
           shotCameraPosition.z,
@@ -1530,7 +1310,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       : null;
     const alive = !game.getIsDead();
     const pointerLocked = game.isPointerLocked();
-    const currentScore = scoreHud.getScore();
+    const currentScore = runStats.score;
     const finalScore = lastRunScore ?? currentScore;
     const gameOverVisible = deathScreen.isVisible();
     const visibility = document.visibilityState === "hidden" ? "hidden" : "visible";
@@ -1540,7 +1320,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       mode: "runtime",
       profile: gameplayProfileIdentity,
       map: {
-        loaded: mapLoaded,
+        loaded: true,
         mapId: runtimeParams.mapId,
         seed: game.getPropsBuildStats().seed,
         spawn: runtimeParams.spawn,
@@ -1551,7 +1331,6 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
           segmentsDecorated: game.getWallDetailStats().segmentsDecorated,
           instanceCount: game.getWallDetailStats().instanceCount,
         },
-        ...(mapErrorMessage ? { error: mapErrorMessage } : {}),
       },
       shot: {
         active: shotActive,
@@ -1589,7 +1368,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
         },
       },
       gameplay: {
-        active: runtimeActive && mapLoaded,
+        active: runtimeActive,
         alive,
         health: Math.max(0, Math.round(game.getPlayerHealth())),
         pointerLocked,
@@ -1716,7 +1495,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       contract: PUBLIC_AGENT_CONTRACT,
       mode: "runtime",
       profile: gameplayProfileIdentity,
-      runtimeReady: runtimeActive && mapLoaded,
+      runtimeReady: runtimeActive,
       gameplay: {
         alive,
         gameOverVisible: deathScreen.isVisible(),
@@ -1728,7 +1507,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
         reloading: ammoSnapshot.reloading,
       },
       score: {
-        current: normalizeScoreValue(scoreHud.getScore()),
+        current: normalizeScoreValue(runStats.score),
         best: normalizeScoreValue(bestScore),
         lastRun: lastRunScore === null ? null : normalizeScoreValue(lastRunScore),
         scope: "browser-session",
@@ -1739,7 +1518,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
         episodeId: feedbackEpisodeId,
         recentEvents: recentPublicFeedbackEvents.map((event) => ({ ...event })),
       },
-      perception: runtimeActive && mapLoaded ? game.getPublicPerception() : { visibleTargets: [], movementBlocked: false },
+      perception: runtimeActive ? game.getPublicPerception() : { visibleTargets: [], movementBlocked: false },
     };
   };
 
@@ -1749,17 +1528,13 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     viewModel?.setAspect(renderer.getAspect());
   }
 
-  function syncViewportIfChanged(): boolean {
+  function syncViewportIfChanged(): void {
     const nextWidth = Math.max(1, runtimeRoot.clientWidth || window.innerWidth);
     const nextHeight = Math.max(1, runtimeRoot.clientHeight || window.innerHeight);
-    if (renderer.getWidth() === nextWidth && renderer.getHeight() === nextHeight) {
-      return false;
-    }
-    syncViewportNow();
-    return true;
+    if (renderer.getWidth() !== nextWidth || renderer.getHeight() !== nextHeight) syncViewportNow();
   }
 
-  function renderStagedFrame(): void {
+  function renderFrameNow(): void {
     renderer.renderWithViewModel(
       game.scene,
       game.camera,
@@ -1784,7 +1559,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
 
     // An overlay owning the screen suspends the simulation and hands touch
     // input back to that overlay's own buttons.
-    const overlaySuspended = isGameplayOverlaySuspended();
+    const overlaySuspended = pauseMenu.isVisible();
     const intermissionSuspended = roundEndShowing
       && gameplayTuning.flow.freezeSimulationDuringIntermission;
     if (startCountdownS > 0 && !overlaySuspended) startCountdownS = Math.max(0, startCountdownS - dt);
@@ -1863,21 +1638,13 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
 
     const aliveNow = !game.getIsDead();
     if (!aliveNow && wasAlive) {
-      lastRunScore = normalizeScoreValue(scoreHud.getScore());
+      lastRunScore = normalizeScoreValue(runStats.score);
       const nextBestScore = Math.max(bestScore, lastRunScore);
       const deathCause = lastDamageCause ?? "unknown";
       const publicRunActiveTimeS = Math.round(Math.max(0, runActiveTimeS) * 10) / 10;
       const sharedChampionRunCompletion = sharedChampionFinalizedForCurrentRun
         ? null
         : sharedChampionRunLifecycle.complete();
-      const publicAccuracy = runStats.shotsFired > 0
-        ? Math.round(((runStats.shotsHit / runStats.shotsFired) * 100) * 10) / 10
-        : 0;
-      // Pad headshotsPerWave to expected length (waves with 0 headshots)
-      const expectedWaves = runStats.kills > 0 ? Math.ceil(runStats.kills / TOTAL_ENEMIES) : 0;
-      while (runHeadshotsPerWave.length < expectedWaves) {
-        runHeadshotsPerWave.push(0);
-      }
       const sharedChampionRunSummary = createSharedChampionRunSummary(
         sharedChampionRunCompletion,
         deathCause,
@@ -1888,7 +1655,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
         headshots: runStats.headshots,
         shotsFired: runStats.shotsFired,
         shotsHit: runStats.shotsHit,
-        accuracy: publicAccuracy,
+        accuracy: runStats.accuracy,
         finalScore: lastRunScore,
         bestScore: normalizeScoreValue(nextBestScore),
         deathCause,
@@ -1896,7 +1663,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       if (lastRunScore > bestScore) {
         bestScore = lastRunScore;
         writeBestScore(scoreStorageKey, bestScore);
-        scoreHud.setBestScore(bestScore);
+        desktopScoreHud?.setBestScore(bestScore);
       }
       if (!sharedChampionFinalizedForCurrentRun) {
         sharedChampionFinalizedForCurrentRun = true;
@@ -1954,7 +1721,10 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       roundEndElapsedS = 0;
       pushPublicFeedback({ type: "wave-complete" });
       if (gameplayTuning.flow.showRoundSummary) {
-        roundEndScreen.show(waveElapsedS, game.getWaveNumber(), { ...waveStats });
+        roundEndScreen.show(waveElapsedS, game.getWaveNumber(), {
+          ...runStats.wave,
+          totalEnemies: gameplayTuning.waves.enemiesPerWave,
+        });
       }
     }
     if (roundEndShowing && gameplayTuning.flow.showRoundSummary) {
@@ -1977,7 +1747,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       }
       deathScreen.show({
         playerName: runtimeParams.playerName,
-        finalScore: scoreHud.getScore(),
+        finalScore: runStats.score,
         bestScore,
         waveReached: game.getWaveNumber(),
         wavesCleared: Math.max(0, game.getWaveNumber() - 1),
@@ -2033,11 +1803,6 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     buffVignette.setRallyingCry(rcActive);
     buffVignette.update(dt);
 
-    // Update pause menu and overlays
-    pauseMenu.update(dt);
-    howToPlayOverlay.update(dt);
-    controlsOverlay.update(dt);
-
     // ── Timer: pause while dead, round-end showing, or the game is paused ────
     if (game.getIsDead() || roundEndShowing || simulationSuspended) {
       timerHud.pause();
@@ -2080,19 +1845,8 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
       game.setWeaponDebugSnapshot(false, -1, 180);
     }
 
-    if (renderFrame && shadowWarmupFrames > 0) {
-      renderer.requestShadowUpdate();
-      shadowWarmupFrames -= 1;
-    }
-
     if (renderFrame) {
-      renderer.renderWithViewModel(
-        game.scene,
-        game.camera,
-        viewModel?.viewModelScene ?? null,
-        viewModel?.viewModelCamera ?? null,
-        viewModelVisible,
-      );
+      renderFrameNow();
       const perfInfo = renderer.getPerfInfo();
       perfDrawCalls = perfInfo.drawCalls;
       perfTriangles = perfInfo.triangles;
@@ -2263,17 +2017,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     if (e.code !== "Escape") return;
     if (game.getIsDead()) return; // ignore Esc on death screen
     if (inputFrozen) return;
-    // If how-to-play or controls overlay is open, close it (pause menu stays visible)
-    if (howToPlayOverlay.isVisible()) {
-      howToPlayOverlay.hide();
-      howToPlayOverlay.onClose?.();
-      return;
-    }
-    if (controlsOverlay.isVisible()) {
-      controlsOverlay.hide();
-      controlsOverlay.onClose?.();
-      return;
-    }
+    if (pauseMenu.closeDetail()) return;
     // Resuming: hide and request the lock back, then stop. This used to fall
     // through into a 50ms timer that re-showed the menu whenever the lock had
     // not been granted yet — and Chrome rate-limits re-locking after an Esc
@@ -2281,8 +2025,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     // not be resumed with Escape at all. Menu state now follows the real
     // pointerlockchange event (see onLockChange) instead of a fixed poll.
     if (pauseMenu.isVisible()) {
-      pauseMenu.hide();
-      pauseMenu.onResume?.();
+      pauseMenu.resume();
       return;
     }
     // Not paused. Escape from a locked session makes the browser exit pointer
@@ -2307,7 +2050,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
 
   const readQaFramingSnapshot = () => {
     const visibleAnchorIds = collectVisibleAnchorIds(
-      mapAssets?.anchors.anchors ?? null,
+      mapAssets.anchors.anchors,
       game.getRenderedAnchorIds(),
       game.scene,
       game.camera,
@@ -2318,7 +2061,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
         aspect: game.camera.aspect,
       },
       landmarks: collectLandmarkState(
-        mapAssets?.anchors.anchors ?? null,
+        mapAssets.anchors.anchors,
         visibleAnchorIds,
         game.camera,
         renderer.getWidth(),
@@ -2373,8 +2116,10 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     }
   };
   window.advanceTime = async (ms: number) => {
-    // Compatibility hook: this adds simulation time while the normal loop keeps
-    // running. Real-time SDK control must not call it.
+    // At extreme magnitudes subtracting one frame no longer advances the loop.
+    if (!Number.isFinite(ms) || ms > Number.MAX_SAFE_INTEGER) {
+      throw new RangeError("Expected a finite simulation duration within the safe numeric range.");
+    }
     if (!runtimeActive) return;
     const renderFrame = !deterministicQa && (runtimeParams.controlMode !== "agent" || document.visibilityState === "visible");
     if (!renderFrame) {
@@ -2389,7 +2134,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
   // clients (the Playwright harness); real players' browsers do not get them.
   if (isInternalDebugSurface || deterministicQa || isAutomatedRuntime) {
     window.__runtime_ready_state = () => ({
-      mapLoaded: Boolean(mapAssets),
+      mapLoaded: true,
       revealPhase: bootTelemetry.revealPhase,
       shotActive,
       shotId,
@@ -2422,7 +2167,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     window.__qa_route_state = () => {
       const playerPosition = game.getPlayerPosition();
       const currentZone = findCurrentZone(
-        mapAssets?.blockout ?? null,
+        mapAssets.blockout,
         playerPosition.x,
         playerPosition.y,
         playerPosition.z,
@@ -2456,13 +2201,7 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
         timestamp: now,
         frameCounter: qaFrameCounter,
         renderedFrameCounter: qaRenderedFrameCounter,
-        runtimePhase: disposed
-          ? "disposed"
-          : mapLoaded
-            ? bootTelemetry.revealPhase
-            : mapErrorMessage
-              ? "map-error"
-              : "map-loading",
+        runtimePhase: disposed ? "disposed" : bootTelemetry.revealPhase,
         mainLoopAdvancing: runtimeActive
           && !disposed
           && qaLastFrameAt !== null
@@ -2579,7 +2318,6 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     delete window.__qa_route_state;
     delete window.__qa_heartbeat;
     delete window.__qa_framing_state;
-    delete window.__qa_capture_state;
     delete window.__debug_emit_combat_feedback;
     delete window.__debug_trigger_hit_vignette;
     delete window.__debug_eliminate_all_bots;
@@ -2589,42 +2327,8 @@ export async function bootstrapRuntime(options: RuntimeBootstrapOptions = {}): P
     delete window.__debug_reset_bot_knowledge;
     delete window.__debug_suppress_bot_intel_ms;
 
-    pointerLock?.dispose();
-    touchInput?.dispose();
-    mobileTouchHud?.dispose();
-    restoreOverviewRenderLod();
-    game.teardown();
-    weaponAudio.dispose();
-    perfHud.dispose();
-    ammoHud.dispose();
-    healthHud.dispose();
-    buffManager.dispose();
-    buffHud.dispose();
-    buffTextHud.dispose();
-    buffVignette.dispose();
-    hitVignette.dispose();
-    deathScreen.dispose();
-    killFeed.dispose();
-    headshotBanner.dispose();
-    countdownHud.dispose();
-    hitMarker.dispose();
-    scoreHud.dispose();
-    roundEndScreen.dispose();
-    timerHud.dispose();
-    damageNumbers.dispose();
-    pauseMenu.dispose();
-    howToPlayOverlay.dispose();
-    controlsOverlay.dispose();
-    fadeOverlay.dispose();
-    if (!mobile) {
-      window.removeEventListener("keydown", onKeyDownPause);
-    }
-    viewModel?.dispose();
-    renderer.dispose();
-    crosshair.remove();
-    warningOverlay.remove();
-    errorOverlay.remove();
-    runtimeRoot.remove();
+    if (!mobile) window.removeEventListener("keydown", onKeyDownPause);
+    releaseResources(cleanup);
   };
 
   window.addEventListener("pagehide", teardown);

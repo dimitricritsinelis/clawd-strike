@@ -1,22 +1,5 @@
 import { SANS_FONT } from "../../shared/uiFonts";
-/**
- * MobileScoreStrip — compact single-line score display for mobile gameplay.
- *
- * Replaces the full ScoreHud on mobile devices.
- * Shows only: kills, headshots, and score in a tiny top-right strip.
- * No player name, no session best, no world champion.
- *
- * Auto-opacity: 0.45 normally, flashes to 1.0 on kill for 1.5s.
- *
- * Implements the same public API surface as ScoreHud so bootstrap.ts
- * can use either interchangeably.
- */
-import type { SharedChampionSnapshot } from "../../../../shared/highScore";
-import { ENEMIES_PER_WAVE } from "../enemies/EnemyManager";
-
-type ScoreHudKillRecord = {
-  isHeadshot: boolean;
-};
+import type { RunScore } from "../game/LocalRunStats";
 
 const BASE_OPACITY = 0.6;
 const FLASH_OPACITY = 1.0;
@@ -29,12 +12,6 @@ export class MobileScoreStrip {
   private readonly headshotsEl: HTMLSpanElement;
   private readonly scoreEl: HTMLSpanElement;
 
-  private kills = 0;
-  private headshots = 0;
-  private score = 0;
-  private readonly WAVE_ENEMY_COUNT = ENEMIES_PER_WAVE;
-  private readonly KILL_SCORE_BASE = 5;
-  private readonly WAVE_SCORE_INCREMENT = 2;
   private flashTimerS = 0;
 
   constructor(mountEl: HTMLElement) {
@@ -110,18 +87,10 @@ export class MobileScoreStrip {
     return { el, valueEl };
   }
 
-  recordKill(record: ScoreHudKillRecord): void {
-    this.kills += 1;
-    const wave = Math.ceil(this.kills / this.WAVE_ENEMY_COUNT);
-    const killValue = this.KILL_SCORE_BASE + (wave - 1) * this.WAVE_SCORE_INCREMENT;
-    this.score += killValue;
-    if (record.isHeadshot) {
-      this.headshots += 1;
-      this.score += killValue; // headshot bonus = killValue (2× total)
-      this.headshotsEl.textContent = String(this.headshots);
-    }
-    this.killsEl.textContent = String(this.kills);
-    this.scoreEl.textContent = this.score.toLocaleString("en-US");
+  showKill(stats: RunScore): void {
+    this.killsEl.textContent = String(stats.kills);
+    this.headshotsEl.textContent = String(stats.headshots);
+    this.scoreEl.textContent = stats.score.toLocaleString("en-US");
 
     // Flash on kill
     this.root.style.opacity = String(FLASH_OPACITY);
@@ -129,9 +98,6 @@ export class MobileScoreStrip {
   }
 
   reset(): void {
-    this.kills = 0;
-    this.headshots = 0;
-    this.score = 0;
     this.flashTimerS = 0;
     this.killsEl.textContent = "0";
     this.headshotsEl.textContent = "0";
@@ -146,19 +112,6 @@ export class MobileScoreStrip {
       this.root.style.opacity = String(BASE_OPACITY);
     }
   }
-
-  setVisible(visible: boolean): void {
-    this.root.style.display = visible ? "flex" : "none";
-  }
-
-  getScore(): number {
-    return this.score;
-  }
-
-  // No-ops on mobile strip (desktop-only features)
-  setTotal(_total: number): void {}
-  setBestScore(_value: number): void {}
-  setSharedChampion(_snapshot: SharedChampionSnapshot): void {}
 
   dispose(): void {
     this.root.remove();

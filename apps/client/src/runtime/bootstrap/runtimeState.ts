@@ -7,53 +7,15 @@ import type { RuntimeVisibleAsset, ScenePerfSnapshot } from "./sceneTelemetry";
 
 export type RevealPhase = "warming" | "ready" | "revealing" | "active";
 
-export type PublicAgentFeedbackEvent =
-  | {
-      id: number;
-      type: "damage-taken";
-      amount?: number;
-    }
-  | {
-      id: number;
-      type: "enemy-hit";
-    }
-  | {
-      id: number;
-      type: "kill";
-    }
-  | {
-      id: number;
-      type: "wave-complete";
-    }
-  | {
-      id: number;
-      type: "reload-start";
-    }
-  | {
-      id: number;
-      type: "reload-end";
-    };
-
 export type PublicAgentFeedbackEventInput =
-  | {
-      type: "damage-taken";
-      amount?: number;
-    }
-  | {
-      type: "enemy-hit";
-    }
-  | {
-      type: "kill";
-    }
-  | {
-      type: "wave-complete";
-    }
-  | {
-      type: "reload-start";
-    }
-  | {
-      type: "reload-end";
-    };
+  | { type: "damage-taken"; amount?: number }
+  | { type: "enemy-hit" }
+  | { type: "kill" }
+  | { type: "wave-complete" }
+  | { type: "reload-start" }
+  | { type: "reload-end" };
+
+export type PublicAgentFeedbackEvent = PublicAgentFeedbackEventInput & { id: number };
 
 type PublicAgentFeedback = {
   episodeId?: string | number;
@@ -76,7 +38,6 @@ export type RuntimeTextState = {
       segmentsDecorated: number;
       instanceCount: number;
     };
-    error?: string;
   };
   shot: {
     active: boolean;

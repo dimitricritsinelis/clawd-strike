@@ -24,12 +24,16 @@ To install a facade, supply `assets/source/<unit>/package.json` and every GLB na
 
 `pnpm assets:facade revert <unit>` restores the last apply from its local checkpoint in `artifacts/facade-packages/`. Run the map guard again after a revert. Use `pnpm assets:facade pack-textures` only when installed GLBs need their embedded images externalized. It processes the whole catalog without creating a checkpoint.
 
-For new Poly Haven assets use `pnpm assets:fetch-model <id> --res 1k` or `pnpm assets:fetch-texture <id> --res 1k,2k`. These populate the prop or wall catalog. Use a new family ID for texture intake. A failed download deletes that family's local directory, even if it existed before the run. [Texture intake](../scripts/assets/fetch-cc0-texture.mjs)
+Desktop uses the original facade textures. On mobile the [loader](../apps/client/src/runtime/render/models/sharedGltfTextures.ts) tries a 512 px WebP copy first and retries the original on failure. In the December 2026 local preview this cut facade downloads from 191 to 73 MiB on an emulated phone. Revisit the size if close-ups lose important detail. The [mobile rendering settings](architecture.md#mobile-rendering) separately control paving, lighting and street decorations.
+
+[Vite](../apps/client/scripts/mobileFacadeTextures.ts) generates the copies on demand in development and during builds in `dist`, keeping derived images out of Git. Resizing preserves proportions and lossless encoding preserves packed material channels. The generated `mobile-textures.json` beside the facade catalog records sources and checksums. Change the [versioned texture path](../apps/client/src/runtime/assetManifests.ts) when changing the recipe because these URLs are cached for a year.
+
+For new Poly Haven assets use `pnpm assets:fetch-model <id> --res 1k` or `pnpm assets:fetch-texture <id> --res 1k,2k`. These populate the prop or wall catalog. Use new IDs containing letters, digits, underscores or hyphens, starting with a letter or digit. Both [importers](../scripts/assets/lib/polyHaven.mjs) stage each download, reject existing IDs and return a failing status if any import fails. Earlier successes remain installed.
 
 Place a new prop through the source map’s asset registry and dressing clusters. Before retiring a file, trace model placements, shared textures and direct texture URLs through the [runtime loader](../apps/client/src/runtime/bootstrap/assetLoading.ts) and [asset plan](../apps/client/src/runtime/qa/assetReadiness.ts).
 
 ## Attribution
 
-Record each shipped asset’s source URL or tracked repository path, author when known, license evidence, modifications and checksums in its catalog or provenance file. Add third-party credits to [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The [owner declaration](../assets/source/owner-created.provenance.json) covers the named character donor, audio and loading-screen assets. The rifle used by both character and viewmodel has its own license.
+Get owner approval before shipping new AI-generated meshes or images and include provenance and a notice entry. Record each shipped asset’s source URL or tracked repository path, author when known, license evidence, modifications and checksums in its catalog or provenance file. Add third-party credits to [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The [owner declaration](../assets/source/owner-created.provenance.json) covers the named character donor, audio and loading-screen assets. The rifle used by both character and viewmodel has its own license.
 
 Run `pnpm test:tools` after catalog changes. Its [provenance tests](../apps/client/scripts/lib/asset-provenance.test.mjs) check Bazaar pack inventories, hashes and tracked source paths.

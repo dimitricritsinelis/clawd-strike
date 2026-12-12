@@ -1,6 +1,6 @@
 import { execFile as execFileCallback } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -20,9 +20,6 @@ const EXPECTED_MANAGED_PATHS = [
   ".github/workflows/public-agent-smoke.yml",
   ".gitignore",
   "README.md",
-  "docs/PLAYBOOK.md",
-  "docs/TUNING_GUIDE.md",
-  "docs/troubleshooting.md",
   "examples/baseline-loop.mjs",
   "examples/no-context-smoke.mjs",
   "examples/self-improving-runner.mjs",
@@ -106,6 +103,11 @@ test("bootstraps a missing target path as a separate git repo and exports determ
       first.manifestPath,
       ...first.managedFiles.map((entry) => entry.path),
     ]);
+
+    const readme = firstSnapshot["README.md"]!;
+    for (const subject of ["MAX_BATCHES=1", "STEP_MS", "STATE_ROOT", "MAX_STEPS_PER_EPISODE"]) {
+      assert.ok(readme.includes(subject), `missing SDK guidance for ${subject}`);
+    }
 
     const second = await exportAgentSdkRepo({
       repoRoot: REPO_ROOT,
@@ -233,6 +235,29 @@ test("expect-origin guard rejects mismatched agent SDK repo remotes", async () =
       }),
       /origin mismatch/,
     );
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("legacy export preserves edits to current and retired paths in an existing checkout", async () => {
+  const tempRoot = await createTempRoot();
+  try {
+    const options = { outDir: path.join(tempRoot, "sdk") };
+    await createGitRepo(options.outDir);
+    const readme = path.join(options.outDir, "README.md");
+    await writeFile(readme, "Companion project");
+    await assert.rejects(exportAgentSdkRepo(options), /README.md/);
+    assert.equal(await readFile(readme, "utf8"), "Companion project");
+    assert.equal(await pathExists(path.join(options.outDir, "package.json")), false);
+    const first = await exportAgentSdkRepo({ outDir: path.join(tempRoot, "snapshot") });
+    const manifestPath = path.join(first.targetRoot, first.manifestPath);
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    manifest.managedFiles.push({ path: "retired.md", sha256: "old" });
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    await writeFile(path.join(first.targetRoot, "retired.md"), "Local changes");
+    await assert.rejects(exportAgentSdkRepo({ outDir: first.targetRoot }), /retired.md/);
+    assert.equal(await readFile(path.join(first.targetRoot, "retired.md"), "utf8"), "Local changes");
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }

@@ -28,23 +28,13 @@ let loadingHandle: LoadingScreenHandle | null = null;
 let runtimeHandle: RuntimeHandle | null = null;
 let runtimeBootPromise: Promise<void> | null = null;
 let warmupPromise: Promise<RuntimeWarmupAssets | null> | null = null;
-let warmupAssets: RuntimeWarmupAssets | null = null;
 let launchState: LaunchState = "idle";
 
-function startWarmup(): void {
-  if (warmupPromise) return;
-
-  warmupPromise = import("./runtime/warmup")
+function startWarmup(): Promise<RuntimeWarmupAssets | null> {
+  return warmupPromise ??= import("./runtime/warmup")
     .then((module) => module.warmupRuntimeAssets())
-    .then((assets) => {
-      warmupAssets = assets;
-      return assets;
-    })
     .catch((error: unknown) => {
-      warmupAssets = null;
-      console.warn(
-        `[runtime] visible-asset warmup failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      console.warn("[runtime] visible-asset warmup failed", error);
       return null;
     });
 }
@@ -131,18 +121,16 @@ async function transitionToGame(selection?: RuntimeLaunchSelection): Promise<voi
 
   runtimeBootPromise = (async () => {
     const { bootstrapRuntime } = await import("./runtime/bootstrap");
-    startWarmup();
-    const assets = warmupPromise ? await warmupPromise : warmupAssets;
-    const runtimeOptions = runtimeLaunchSelection
-      ? {
-          controlMode: runtimeLaunchSelection.mode,
-          playerName: runtimeLaunchSelection.playerName,
-          warmup: assets,
-        }
-      : {
-          warmup: assets,
-        };
-    runtimeHandle = await bootstrapRuntime(runtimeOptions);
+    const warmup = await startWarmup();
+    // Every launch owns its warmed resources, including failures before reveal.
+    warmupPromise = null;
+    runtimeHandle = await bootstrapRuntime({
+      ...(runtimeLaunchSelection && {
+        controlMode: runtimeLaunchSelection.mode,
+        playerName: runtimeLaunchSelection.playerName,
+      }),
+      warmup,
+    });
     console.info("[runtime:boot] bootstrap resolved; beginning reveal");
     await revealRuntime(runtimeHandle);
   })().catch((error: unknown) => {
@@ -150,6 +138,12 @@ async function transitionToGame(selection?: RuntimeLaunchSelection): Promise<voi
       console.error("[runtime] launch failed", error);
       runtimeHandle?.teardown();
       runtimeHandle = null;
+      const overlay = getOverlayElement();
+      if (overlay) {
+        overlay.style.opacity = "";
+        overlay.style.pointerEvents = "";
+        overlay.style.transition = "";
+      }
       launchState = "idle";
       loadingHandle?.setTransitioning(false);
       loadingHandle?.showBanner("Could not start game. Submit your name to retry.");

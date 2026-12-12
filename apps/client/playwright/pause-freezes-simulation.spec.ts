@@ -27,6 +27,10 @@ async function readWaveClock(page: Page): Promise<number> {
  */
 test("opening the pause menu freezes the simulation clock", async ({ page }, testInfo) => {
   attachConsoleRecorder(page);
+  const icons = new Set<string>();
+  page.on("request", request => {
+    if (request.url().includes("/assets/ui/buffs/")) icons.add(request.url());
+  });
 
   await page.goto(
     buildRuntimeUrl(testInfo.project.use.baseURL as string, {
@@ -37,6 +41,7 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
     { waitUntil: "domcontentloaded" },
   );
   await waitForRuntimeReady(page, { routeId: "PauseProbe" });
+  expect(icons.size).toBe(0);
 
   // Human startup has a five-second countdown before its simulation clock runs.
   await advanceRuntime(page, 6000);
@@ -57,4 +62,19 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
   await advanceRuntime(page, 2000);
   const pausedAdvance = (await readWaveClock(page)) - pausedBefore;
   expect(pausedAdvance).toBe(0);
+
+  const guide = page.getByRole("button", { name: "How to Play" });
+  await guide.click();
+  const dialog = page.getByRole("dialog", { name: "How to Play" });
+  await expect(dialog).toBeVisible();
+  await expect.poll(() => dialog.locator("img").evaluateAll(images =>
+    images.filter(image => (image as HTMLImageElement).naturalWidth > 0).length,
+  )).toBe(5);
+  await page.keyboard.press("Escape");
+  await expect(guide).toBeFocused();
+  await page.getByRole("button", { name: "Controls" }).click();
+  await page.getByRole("button", { name: "Close Controls" }).click();
+  expect(await readWaveClock(page)).toBe(pausedBefore);
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("PAUSED", { exact: true })).toBeHidden();
 });

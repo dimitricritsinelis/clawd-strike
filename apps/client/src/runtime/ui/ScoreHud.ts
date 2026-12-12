@@ -4,15 +4,8 @@ import {
   formatSharedChampionScore,
   type SharedChampionSnapshot,
 } from "../../../../shared/highScore";
-import { ENEMIES_PER_WAVE } from "../enemies/EnemyManager";
+import type { RunScore } from "../game/LocalRunStats";
 
-type ScoreHudKillRecord = {
-  isHeadshot: boolean;
-};
-
-/**
- * ScoreHud — top-right HUD showing current run score plus local/session and sitewide records.
- */
 export class ScoreHud {
   readonly root: HTMLDivElement;
   private readonly killsEl: HTMLSpanElement;
@@ -23,13 +16,6 @@ export class ScoreHud {
   private readonly sharedChampionModeEl: HTMLSpanElement;
   private readonly sharedChampionScoreEl: HTMLSpanElement;
 
-  private kills = 0;
-  private headshots = 0;
-  private score = 0;
-  private readonly SCORE_BASE = 0;
-  private readonly WAVE_ENEMY_COUNT = ENEMIES_PER_WAVE;
-  private readonly KILL_SCORE_BASE = 5;
-  private readonly WAVE_SCORE_INCREMENT = 2;
   private flashTimerS = 0;
   private flashHeadshotActive = false;
   private readonly FLASH_DURATION_S = 0.3;
@@ -136,7 +122,7 @@ export class ScoreHud {
       lineHeight: "1",
       textAlign: "center",
     });
-    this.scoreEl.textContent = this.formatScore(this.score);
+    this.scoreEl.textContent = this.formatScore(0);
     row.append(this.killsEl, this.headshotsEl, this.scoreEl);
 
     const sessionRow = document.createElement("div");
@@ -259,21 +245,10 @@ export class ScoreHud {
     this.setSharedChampion({ status: "loading", champion: null });
   }
 
-  setTotal(_total: number): void {}
-
-  recordKill(record: ScoreHudKillRecord): void {
-    const isHeadshot = record.isHeadshot;
-    this.kills += 1;
-    const wave = Math.ceil(this.kills / this.WAVE_ENEMY_COUNT);
-    const killValue = this.KILL_SCORE_BASE + (wave - 1) * this.WAVE_SCORE_INCREMENT;
-    this.score += killValue;
-    if (isHeadshot) {
-      this.headshots += 1;
-      this.score += killValue; // headshot bonus = killValue (2× total)
-      this.headshotsEl.textContent = String(this.headshots);
-    }
-    this.killsEl.textContent = String(this.kills);
-    this.scoreEl.textContent = this.formatScore(this.score);
+  showKill(stats: RunScore, isHeadshot: boolean): void {
+    this.killsEl.textContent = String(stats.kills);
+    this.headshotsEl.textContent = String(stats.headshots);
+    this.scoreEl.textContent = this.formatScore(stats.score);
     this.killsEl.style.color = "#ffd700";
     this.scoreEl.style.color = "#ffd700";
     this.headshotsEl.style.color = isHeadshot ? "#ffd700" : "#e8f0ff";
@@ -282,14 +257,11 @@ export class ScoreHud {
   }
 
   reset(): void {
-    this.kills = 0;
-    this.headshots = 0;
-    this.score = this.SCORE_BASE;
     this.flashTimerS = 0;
     this.flashHeadshotActive = false;
     this.killsEl.textContent = "0";
     this.headshotsEl.textContent = "0";
-    this.scoreEl.textContent = this.formatScore(this.score);
+    this.scoreEl.textContent = this.formatScore(0);
     this.killsEl.style.color = "#e8f0ff";
     this.headshotsEl.style.color = "#e8f0ff";
     this.scoreEl.style.color = "#e8f0ff";
@@ -304,14 +276,6 @@ export class ScoreHud {
     this.headshotsEl.style.color = this.flashHeadshotActive ? "#e8f0ff" : this.headshotsEl.style.color;
     this.scoreEl.style.color = "#e8f0ff";
     this.flashHeadshotActive = false;
-  }
-
-  setVisible(visible: boolean): void {
-    this.root.style.display = visible ? "flex" : "none";
-  }
-
-  getScore(): number {
-    return this.score;
   }
 
   setBestScore(value: number): void {

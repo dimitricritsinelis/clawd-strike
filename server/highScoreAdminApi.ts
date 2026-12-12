@@ -17,111 +17,52 @@ import {
 import type { SharedChampionStore } from "./highScoreStoreImpl.js";
 import { errorResponse, jsonResponse } from "./http.js";
 
-function authorize(request: Request): Response | null {
-  const auth = authorizeStatsAdminRequest(request);
-  if (auth.ok === true) return null;
-  return errorResponse(auth.status, auth.error);
+function statsHandler<T>(query: (store: SharedChampionStore, url: URL) => Promise<T>) {
+  return async (request: Request, store: SharedChampionStore | null): Promise<Response> => {
+    if (request.method !== "GET") return errorResponse(405, "Method not allowed.");
+    if (!store) {
+      return errorResponse(503, "Shared champion storage is unavailable. Configure supported Postgres write/read env vars.");
+    }
+    const auth = authorizeStatsAdminRequest(request);
+    if (!auth.ok) return errorResponse(auth.status, auth.error);
+
+    try {
+      return jsonResponse(await query(store, new URL(request.url)));
+    } catch (error) {
+      return errorResponse(400, error instanceof Error ? error.message : "Invalid stats query.");
+    }
+  };
 }
 
-function guardRequest(request: Request, store: SharedChampionStore | null): Response | null {
-  if (request.method !== "GET") {
-    return errorResponse(405, "Method not allowed.");
-  }
-  if (store === null) {
-    return errorResponse(
-      503,
-      "Shared champion storage is unavailable. Configure supported Postgres write/read env vars.",
-    );
-  }
-  return authorize(request);
-}
-
-export async function handleSharedChampionStatsOverviewRequest(
-  request: Request,
-  store: SharedChampionStore | null,
-): Promise<Response> {
-  const guard = guardRequest(request, store);
-  if (guard) return guard;
-
-  try {
-    const url = new URL(request.url);
+export const handleSharedChampionStatsOverviewRequest = statsHandler<SharedChampionStatsOverviewResponse>(
+  async (store, url) => {
     const filters = parseStatsFilters(url);
-    const overview = await store!.getStatsOverview(filters);
-    const response: SharedChampionStatsOverviewResponse = toOverviewResponse(overview, filters);
-    return jsonResponse(response);
-  } catch (error) {
-    return errorResponse(400, error instanceof Error ? error.message : "Invalid stats query.");
-  }
-}
+    return toOverviewResponse(await store.getStatsOverview(filters), filters);
+  },
+);
 
-export async function handleSharedChampionStatsRunsRequest(
-  request: Request,
-  store: SharedChampionStore | null,
-): Promise<Response> {
-  const guard = guardRequest(request, store);
-  if (guard) return guard;
-
-  try {
-    const url = new URL(request.url);
+export const handleSharedChampionStatsRunsRequest = statsHandler<SharedChampionStatsRunsResponse>(
+  async (store, url) => {
     const filters = parseRunStatsFilters(url);
-    const result = await store!.listRuns(filters);
-    const response: SharedChampionStatsRunsResponse = toRunsResponse({
-      items: result.items,
-      nextCursor: result.nextCursor,
-      filters,
-    });
-    return jsonResponse(response);
-  } catch (error) {
-    return errorResponse(400, error instanceof Error ? error.message : "Invalid stats query.");
-  }
-}
+    const { items, nextCursor } = await store.listRuns(filters);
+    return toRunsResponse({ items, nextCursor, filters });
+  },
+);
 
-export async function handleSharedChampionStatsNamesRequest(
-  request: Request,
-  store: SharedChampionStore | null,
-): Promise<Response> {
-  const guard = guardRequest(request, store);
-  if (guard) return guard;
-
-  try {
-    const url = new URL(request.url);
+export const handleSharedChampionStatsNamesRequest = statsHandler<SharedChampionStatsNamesResponse>(
+  async (store, url) => {
     const filters = parseStatsFilters(url);
     const limit = parseListLimit(url);
-    const items = await store!.listNames(filters, limit);
-    const response: SharedChampionStatsNamesResponse = toNamesResponse({
-      items,
-      nextCursor: null,
-      limit,
-      filters,
-      cursor: null,
-    });
-    return jsonResponse(response);
-  } catch (error) {
-    return errorResponse(400, error instanceof Error ? error.message : "Invalid stats query.");
-  }
-}
+    const items = await store.listNames(filters, limit);
+    return toNamesResponse({ items, limit, filters, cursor: null, nextCursor: null });
+  },
+);
 
-export async function handleSharedChampionStatsDailyRequest(
-  request: Request,
-  store: SharedChampionStore | null,
-): Promise<Response> {
-  const guard = guardRequest(request, store);
-  if (guard) return guard;
-
-  try {
-    const url = new URL(request.url);
+export const handleSharedChampionStatsDailyRequest = statsHandler<SharedChampionStatsDailyResponse>(
+  async (store, url) => {
     const filters = parseStatsFilters(url);
     const limit = parseListLimit(url);
-    const items = await store!.listDaily(filters, limit);
-    const response: SharedChampionStatsDailyResponse = toDailyResponse({
-      items,
-      nextCursor: null,
-      limit,
-      filters,
-      cursor: null,
-    });
-    return jsonResponse(response);
-  } catch (error) {
-    return errorResponse(400, error instanceof Error ? error.message : "Invalid stats query.");
-  }
-}
+    const items = await store.listDaily(filters, limit);
+    return toDailyResponse({ items, limit, filters, cursor: null, nextCursor: null });
+  },
+);
