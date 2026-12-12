@@ -1,0 +1,57 @@
+{
+  "file": "apps/client/public/assets/audio/weapons/ak47/attacks.wav",
+  "bytes": 76844,
+  "md5": "a622dc0a0f4acc89ecd6498769015e98",
+  "sha256": "978ea111f105241cb8a33eaeef190815e4dbe4c3c40ffb909183eef9f484f2cc",
+  "format": "RIFF WAVE, 16-bit PCM, mono, 48000 Hz",
+  "purpose": "Five independent transient takes for the player and enemy game sound effects. The original stereo body, mechanical layer and room recording retain their owner declaration.",
+  "source": {
+    "title": "The Free Firearm Sound Library",
+    "authors": [
+      "Ben Jaszczak",
+      "Brian Nelson",
+      "Kevin Heras",
+      "Matthew Nanney"
+    ],
+    "page": "https://lpc.opengameart.org/content/the-free-firearm-sound-library",
+    "licence": "CC0 1.0 Universal",
+    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "licenceEvidence": "The project statement on OpenGameArt says “Our team holds CC0 NO RIGHTS RESERVED for this library.” The listing also marks the collection CC0.",
+    "downloadUrl": "https://opengameart.org/sites/default/files/Prepared%20SFX%20Library.7z",
+    "downloadBytes": 193954738,
+    "downloadSha256": "cc1ab5a99a0a365105c7c5dd783f4b0b1fe90938114d3ceec53856bfe005f7d6",
+    "retrieved": "2026-12-12 UTC"
+  },
+  "processing": [
+    "Read each stereo WAV, downmix equally to mono, convert 24-bit samples to 16-bit and resample 96000 Hz to 48000 Hz with Python audioop.tomono, lin2lin and ratecv.",
+    "In table order, take 6720 frames per file at startFrame48000. Scale each with audioop.mul to a peak of 28500, then append 960 zero frames for resampling clearance.",
+    "Concatenate the five 7680-frame slots. The game applies the fades, equalization, body and reflections at the device rate in apps/client/src/runtime/audio/ak47AudioDsp.ts."
+  ],
+  "cuts": [
+    {
+      "file": "Prepared SFX Library/AK-47/C_31P.wav",
+      "sha256": "5c3261c3bdd7657fd07c141f1f683bef06c2e03da475f43f3943f755360a4994",
+      "startFrame48000": 16184
+    },
+    {
+      "file": "Prepared SFX Library/AK-47/C_28P.wav",
+      "sha256": "e0934c1d79192d2216db62fdf6ab57bf9d5d585267af367a1cfb21f0972a537d",
+      "startFrame48000": 29286
+    },
+    {
+      "file": "Prepared SFX Library/AR-15/D_32P.wav",
+      "sha256": "acee9d2106b68fe5956225a19d7aedf943d97793817f9bda9d486a2b74b0a812",
+      "startFrame48000": 33729
+    },
+    {
+      "file": "Prepared SFX Library/Marlin 336/I_17P.wav",
+      "sha256": "335d11d62004f66de48f87fa6b98b986dd33ac03c7f8a2340b2432a714ff186e",
+      "startFrame48000": 28887
+    },
+    {
+      "file": "Prepared SFX Library/Mosin Nagant/M_26P.wav",
+      "sha256": "51261c62c8c1dce64cd700e948dda4794473797753457621b480eff54ba30445",
+      "startFrame48000": 54561
+    }
+  ]
+}

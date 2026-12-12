@@ -421,8 +421,22 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
       return count;
     };
     const armTriangles = triangleCount((mesh) => Boolean(mesh.isSkinnedMesh));
+    // A tall display used to leave the thumb entirely outside the right edge.
+    vm.setAspect(390 / 844);
+    const portrait = [0, .32, .90, marks.latch!].flatMap((seconds) => {
+      vm.reset();
+      vm.setAmmoState(reloadState(seconds));
+      vm.updateFromMainCamera(camera, 0);
+      return ["L_thumb02", "L_f_index01"].map((name) => {
+        const { x, y } = world(get(name)).project(vm.viewModelCamera);
+        return { seconds, name, x, y };
+      });
+    });
+    vm.setAspect(16 / 9);
+    const landscapeZoom = vm.viewModelCamera.zoom;
     vm.dispose();
     return {
+      portrait, landscapeZoom,
       packageScale, marks, duration, clip, provenance: { animations: provenance.animations, clips: provenance.reload?.clips, audioMarks: provenance.reload?.audioMarks },
       rest, readyGrip, foreEndFingerGaps, fired, frozen, paused, lowFpsBolt, flashEnded, reloadWeight, start, end, windows, hold,
       maxBoltTravel, minSeatedScale, partialScale, midSwap, afterLatch, armBones, maxArmStepDeg, maxDigitStepDeg, maxDigitDisplacement, wrists,
@@ -515,6 +529,10 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
     expect(texture.anisotropy, texture.material).toBe(16);
   }
   expect(result.armTriangles, "arm budget").toBeLessThan(130000);
+  for (const p of result.portrait) {
+    expect(Math.max(Math.abs(p.x), Math.abs(p.y)), JSON.stringify(p)).toBeLessThan(1);
+  }
+  expect(result.landscapeZoom).toBe(1);
   expect(errors).toEqual([]);
 });
 
@@ -608,7 +626,10 @@ test("reload glove fingers do not intersect one another or sink into the magazin
     // magazine, its rock-out and carry, the fresh magazine in hand, the hook,
     // the latch and seat tap, the grip opening and the return.
     const times = [.12, marks.grip!, marks.release!, .374, marks.rockedOut!, marks.drop! - .02, marks.newMagazineInView! + .02, .85,
-      marks.hook!, marks.latch!, marks.latch! + .03, marks.gripOpens!, 1.28, marks.handOnHandguard!, 1.55].map((t) => +t.toFixed(3));
+      marks.hook!, marks.latch!, marks.latch! + .03, marks.gripOpens!,
+      // Delaying the index alone let it cut across the middle finger
+      // between the held pose and the first wide shot of the return.
+      marks.gripOpens! + .032, marks.gripOpens! + .045, 1.28, marks.handOnHandguard!, 1.55].map((t) => +t.toFixed(3));
     const samples: { seconds: number; weight: number; triangles: number[]; intersections: Record<string, number>; magazine: { count: number; depth: number; where: string } }[] = [];
     for (const seconds of times) {
       // Start a fresh reload at this time and advance two render frames; the
@@ -671,10 +692,10 @@ test("reload glove fingers do not intersect one another or sink into the magazin
     }
     // The beat samples above missed a glove inside a magazine between beats
     // (the let-go just after the drop, the latch-to-hide frame). Scan every
-    // 1/240 s from the grip until the grip opens: the clip is keyed at 120 Hz
-    // and the game samples between keys.
+    // 1/240 s through the reach and return, too. Closing the outer fingers
+    // early can intersect the prop before the grip mark (~0.21 s).
     const between: { seconds: number; weight: number; count: number; depth: number; where: string }[] = [];
-    for (let frame = Math.round(marks.grip! * 240); frame <= Math.round((marks.gripOpens! + .04) * 240); frame++) {
+    for (let frame = 0; frame <= Math.round(marks.handOnHandguard! * 240); frame++) {
       const seconds = frame / 240;
       vm.reset();
       vm.setAmmoState({ mag: 12, reserve: 90, reloading: true, reloadT01: seconds / duration });
@@ -938,6 +959,10 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
       let knucklePixels = 0;
       for (let i = 0; i < pixels.length; i += 4) if (pixels[i] === 255 && pixels[i + 2] === 255) knucklePixels++;
       const thumbScreen = thumbChain.map(toScreen), indexScreen = indexChain.map(toScreen);
+      // A thumb pointing into the camera can pass the angle checks while
+      // its two joints collapse to a single bump in the player view.
+      const span = (i: number) => Math.hypot(thumbScreen[i]![0] - thumbScreen[i + 1]![0],
+        thumbScreen[i]![1] - thumbScreen[i + 1]![1]);
       // The ring: thumb from its CMC to its tip, across to the index tip, down
       // the index to its MCP and back across the thumb-index web.
       const ring = [...thumbScreen, ...indexScreen];
@@ -957,6 +982,7 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
       // is magazine. Daylight (background) or rifle inside the ring lowers it.
       const seen = count.magazine + count.other + count.background;
       return {
+        proximalPixels: span(1), distalPixels: span(2),
         screenMcpDeg: screenTurn(thumbScreen[0]!, thumbScreen[1]!, thumbScreen[2]!),
         screenIpDeg: screenTurn(thumbScreen[1]!, thumbScreen[2]!, thumbScreen[3]!),
         dorsalFacing: dorsal.dot(eye), knucklePixels, cuffRight: dx / length, cuffUp: dy / length,
@@ -985,6 +1011,9 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
       vm.updateFromMainCamera(camera, .1);
       vm.updateFromMainCamera(camera, .1);
     };
+    // The best opposing fingertip can hide three floating fingers. Measure
+    // the actual skinned tip regions independently throughout both carries.
+    const fingerTips = fingers.map((finger) => skinned(`L_f_${finger}03`));
     const samples = times.map((seconds) => {
       poseAt(seconds);
       const head = thumb.map((bone) => bone.getWorldPosition(new Vector3()));
@@ -1007,8 +1036,11 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
       const height = Math.min(held.high, Math.max(held.low, tipLocal.y));
       const rear = Math.min(...held.vertices.filter((v) => Math.abs(v.y - height) < .004).map((v) => v.x));
       const padGaps = distalGaps.filter((_, i) => padSide[i]);
+      const fingertipGaps = fingerTips.map((vertices) =>
+        Math.min(...vertices.map((item) => probe.nearest(held.solids, world(item)))));
       return {
         seconds, weight: reloadAction.getEffectiveWeight(), magazine: held.root.name,
+        fingertipGaps,
         mcpDeg: mcp.flex, mcpSideDeg: Math.abs(mcp.side - bend(proximalAxis, metacarpal, HINGE.clone().applyQuaternion(turn[1]!)).side), ipDeg: ip.flex, ipSideDeg: Math.abs(ip.side),
         distalMin: Math.min(...distalGaps), distalShare: distalGaps.filter((gap) => gap <= .002).length / distalGaps.length,
         padSideShare: padGaps.filter((gap) => gap <= .002).length / padGaps.length,
@@ -1018,7 +1050,6 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
     });
     // The thumb may sit along the lower contour. Verify the deformed thumb pad and a
     // curled fingertip contact opposite surfaces with solid magazine between them.
-    const fingerTips = fingers.map((finger) => skinned(`L_f_${finger}03`));
     const thumbPad = distal.filter((_, i) => padSide[i]);
     const contactCenter = (vertices: typeof distal, solids: unknown[]) => {
       const contact = vertices.map(world).filter((point) => probe.nearest(solids, point) <= .003);
@@ -1065,6 +1096,7 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
     expect.soft(s.mcpDeg, `thumb MCP bend at ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.mcpMinDeg);
     expect.soft(Math.max(s.ipSideDeg, s.mcpSideDeg), `thumb side-bend at ${at}`).toBeLessThanOrEqual(HELD_THUMB.sideBendMaxDeg);
     expect.soft(s.distalMin, `distal thumb pad gap to the magazine at ${at}`).toBeLessThanOrEqual(HELD_THUMB.distalPadMaxM);
+    expect.soft(Math.max(...s.fingertipGaps), `largest of four fingertip gaps at ${at}`).toBeLessThan(.0015);
     expect.soft(s.padSideShare, `share of suede-facing distal thumb vertices within 2 mm of the magazine at ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.padSideMinShare);
     expect.soft(s.proximalMin, `proximal thumb gap to the magazine at ${at}`).toBeLessThanOrEqual(HELD_THUMB.proximalMaxM);
     expect.soft(s.tipBehindRear, `thumb tip behind the magazine's rear edge at ${at}`).toBeLessThanOrEqual(HELD_THUMB.tipBehindRearMaxM);
@@ -1077,11 +1109,28 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
     expect.soft(s.knucklePixels, `visible left knuckle guard pixels ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.knucklePixelsMin);
     expect.soft(s.cuffRight, `knuckle row is to the right of the wrist ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.cuffRightMin);
     expect.soft(s.cuffUp, `knuckle row is above the wrist ${at}`).toBeGreaterThanOrEqual(HELD_THUMB.cuffUpMin);
+    expect.soft(s.proximalPixels, `projected thumb base to bend ${at}`).toBeGreaterThan(30);
+    expect.soft(s.distalPixels, `projected thumb bend to tip ${at}`).toBeGreaterThan(20);
+    // The previous grip passed the overall area check while the floor
+    // showed through the thumb web in both central, fully visible holds.
+    const central = s.seconds <= result.windows.old[0] + 8 / 60 + 1e-4
+      || s.seconds >= result.windows.fresh[0] + 4 / 60 - 1e-4;
+    expect.soft(s.ring.background, `daylight beside the thumb at 960x540 ${at}`).toBeLessThan(central ? 8 : 40);
   }
   for (const { seconds, depth } of result.opposition) {
     expect.soft(depth, `magazine depth between contacting thumb and fingertip at ${seconds} s`).toBeGreaterThanOrEqual(HELD_THUMB.opposedDepthMinM);
   }
   expect(heldRingFailures(result.samples, result.windows)).toEqual([]);
+  // Small differences in joint angles can still give identical silhouettes.
+  // Compare the projected wrist-to-knuckle direction over three frames
+  // at each entrance so a one-frame flick cannot satisfy this check.
+  const entryAngle = (from: number) => {
+    const frames = result.samples.filter(s => s.seconds >= from && s.seconds < from + .05);
+    expect(frames).toHaveLength(3);
+    return frames.reduce((sum, s) => sum + Math.atan2(s.cuffUp, s.cuffRight), 0) / frames.length;
+  };
+  const separation = entryAngle(result.windows.old[0]) - entryAngle(result.windows.fresh[0]);
+  expect(separation * 180 / Math.PI, "the rising and returning glove have distinct lines").toBeGreaterThan(25);
 });
 
 test("reload framing exposes the trigger and its contacting index finger", async ({ page }) => {

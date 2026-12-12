@@ -1,6 +1,6 @@
 /**
  * Offline Float32 DSP that rebuilds the AK-47 gunshot layers from the shipped
- * recordings (fire_close_01, fire_tail_01, reload) and the magazine-only
+ * recordings (attacks, fire_close_01, fire_tail_01, reload) and the magazine-only
  * reload events from the CC0 cuts in reload-foley.wav. It runs
  * once after decoding, has no Web Audio dependency, and is deterministic so a
  * node measurement script and the browser build identical buffers.
@@ -9,11 +9,11 @@
 type Channels = Float32Array[];
 
 type Ak47ShotVariantData = {
-  /** Player close layer: crack + natural body + sub thump + mechanical click. */
+  /** Player close layer: varied attack, stereo body and mechanical click. */
   close: Channels;
-  /** Enemy close layer: crack + body only, mono so StereoPanner stays equal-power. */
+  /** Separate, drier enemy take, mono so StereoPanner stays equal-power. */
   enemyClose: Float32Array;
-  /** Room tail with a short Haas delay on the right channel. */
+  /** Independent left and right reflection windows. */
   tail: Channels;
   /** Mono room tail for enemies. */
   enemyTail: Float32Array;
@@ -220,46 +220,15 @@ function createRng(seed: number): () => number {
   };
 }
 
-type VariantRecipe = {
-  crackOffsetS: number;
-  crackLengthS: number;
-  crackHighpassHz: number;
-  crackTiltDb: number;
-  crackGain: number;
-  bodyLengthS: number;
-  subStartHz: number;
-  subEndHz: number;
-  subDecayS: number;
-  subGain: number;
-  mechDelayS: number;
-  mechGain: number;
-  tailStartS: number;
-  tailHaasS: number;
-  tailDelayS: number;
-  playbackRate: number;
-  tailPlaybackRate: number;
-  closeGain: number;
-  tailGain: number;
-};
-
-/** Five hand-set variations: pitch ±3.5%, crack cut/EQ tilt, tail start and layer gains. */
-const AK47_SHOT_RECIPES: readonly VariantRecipe[] = [
-  { crackOffsetS: 0, crackLengthS: 0.05, crackHighpassHz: 1400, crackTiltDb: 1.5, crackGain: 0.55, bodyLengthS: 1.6,
-    subStartHz: 66, subEndHz: 47, subDecayS: 0.026, subGain: 0.42, mechDelayS: 0.014, mechGain: 0.13,
-    tailStartS: 0.1, tailHaasS: 0.011, tailDelayS: 0.045, playbackRate: 1, tailPlaybackRate: 1, closeGain: 0.95, tailGain: 0.42 },
-  { crackOffsetS: 0.0015, crackLengthS: 0.045, crackHighpassHz: 1800, crackTiltDb: 3, crackGain: 0.5, bodyLengthS: 1.5,
-    subStartHz: 70, subEndHz: 50, subDecayS: 0.022, subGain: 0.38, mechDelayS: 0.02, mechGain: 0.11,
-    tailStartS: 0.085, tailHaasS: 0.009, tailDelayS: 0.038, playbackRate: 1.035, tailPlaybackRate: 1.01, closeGain: 0.92, tailGain: 0.38 },
-  { crackOffsetS: 0.003, crackLengthS: 0.058, crackHighpassHz: 1150, crackTiltDb: -1, crackGain: 0.6, bodyLengthS: 1.75,
-    subStartHz: 60, subEndHz: 44, subDecayS: 0.03, subGain: 0.46, mechDelayS: 0.011, mechGain: 0.15,
-    tailStartS: 0.115, tailHaasS: 0.013, tailDelayS: 0.055, playbackRate: 0.965, tailPlaybackRate: 0.985, closeGain: 1, tailGain: 0.46 },
-  { crackOffsetS: 0.0045, crackLengthS: 0.052, crackHighpassHz: 1600, crackTiltDb: 0.5, crackGain: 0.52, bodyLengthS: 1.55,
-    subStartHz: 64, subEndHz: 48, subDecayS: 0.024, subGain: 0.4, mechDelayS: 0.024, mechGain: 0.12,
-    tailStartS: 0.095, tailHaasS: 0.008, tailDelayS: 0.05, playbackRate: 1.018, tailPlaybackRate: 0.995, closeGain: 0.9, tailGain: 0.4 },
-  { crackOffsetS: 0.001, crackLengthS: 0.042, crackHighpassHz: 2000, crackTiltDb: 2, crackGain: 0.48, bodyLengthS: 1.65,
-    subStartHz: 68, subEndHz: 46, subDecayS: 0.028, subGain: 0.44, mechDelayS: 0.017, mechGain: 0.1,
-    tailStartS: 0.12, tailHaasS: 0.014, tailDelayS: 0.042, playbackRate: 0.982, tailPlaybackRate: 1.005, closeGain: 0.96, tailGain: 0.44 },
-];
+/** Each slot holds a different recorded attack, followed by silence for resampling. */
+const ATTACK_SLOT_S = 0.16;
+const AK47_SHOT_RECIPES = [
+  { bodyOffsetS: 0.002, tailStartS: .158, delayS: .031, rate: 1.000, tailRate: .99 },
+  { bodyOffsetS: .012, tailStartS: .192, delayS: .038, rate: .984, tailRate: 1.02 },
+  { bodyOffsetS: .005, tailStartS: .134, delayS: .034, rate: 1.012, tailRate: 1.00 },
+  { bodyOffsetS: .007, tailStartS: .217, delayS: .029, rate: .973, tailRate: .97 },
+  { bodyOffsetS: .009, tailStartS: .179, delayS: .041, rate: 1.023, tailRate: .98 },
+] as const;
 
 /** Source window (seconds, in reload.mp3) used as the gunshot mechanism layer. */
 const AK47_RELOAD_SOURCE_CUTS = {
@@ -335,12 +304,12 @@ type Ak47ReloadFoleyCut = keyof typeof AK47_RELOAD_FOLEY_LAYOUT;
 const AK47_SEAT_RECIPE = {
   preRollS: 0.002,
   lengthS: 0.2,
-  chunkGain: 1,
+  chunkGain: 1.3,
   /** Extra decay on the recorded chunk after its hit, so the seat stops dead. */
-  chunkTauS: 0.04,
+  chunkTauS: 0.088,
   thump: { startHz: 260, endHz: 170, sweepTauS: 0.012, tauS: 0.018, gain: 0.7, delayS: 0.0015 },
   knock: { centerHz: 380, q: 1.2, tauS: 0.011, gain: 0.55 },
-  ring: { partials: [[2369, 1], [991, 0.5], [6029, 0.25]] as const, tauS: 0.045, gain: 0.18 },
+  ring: { partials: [[2369, 1], [991, 0.5], [6029, 0.25]] as const, tauS: 0.035, gain: 0.075 },
 } as const;
 
 type TimedClip = { data: Float32Array; hitS: number };
@@ -393,7 +362,9 @@ function synthSwish(sampleRate: number, seed: number): Float32Array {
   const high = biquadInPlace(out, sampleRate, "bandpass", 2600, 0.9);
   for (let i = 0; i < length; i += 1) {
     const u = i / length;
-    const swell = Math.sin(Math.PI * Math.min(1, u / 0.7)) ** 2 * (u < 0.7 ? 1 : Math.exp(-(u - 0.7) * 12));
+    // Turn the attack into a short tail. Clamping a full sine cycle to pi
+    // left the last 30% of the previous swish completely silent.
+    const swell = u < .35 ? Math.sin(Math.PI * .5 * u / .35) ** 2 : Math.exp(-(u - .35) * 6);
     out[i] = swell * ((1 - u) * low[i]! + (0.35 + u) * high[i]!);
   }
   biquadInPlace(out, sampleRate, "lowpass", 5000);
@@ -456,21 +427,88 @@ export function buildAk47ReloadFoley(sprite: Float32Array | null, sampleRate: nu
       buildAk47MagSeat(synthClick(sampleRate, 71, 1500, 0.004, 2369), null, sampleRate, 71),
       buildAk47MagSeat(synthClick(sampleRate, 73, 1700, 0.0035, 2410), null, sampleRate, 73),
     ];
+  // Soften bright edges and give every hard contact the same short,
+  // damped reflections. Bake them into each cut so cancelling a voice
+  // stops its entire sound, including the release, on the same clock.
+  const contact = (clip: TimedClip): Float32Array => {
+    const dry = clip.data;
+    biquadInPlace(dry, sampleRate, "highshelf", 3800, Math.SQRT1_2, -2.5);
+    const out = new Float32Array(dry.length + Math.round(.051 * sampleRate));
+    const wet = biquadInPlace(dry.slice(), sampleRate, "lowpass", 3100);
+    mixInto(out, dry, 0, 1);
+    mixInto(out, wet, Math.round(.009 * sampleRate), .21);
+    mixInto(out, wet, Math.round(.023 * sampleRate), -.13);
+    mixInto(out, wet, Math.round(.049 * sampleRate), .085);
+    return normalizeTo(fade(out, 0, Math.round(.007 * sampleRate)), AK47_DSP_PEAK);
+  };
   const single = (clip: TimedClip): Ak47ReloadEventClip => ({
-    variants: [normalizeTo(clip.data, AK47_DSP_PEAK)], hitOffsetsS: [clip.hitS],
+    variants: [contact(clip)], hitOffsetsS: [clip.hitS],
   });
+  // Give the smaller contacts a common, muted body. Reuse the two
+  // recorded knocks, but leave each cue's original attack in front.
+  const knocks = sprite ? (["seatChunkA", "seatChunkB"] as const).map(id => {
+    const knock = spriteCut(sprite, sampleRate, id).data;
+    biquadInPlace(knock, sampleRate, "lowpass", 840);
+    return normalizeTo(fade(knock, 0, Math.round(.055 * sampleRate)), 1);
+  }) : [];
+  const layered = (clip: TimedClip, strength: number, delayS: number): Ak47ReloadEventClip => {
+    if (!knocks.length) return single(clip);
+    const start = Math.round((clip.hitS + delayS) * sampleRate);
+    const variants = knocks.map(knock => {
+      const data = new Float32Array(Math.max(start + knock.length, clip.data.length));
+      data.set(clip.data);
+      mixInto(data, knock, start, strength);
+      return contact({ data, hitS: clip.hitS });
+    });
+    return { variants, hitOffsetsS: variants.map(() => clip.hitS) };
+  };
+  // A second, softer recorded fold trails the main rustle. Alternate which
+  // fold leads without resampling or changing the transient clock.
+  const rustle = (main: TimedClip, second: TimedClip, delayS: number): Ak47ReloadEventClip => {
+    if (!sprite) return single(main);
+    const take = (a: TimedClip, b: TimedClip, offset: number) => {
+      const start = Math.round(offset * sampleRate);
+      const out = new Float32Array(Math.max(a.data.length, start + b.data.length));
+      // Compress the quiet cloth between folds without moving their peaks.
+      const drag = synthCloth(sampleRate, start, out.length / sampleRate, 740, .086);
+      mixInto(out, normalizeTo(drag, .22), 0, 1);
+      mixInto(out, a.data, 0, 1);
+      mixInto(out, b.data, start, .72);
+      biquadInPlace(out, sampleRate, "highshelf", 3900, Math.SQRT1_2, -3);
+      for (let i = 0; i < out.length; i++) out[i] = Math.tanh(2.15 * out[i]!);
+      return normalizeTo(fade(out, 0, Math.round(.032 * sampleRate)), AK47_DSP_PEAK);
+    };
+    return {
+      variants: [take(main, second, delayS), take(second, main, delayS * .75)],
+      hitOffsetsS: [0, 0],
+    };
+  };
+  const lift = cut("liftCloth", () => cloth(11, 1500));
+  const grab = cut("grabCloth", () => cloth(37, 1700));
+  const ready = cut("readyCloth", () => cloth(43, 900));
   return {
-    liftCloth: single(cut("liftCloth", () => cloth(11, 1500))),
-    magRelease: single(cut("releaseClick", () => synthClick(sampleRate, 13, 1800, 0.004, 2400))),
+    liftCloth: rustle(lift, ready, .044),
+    magRelease: layered(cut("releaseClick", () => synthClick(sampleRate, 13, 1800, 0.004, 2400)), .31, .007),
     slideOut: single(cut("slideOut", () => ({ data: synthCloth(sampleRate, 17, 0.15, 2500, 0.004), hitS: 0.002 }))),
     dropSwish: single({ data: synthSwish(sampleRate, 23), hitS: 0 }),
-    grabCloth: single(cut("grabCloth", () => cloth(37, 1700))),
-    hookTick: single(cut("hookTick", () => synthClick(sampleRate, 29, 2500, 0.003, 3200))),
-    magSeat: { variants: seats.map((seat) => seat.data), hitOffsetsS: seats.map((seat) => seat.hitS) },
+    grabCloth: rustle(grab, lift, .135),
+    hookTick: layered(cut("hookTick", () => synthClick(sampleRate, 29, 2500, 0.003, 3200)), .32, .012),
+    magSeat: { variants: seats.map(contact), hitOffsetsS: seats.map((seat) => seat.hitS) },
     settleRattle: single(cut("settleRattle", () => synthClick(sampleRate, 31, 1200, 0.012, 1850, 0.12))),
-    readySlap: single(cut("readySlap", () => synthClick(sampleRate, 41, 250, 0.02, 520, 0.1))),
-    readyCloth: single(cut("readyCloth", () => cloth(43, 900))),
+    readySlap: layered(cut("readySlap", () => synthClick(sampleRate, 41, 250, 0.02, 520, 0.1)), .55, .004),
+    readyCloth: rustle(ready, grab, .122),
   };
+}
+
+/** Match the body across source takes, keeping transient peaks below the same ceiling. */
+function shapeAttack(channels: Channels, rate: number, target: number): void {
+  const n = Math.round(rate * .065);
+  let energy = 0;
+  for (const channel of channels) for (let i = 0; i < n; i++) energy += channel[i]! ** 2;
+  const gain = target / Math.max(.001, Math.sqrt(energy / (n * channels.length)));
+  for (const channel of channels) {
+    for (let i = 0; i < channel.length; i++) channel[i] = AK47_DSP_PEAK * Math.tanh(channel[i]! * gain);
+  }
 }
 
 export type Ak47ShotBuildResult = { variants: Ak47ShotVariantData[]; stats: Ak47DspStats };
@@ -484,6 +522,7 @@ export function* ak47ShotVariantSteps(
   tailInput: readonly Float32Array[],
   reloadInput: readonly Float32Array[] | null,
   sampleRate: number,
+  attacks?: Float32Array,
 ): Generator<void, Ak47ShotBuildResult, void> {
   const close = toStereo(closeInput);
   const closeClipped = close.reduce((sum, channel) => sum + declipInPlace(channel), 0);
@@ -506,88 +545,84 @@ export function* ak47ShotVariantSteps(
   }
 
   yield;
-  const rng = createRng(0x4b47);
+  const frames = (seconds: number) => Math.round(seconds * sampleRate);
   const variants: Ak47ShotVariantData[] = [];
-  const playerCloses: Channels[] = [];
-  const enemyCloses: Float32Array[] = [];
-  const tails: Channels[] = [];
-  const enemyTails: Float32Array[] = [];
-  for (const recipe of AK47_SHOT_RECIPES) {
-    const bodyFrames = Math.round(recipe.bodyLengthS * sampleRate);
-    const body = close.map((channel) => fade(slice(channel, closeOnset, bodyFrames), 0, Math.round(0.16 * sampleRate)));
+  const attack = (index: number): Float32Array => {
+    const slot = index % AK47_SHOT_RECIPES.length;
+    const start = frames(slot * ATTACK_SLOT_S);
+    // A missing or partial sprite falls back to the original transient only.
+    const clip = attacks && attacks.length >= start + frames(.14)
+      ? slice(attacks, start, frames(.14))
+      : slice(tailMono, tailOnset, frames(.14));
+    biquadInPlace(clip, sampleRate, "highpass", 65);
+    // Taper the direct sound early enough for a separate onset at 80 ms.
+    return normalizeTo(fade(clip, 0, frames(.121)), 1);
+  };
 
-    // Crack: the first ~50 ms, high-passed with a per-variant tilt, no fade-in.
-    const crackStart = closeOnset + Math.round(recipe.crackOffsetS * sampleRate);
-    const crackFrames = Math.round(recipe.crackLengthS * sampleRate);
-    const enemyMix = body.map((channel, index) => {
-      const crack = slice(close[index]!, crackStart, crackFrames);
-      biquadInPlace(crack, sampleRate, "highpass", recipe.crackHighpassHz);
-      biquadInPlace(crack, sampleRate, "highshelf", 4200, Math.SQRT1_2, recipe.crackTiltDb);
-      fade(crack, 0, Math.round(0.015 * sampleRate));
-      const mixed = channel.slice();
-      mixInto(mixed, crack, 0, recipe.crackGain);
-      return mixed;
+  for (const [index, recipe] of AK47_SHOT_RECIPES.entries()) {
+    // Keep the five different onsets in the centre. Carry the stereo
+    // recording through the hit, fading out before its metallic echo.
+    const hit = attack(index);
+    const start = closeOnset + frames(recipe.bodyOffsetS);
+    const player = close.map((channel, ear) => {
+      const body = slice(channel, start, frames(.105));
+      biquadInPlace(body, sampleRate, "highpass", 48);
+      biquadInPlace(body, sampleRate, "highshelf", 3150, Math.SQRT1_2, -5.25);
+      biquadInPlace(body, sampleRate, "lowpass", 11200);
+      fade(body, frames(.00065), frames(.090));
+
+      // Let the recorded lows decay a little longer than the bright edge.
+      // A pitched oscillator here made the burst sound like a drum roll.
+      const low = slice(channel, start, hit.length);
+      biquadInPlace(low, sampleRate, "lowpass", 230);
+      fade(low, frames(.004), frames(.115));
+      const out = hit.slice();
+      mixInto(out, body, frames(.0008), .76);
+      mixInto(out, low, 0, .20);
+      // A low, short reflection joins the body to the room decay.
+      // Keep it behind the initial edge and inside the same voice so
+      // the next event can duck both parts together.
+      const delay = frames(.066);
+      const early = slice(channel, start + frames(.027), hit.length - delay);
+      biquadInPlace(early, sampleRate, "highpass", 90);
+      biquadInPlace(early, sampleRate, "lowpass", 1700);
+      fade(early, frames(.024), frames(.046));
+      mixInto(out, early, delay, .45);
+      if (mech) mixInto(out, mech, frames(.036 + index * .002), ear ? .115 : .14);
+      return out;
     });
 
-    // Sub thump: a falling sine plus low-passed noise for chest punch.
-    const subFrames = Math.round(0.16 * sampleRate);
-    const sub = new Float32Array(subFrames);
-    const noise = new Float32Array(subFrames);
-    for (let i = 0; i < subFrames; i += 1) noise[i] = rng() * 2 - 1;
-    biquadInPlace(noise, sampleRate, "lowpass", 160);
-    biquadInPlace(noise, sampleRate, "lowpass", 160);
-    const noisePeak = Math.max(1e-6, peakOf([noise]));
-    let phase = 0;
-    for (let i = 0; i < subFrames; i += 1) {
-      const t = i / sampleRate;
-      const frequency = recipe.subEndHz + (recipe.subStartHz - recipe.subEndHz) * Math.exp(-t / 0.035);
-      phase += (2 * Math.PI * frequency) / sampleRate;
-      const envelope = Math.exp(-t / recipe.subDecayS);
-      sub[i] = envelope * (Math.sin(phase) + 0.35 * (noise[i]! / noisePeak));
-    }
-    fade(sub, Math.round(0.0004 * sampleRate), Math.round(0.02 * sampleRate));
+    // A different take and a thinner lower midrange separate opponents
+    // from the player's broad stereo body, even when both sounds overlap.
+    const enemy = attack(index + 2);
+    const air = slice(tailMono, tailOnset + frames(.119 + recipe.bodyOffsetS), frames(.103));
+    fade(air, frames(.004), frames(.061));
+    mixInto(enemy, air, frames(.009), .55);
+    biquadInPlace(enemy, sampleRate, "highpass", 235);
+    biquadInPlace(enemy, sampleRate, "highshelf", 3100, Math.SQRT1_2, 3);
+    fade(enemy, 0, frames(.012));
+    shapeAttack(player, sampleRate, .66);
+    shapeAttack([enemy], sampleRate, .86);
 
-    const player = enemyMix.map((channel, index) => {
-      const mixed = channel.slice();
-      mixInto(mixed, sub, 0, recipe.subGain * AK47_DSP_PEAK);
-      if (mech) mixInto(mixed, mech, Math.round(recipe.mechDelayS * sampleRate), recipe.mechGain * AK47_DSP_PEAK * (index === 0 ? 1 : 0.85));
-      return mixed;
-    });
-
-    // Tail: the second recording after its own transient, faded in so it
-    // reads as reflections, not as a second shot.
-    const tailFrames = Math.round(1.9 * sampleRate);
-    const tail = slice(tailMono, tailOnset + Math.round(recipe.tailStartS * sampleRate), tailFrames);
-    biquadInPlace(tail, sampleRate, "highpass", 110);
-    biquadInPlace(tail, sampleRate, "lowpass", 7500);
-    fade(tail, Math.round(0.025 * sampleRate), Math.round(0.35 * sampleRate));
-    const haasFrames = Math.round(recipe.tailHaasS * sampleRate);
-    const tailRight = new Float32Array(tail.length);
-    for (let i = haasFrames; i < tail.length; i += 1) tailRight[i] = tail[i - haasFrames]! * 0.92;
-
-    playerCloses.push(player);
-    enemyCloses.push(downmix(enemyMix));
-    tails.push([tail, tailRight]);
-    enemyTails.push(tail.slice());
+    // Keep a low, diffuse release independent of the short, direct layer.
+    // Offset the two windows in the mono recording, avoiding a hard echo.
+    // The wide rise follows the attack. During a burst the next voice
+    // ducks this swell, while the final voice blooms unimpeded.
+    const room = (offset: number) => {
+      const clip = slice(tailMono, tailOnset + frames(recipe.tailStartS + offset), frames(1.55));
+      biquadInPlace(clip, sampleRate, "highpass", 92);
+      biquadInPlace(clip, sampleRate, "lowpass", 5000);
+      for (let i = 0; i < clip.length; i += 1) clip[i] = clip[i]! * Math.exp(-i / (sampleRate * .92));
+      return normalizeTo(fade(clip, frames(.063), frames(.28)), AK47_DSP_PEAK);
+    };
+    const left = room(0), right = room(.013 + index * .003);
     variants.push({
-      close: player,
-      enemyClose: enemyCloses.at(-1)!,
-      tail: tails.at(-1)!,
-      enemyTail: enemyTails.at(-1)!,
-      playbackRate: recipe.playbackRate,
-      tailPlaybackRate: recipe.tailPlaybackRate,
-      tailDelayS: recipe.tailDelayS,
-      closeGain: recipe.closeGain,
-      tailGain: recipe.tailGain,
+      close: player, enemyClose: enemy, tail: [left, right], enemyTail: left,
+      playbackRate: recipe.rate, tailPlaybackRate: recipe.tailRate, tailDelayS: recipe.delayS,
+      closeGain: .95, tailGain: .56,
     });
     yield;
   }
-  // One shared factor per layer family keeps the variants' relative balance.
-  const normalize = (channels: Float32Array[]) => scaleInPlace(channels, AK47_DSP_PEAK / Math.max(1e-6, peakOf(channels)));
-  normalize(playerCloses.flat());
-  normalize(enemyCloses);
-  normalize(tails.flat());
-  normalize(enemyTails);
 
   return {
     variants,

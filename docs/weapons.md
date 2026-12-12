@@ -30,18 +30,43 @@ For a reload edit, bake the clip from the finished scene in a headless process, 
 blender --background --python-exit-code 1 --python assets/source/ak47/viewmodel_v2.py -- --reload-only --out assets/source/ak47/ak47.blend
 ```
 
-Both magazines use the same hand placement and joint angles in the grip calibration. The left cuff enters from the lower left. The back of the glove faces the player as the fingers curl around one edge and the thumb closes against the other. The reload bake evaluates the arm against the authored rifle presentation and preserves the magazine visibility keys when the gameplay marks match. [Grip calibration](../assets/source/ak47/grips/reload-fit.json)
+### Hands and clothing
+
+The [two authored poses](../assets/source/ak47/grips/reload-fit.json) have independent wrist transforms and finger angles. The first pose presents the back of the glove upright. The second enters on a flatter diagonal and rolls inward. Check their projected wrist angles from the player camera. The old poses looked similar despite different joint values. The hand returns at 1.50 seconds, giving the fingers an extra 100 ms to curl and release without moving the ammunition update or extending the reload. Check the index and middle fingers together during this turn. Delaying just one finger caused them to cross.
+
+[Glove sculpting](../assets/source/ak47/glove_sculpt.py) reshapes the shell and its sewn layers together. The two left palm joints cup the hand. Three helper joints move the thumb base, the arch across the hand and the folds at the wrist under load. The reinforced panel takes the skin weights of the knit directly below it. Keeping its original weights let the cloth poke through at peak flexion. Judge the thumb gusset from the player camera in both holds. The old tip touched while daylight showed through behind it. The sculpt runs once per arm on a finished base. To change the sculpt, start with the glove-finished scene before that step. Rebaking a finished scene preserves its fitted shape.
+
+[Sleeve tailoring](../assets/source/ak47/arm_tailoring.py) rebuilds the cloth and stitches from the cuff rim on each reload bake. Blending a large twist between just two bones squeezed the sleeve in the exported game. Twelve helper joints per arm distribute twist and elbow bend. Keep the rings used by the [sleeve regression](../apps/client/src/runtime/weapons/Ak47Arms.test.ts) when changing the pattern.
 
 Rebuilding the original mesh, finish and rig starts from the v1 scene.
 
 1. In a shallow checkout missing the v1 revision, run `git fetch --depth=1 origin 828ad9c88762b0303a7a7a62b0c43bc19ddaf443`. Extract the source into a separate scratch directory with `git show 828ad9c:assets/source/ak47/ak47.blend > /path/to/scratch/v1.blend`.
 2. Run [viewmodel_v2.py](../assets/source/ak47/viewmodel_v2.py) with headless Blender and `-- --in <scratch-v1.blend> --out assets/source/ak47/ak47.blend`. It uses the [grip data](../assets/source/ak47/grips/) and [hand pose calibration](../assets/source/ak47/hand_pose.py).
-3. Run [glove_finish.py](../assets/source/ak47/glove_finish.py) through headless Blender on the reauthored scene, then run the exporter above.
+3. Run [glove_finish.py](../assets/source/ak47/glove_finish.py) through headless Blender on the reauthored scene. Retain that base if changing the sculpt.
+4. Run the reload bake above to fit the finished gloves and sleeves, then export.
 
 The Python tools parse TypeScript literals for `AK47_RELOAD_DURATION_S`, `AK47_RELOAD_MARKS = Object.freeze({...})`, `BASE_POSITION = new Vector3(...)`, `BASE_ROLL`, `VIEWMODEL_SCALE`, `viewModelCamera = new PerspectiveCamera(...)` and `this.modelRoot.rotation.y = Math.PI / 2`. Update the readers when changing declaration syntax. Use a separate headless process for authoring to protect an open Blender scene.
+
+## Materials, effects and sound
+
+The [texture pass](../assets/source/ak47/finish_materials.py) runs in memory at export. A 2000 by 320 texture covers the broad panel and a separate 1664 by 768 texture covers the curved trim and fittings. Enlarging the old atlas left the detail soft. The thumb gusset and suede creases use joint coordinates so they cross UV seams. The right-hand contact shading uses vertex colours to keep the left glove's shared atlas clean. Keep active colour export enabled. Revisit these masks if the unwrap, reinforcement or thumb geometry changes. The [runtime finish](../apps/client/src/runtime/weapons/Ak47Finish.ts) separates the leather and matte palm responses while sharing maps. Compare both idle and held poses in shade and sunlight, then turn through the strongest reflection to check glare. Narrow displays adjust only first-person framing.
+
+The flash combines a short irregular core with a separately fading glow and three smoke masks. Inspect the effect against shade and direct sun, including light spill on the cuff.
+
+### Sound
+
+The [sound pass](../apps/client/src/runtime/audio/ak47AudioDsp.ts) centres [five recorded attacks](../assets/source/audio/attacks.provenance.json) over a short stereo recording. Its low frequencies ring slightly longer than the bright edge. The previous synthetic bass note and narrow attack sounded hollow on repeated hits. A filtered early reflection now connects the body to the room sound. Keep the source cuts short enough to exclude the metallic echo baked into the original recording. If the attack file fails to load, the onset of the room recording supplies the transient.
+
+Compare singles and bursts at matched loudness, then listen with the market and enemy voices active. The [audio spec](../apps/client/playwright/weapon-audio.spec.ts) checks the brightness of repeated hits, the falloff of a single hit and separation at fast cadence. These measurements use a 48 kHz browser render. Recheck the reload bus calibration after changing the shot envelope, since the compressor affects the peak balance. Enemy sounds keep their positional filtering and use a separate, thinner voice. The two alternating cloth takes and reload accents share a short reflection and follow the event clock through pauses and cancellations.
+
+[WeaponAudio](../apps/client/src/runtime/audio/WeaponAudio.ts) shuffles all five player takes before reusing one and fades each earlier voice under the next one, leaving the last release intact. It uses the simulation timestamp to space events delivered on the same frame. Catch-up can add up to 100 ms of scheduling delay. The first sound plays immediately. Covered arcade zones add two damped stereo reflections. Check the zone profiles if the map's covered areas change. Revisit the timing cap if the simulation step changes.
+
+Reload sounds use a softer contact underneath the main accents and a longer layer of fabric movement. A separate gain envelope lowers the market dialogue by 3.6 dB during a reload and releases it on completion, pause or cancellation. Wind and footstep levels stay unchanged.
 
 ## Verification
 
 Run the relevant weapon unit tests and both focused browser specs. The viewmodel spec measures thumb contact, magazine visibility, glove intersection, trigger framing and cancel/restart continuity. Listen to shots, reload interruptions and ambient balance after audio edits. These specs run outside the CI smoke subset. [Viewmodel spec](../apps/client/playwright/weapon-viewmodel.spec.ts) · [Audio spec](../apps/client/playwright/weapon-audio.spec.ts) · [Test commands](development.md#focused-browser-checks)
 
-The held-thumb check samples 38 poses on the exported glove. It checks pad contact within 2 mm, joint bends in the game camera and whether the magazine fills the opening between the thumb and index finger. The camera checks cover the dorsal knuckles, wrist direction and thumb opposition. The game-camera pose is based on the Tarkov and Sandstorm clips at 0:32 and 0:52 in the supplied animation reference. The collision check samples the moving glove at 240 Hz. [Animation reference](https://www.youtube.com/watch?v=fS3e7FXFTCQ&t=32s)
+Inspect the untextured shapes in motion, then review normal-speed gameplay with sound in shade and direct sun. Watch both holds around 0.43 and 0.90 seconds and the open palm on the return. Use the [CS2 animation reference](https://www.youtube.com/watch?v=Iu7Yv1gi41I&t=94s) to judge overlapping motion and follow-through.
+
+The held-grip check samples 38 poses on the exported glove. Each fingertip must come within 1.5 mm of the prop and the thumb pad within 2 mm. The camera checks cover both projected thumb segments, dorsal knuckles, wrist direction, thumb opposition and background showing through the thumb web. The collision scan covers the reach through the return at 240 Hz. These checks can catch clipping or a missed contact. The shaded view is essential for judging pressure, material separation and timing.

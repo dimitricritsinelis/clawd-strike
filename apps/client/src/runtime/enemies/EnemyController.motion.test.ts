@@ -33,6 +33,35 @@ const world = new WorldColliders([
   { id: "floor", kind: "floor_slab", min: { x: -20, y: -1, z: -20 }, max: { x: 20, y: 0, z: 20 } },
 ], { x: -20, y: -20, w: 40, h: 40 });
 
+test("only fresh animation contacts play a footstep, with independent cooldowns and live listener distances", () => {
+  const manager = new EnemyManager(new Scene());
+  const controllers = [4, 12].map((x, i) => new EnemyController(`enemy_${i}`, "runner", x, 0, i));
+  const sounds: number[] = [];
+  let frame = 0;
+  const visuals = controllers.map(() => ({
+    update() {},
+    updateFx() {},
+    consumeFootstep: () => frame === 2 || frame === 3 || frame === 12,
+  }));
+  Object.assign(manager, {
+    controllers, visuals,
+    buildDirective: () => moveDirective(18, 0),
+    weaponAudio: { playEnemyFootstep: (distance: number) => sounds.push(distance) },
+  });
+  for (frame = 0; frame < 60; frame++) {
+    const listener = { x: frame < 10 ? 0 : -10, y: 0, z: 0 };
+    manager.update(1 / 60, listener, 0, world);
+    if (frame === 2 || frame === 12) {
+      const distances = controllers.map(c => {
+        const { x, z } = c.getPosition();
+        return Math.min(1, Math.hypot(x - listener.x, z - listener.z) / 20);
+      });
+      assert.deepEqual(sounds.slice(-2), distances);
+    }
+    assert.equal(sounds.length, frame < 2 ? 0 : frame < 12 ? 2 : 4, "no timer or duplicate contact sound");
+  }
+});
+
 for (const dt of [1 / 120, 1 / 60, 0.1]) {
   test(`opposing raiders do not cross or overlap at ${dt}s frames and can get around each other`, () => {
     const first = new EnemyController("first", "first", -2, 0, 1);

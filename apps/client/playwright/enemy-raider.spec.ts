@@ -305,6 +305,60 @@ test("Blender raider plants feet and animates independent clones", async ({ page
         previous = current;
       }
     }
+    // Reproduce the five-metre stop with the same acceleration and collision
+    // as the game. Check physical contact even if the solver drops its flag.
+    const enemyUrl = "/src/runtime/enemies/EnemyController.ts";
+    const worldUrl = "/src/runtime/sim/collision/WorldColliders.ts";
+    const { EnemyController, resolveEnemyTierProfile } = await import(enemyUrl);
+    const { WorldColliders } = await import(worldUrl);
+    const world = new WorldColliders([
+      { id: "floor", kind: "floor_slab", min: { x: -20, y: -1, z: -20 }, max: { x: 20, y: 0, z: 20 } },
+    ], { x: -20, y: -20, w: 40, h: 40 });
+    const runner = new EnemyController("runner", "runner", 0, 0, 1);
+    const directive = {
+      role: "rifler", state: "PRESSURE", tier: 2, tierProfile: resolveEnemyTierProfile(2),
+      assignedNodeId: null, targetNodeId: null, movePoint: { x: 0, z: -5 }, holdPoint: null,
+      focusPoint: null, peekOffsetM: 0, allowFire: false, aggressive: false,
+      hasDirectSight: false, directiveAgeS: 0, debugReason: "stop and pivot",
+    };
+    first.reset();
+    for (let frame = 1; frame <= 94; frame++) {
+      runner.step(1 / 60, directive, [], world, [], () => {});
+      const p = runner.getPosition();
+      first.update(p.x, p.y, p.z, runner.getYaw(), true, 1 / 60, true);
+    }
+    const stop = runner.getPosition();
+    const boots = () => feet().map((foot: any, i: number) => {
+      const rotation = new Quaternion().fromArray(foot.rotation);
+      const ankle = new Vector3().fromArray(foot.position);
+      const point = new Vector3();
+      let gap = Infinity;
+      for (const sole of first.animation.legs[i].solePoints) {
+        gap = Math.min(gap, point.copy(sole).applyQuaternion(rotation).y + ankle.y - stop.y);
+      }
+      const knee = first.animation.legs[i].shin.getWorldPosition(new Vector3());
+      return { ankle, gap, rotation, knee };
+    });
+    let prior = boots();
+    const settle = { drift: 0, kneeTravel: 0, unsupported: 0, turnSteps: 0, idleLift: 0, stopSteps: 0 };
+    for (let frame = 1; frame <= 300; frame++) {
+      const yaw = Math.max(0, Math.min(30, frame - 45)) * Math.PI / 60;
+      first.update(stop.x, stop.y, stop.z, yaw, true, 1 / 60, true);
+      const current = boots();
+      const landed = first.consumeFootstep();
+      if (landed && frame <= 45) settle.stopSteps++;
+      if (landed && frame > 45 && frame <= 120) settle.turnSteps++;
+      if (current.every((foot: {gap: number}) => foot.gap > .004)) settle.unsupported++;
+      for (let leg = 0; leg < 2; leg++) {
+        const a = prior[leg]!, b = current[leg]!;
+        settle.kneeTravel = Math.max(settle.kneeTravel, a.knee.distanceTo(b.knee));
+        if (a.gap < .004 && b.gap < .004) {
+          settle.drift = Math.max(settle.drift, a.ankle.distanceTo(b.ankle), .15 * a.rotation.angleTo(b.rotation));
+        }
+        if (frame > 120) settle.idleLift = Math.max(settle.idleLift, b.gap);
+      }
+      prior = current;
+    }
     first.dispose(scene);
     second.update(3,0,-.1,0,true,1/60,true);
     const survivor = point(otherRoot.getObjectByName("Foot_R"));
@@ -316,8 +370,14 @@ test("Blender raider plants feet and animates independent clones", async ({ page
     pending.dispose(scene);
     await new Promise((resolve)=>setTimeout(resolve,0));
     const attachedAfterDispose=!!pendingRoot.getObjectByName("RaiderRig");
-    return {forwardGaits,strides,legLengthWorst,torsoMotion,plantedSamples,rollingPlantSamples,plantedGroundError,plantedFrameDrift,transitionFrameTravel,frames,legLengths,standingHipHeight,bootSampleCount:bootSamples.length,bootDeformation,bootWorst,runLegLengthError,passingHipHeight,passingHipSamples,strafeBootClearance,strafeLegClearance,otherRest,otherAfter,frozen,paused,beforeFire,afterFire,torsoStart,torsoSettled,slopeRotations,farLod,reset,rampSamples,survivor,attachedAfterDispose,remaining:scene.children.length};
+    return {settle,forwardGaits,strides,legLengthWorst,torsoMotion,plantedSamples,rollingPlantSamples,plantedGroundError,plantedFrameDrift,transitionFrameTravel,frames,legLengths,standingHipHeight,bootSampleCount:bootSamples.length,bootDeformation,bootWorst,runLegLengthError,passingHipHeight,passingHipSamples,strafeBootClearance,strafeLegClearance,otherRest,otherAfter,frozen,paused,beforeFire,afterFire,torsoStart,torsoSettled,slopeRotations,farLod,reset,rampSamples,survivor,attachedAfterDispose,remaining:scene.children.length};
   });
+  expect(result.settle.drift).toBeLessThan(.003);
+  expect(result.settle.kneeTravel).toBeLessThan(.08);
+  expect(result.settle.unsupported).toBe(0);
+  expect(result.settle.stopSteps).toBeGreaterThanOrEqual(1);
+  expect(result.settle.turnSteps).toBeGreaterThanOrEqual(2);
+  expect(result.settle.idleLift).toBeLessThan(.003);
   for(const gait of result.forwardGaits) {
     expect(gait.minPelvis,JSON.stringify(gait)).toBeGreaterThanOrEqual(.967);
     expect(gait.maxPelvis,JSON.stringify(gait)).toBeGreaterThan(1.012);

@@ -11,6 +11,8 @@ const BACKWARD_WALK_STRIDE_M = 1.1;
 const RUN_STRIDE_M = 2;
 const STRAFE_WALK_STRIDE_M = .6;
 const STRAFE_RUN_STRIDE_M = 1.2;
+const SETTLE_STEP_S = .18;
+const SETTLE_STEP_HEIGHT_M = .065;
 
 const DEG = Math.PI / 180;
 
@@ -107,6 +109,8 @@ export class RaiderMotion {
   forwardWeight = 1;
   sideWeight = 0;
   moving = false;
+  continuous = false;
+  stepped = false;
   private previous: Vector3 | null = null;
 
   reset(): void {
@@ -115,7 +119,7 @@ export class RaiderMotion {
     this.right = 0;
     this.forwardWeight = 1;
     this.sideWeight = 0;
-    this.moving = false;
+    this.moving = this.continuous = this.stepped = false;
     this.previous = null;
   }
 
@@ -125,6 +129,8 @@ export class RaiderMotion {
     const dx = this.previous ? position.x - this.previous.x : 0;
     const dz = this.previous ? position.z - this.previous.z : 0;
     const distance = Math.hypot(dx, dz);
+    this.continuous = !!this.previous && distance < 1 && Math.abs(position.y - this.previous.y) < .5;
+    this.stepped = false;
     if (!this.previous) this.previous = new Vector3();
     this.previous.copy(position);
     this.idleTime += dt;
@@ -144,7 +150,9 @@ export class RaiderMotion {
       const cycles = forwardCycles + sideCycles;
       this.forwardWeight = forwardCycles / cycles;
       this.sideWeight = sideCycles / cycles;
-      this.phase = (this.phase + distance * cycles) % 1;
+      const next = this.phase + distance * cycles;
+      this.stepped = Math.floor(next * 2) !== Math.floor(this.phase * 2);
+      this.phase = next % 1;
     }
     return true;
   }
@@ -154,7 +162,22 @@ type Leg = {
   thigh: Bone; shin: Bone; foot: Bone; anchor: Vector3; target: Vector3; normal: Vector3;
   releaseOffset: Vector3; planted: boolean; shift: number; solePoints: Vector3[]; contactHeight: number;
   plantPivot: Vector3; plantPosition: Vector3; plantRotation: Quaternion; rollingPlant: boolean;
+  idlePosition: Vector3; idleRotation: Quaternion; targetRotation: Quaternion;
+  fallAxis: Vector3; fallPole: Vector3; groundY: number; fallLift: number;
 };
+
+/** Lowest rigid boot point along a surface normal expressed in foot space. */
+function bootHeight(leg: Leg, localNormal: Vector3): number {
+  let height = -Infinity;
+  for (const point of leg.solePoints) {
+    const projection = -point.dot(localNormal);
+    if (projection > height) {
+      height = projection;
+      leg.plantPivot.copy(point);
+    }
+  }
+  return height;
+}
 
 function contactShadow(): Mesh<PlaneGeometry, MeshBasicMaterial> {
   const canvas = document.createElement("canvas");
@@ -179,6 +202,7 @@ function contactShadow(): Mesh<PlaneGeometry, MeshBasicMaterial> {
 /** Blender-authored clips, with render-only foot locking and terrain correction. */
 export class RaiderAnimation {
   readonly motion = new RaiderMotion();
+  stepped = false;
   private readonly mixer: AnimationMixer;
   private readonly actions = new Map<string, AnimationAction>();
   private readonly legs: Leg[];
@@ -186,12 +210,22 @@ export class RaiderAnimation {
   private readonly pelvis: Bone;
   private readonly head: Bone | null;
   private readonly flinch = new FlinchSpring();
+  private headFollow = 0;
   private readonly flinchLeanAxis = new Vector3(1, 0, 0);
   private flinchTwistSign: 1 | -1 = 1;
-  /** Dead: no further sampling, IK or procedural motion; the last pose holds. */
+  /** Stop the live mixer at death. The fall starts from that exact pose. */
   private frozen = false;
-  private readonly headRestRotation = new Quaternion();
-  private headSnapped = false;
+  private readonly fallPose: { bone: Bone; rotation: Quaternion }[];
+  private readonly fallPelvis = new Vector3();
+  private readonly fallDown = new Vector3();
+  private readonly fallBend = new Vector3();
+  private readonly fallTwist = new Vector3();
+  private fallForward = 0;
+  private groundedLastFrame = false;
+  private stepping: Leg | null = null;
+  private readonly stepStart = new Vector3();
+  private readonly stepRotation = new Quaternion();
+  private stepTime = 0;
   private readonly sampledPelvisPosition = new Vector3();
   private readonly directionWeights = { Forward: 1, Backward: 0, Left: 0, Right: 0 };
   private runBlend = 0;
@@ -264,14 +298,17 @@ export class RaiderAnimation {
       if (!solePoints.length) throw new Error(`Raider asset missing rigid boot vertices ${side}`);
       return {
         thigh: bone(`Thigh_${side}`), shin: bone(`Shin_${side}`), foot,
-        anchor: new Vector3(), target: new Vector3(), normal: new Vector3(),
+        anchor: new Vector3(), target: new Vector3(), normal: UP.clone(),
         releaseOffset: new Vector3(), planted: false, shift: i * .5,
         solePoints, contactHeight: FOOT_HEIGHT_M,
         plantPivot: new Vector3(), plantPosition: new Vector3(), plantRotation: new Quaternion(), rollingPlant: false,
+        idlePosition: new Vector3(), idleRotation: new Quaternion(), targetRotation: new Quaternion(),
+        fallAxis: new Vector3(), fallPole: new Vector3(), groundY: 0, fallLift: 0,
       };
     });
-    this.sampledRotations = [this.chest, ...this.legs.flatMap(({ thigh, shin, foot }) => [thigh, shin, foot])]
+    this.sampledRotations = [this.chest, ...(this.head ? [this.head] : []), ...this.legs.flatMap(({ thigh, shin, foot }) => [thigh, shin, foot])]
       .map((bone) => ({ bone, rotation: bone.quaternion.clone() }));
+    this.fallPose = this.sampledRotations.map(({ bone }) => ({ bone, rotation: new Quaternion() }));
     // The bind-pose box cannot cull a posed limb or its shadow correctly.
     model.traverse((child) => {
       if (child instanceof SkinnedMesh) child.frustumCulled = false;
@@ -281,16 +318,21 @@ export class RaiderAnimation {
     // stays cached; use a dynamic character shadow pass for long cast shadows.
     model.add(this.shadow);
     this.reset();
+    // Neutral foot lanes in model space. Use the actual bind and facing fixup.
+    model.getWorldQuaternion(this.worldRotation).invert();
+    for (const leg of this.legs) {
+      model.worldToLocal(leg.foot.getWorldPosition(leg.idlePosition));
+      leg.foot.getWorldQuaternion(leg.idleRotation).premultiply(this.worldRotation);
+    }
   }
 
   reset(): void {
     this.frozen = false;
     this.shadow.visible = true;
     this.flinch.reset();
-    // The head is not in the sampled set, and the mixer skips unchanged
-    // writes, so undo a death snap explicitly before sampling.
-    if (this.head && this.headSnapped) this.head.quaternion.copy(this.headRestRotation);
-    this.headSnapped = false;
+    this.headFollow = 0;
+    this.stepping = null;
+    this.stepped = this.groundedLastFrame = false;
     this.motion.reset();
     this.shotAge = 1;
     for (const leg of this.legs) { leg.planted = leg.rollingPlant = false; leg.releaseOffset.set(0, 0, 0); }
@@ -309,36 +351,74 @@ export class RaiderAnimation {
     this.flinch.kick();
   }
 
-  /**
-   * Death: stop sampling the mixer (the pose freezes where the killing shot
-   * found it; the root fall is the visual's job). A headshot snaps the head
-   * back 15 deg about the world lean axis. Actions are not stopped, because
-   * deactivating a mixer binding restores the bind pose.
-   */
-  die(leanAxisX: number, leanAxisZ: number, headshot: boolean): void {
+  /** Keep live actions paused. Stopping them would restore the bind pose. */
+  die(leanAxisX: number, leanAxisZ: number, headshot: boolean, twistSign: 1 | -1 = 1): void {
     if (this.frozen) return;
     this.frozen = true;
     // The contact shadow is a child of the model, so the root fall would tip
     // it on edge at the feet; update() no longer runs to re-ground it.
     this.shadow.visible = false;
-    if (!headshot || !this.head) return;
     this.axis.set(leanAxisX, 0, leanAxisZ);
-    if (this.axis.lengthSq() < 1e-12) return;
+    if (this.axis.lengthSq() < 1e-12) this.axis.set(1, 0, 0);
     this.axis.normalize();
-    this.headRestRotation.copy(this.head.quaternion);
-    this.headSnapped = true;
-    this.head.getWorldQuaternion(this.worldRotation).invert();
-    this.axis.applyQuaternion(this.worldRotation);
-    this.head.rotateOnAxis(this.axis, HEADSHOT_HEAD_SNAP_RAD);
-    this.head.updateWorldMatrix(false, true);
+    this.flinchTwistSign = twistSign;
+    this.fallForward = Math.max(0, this.forward.dot(this.to.crossVectors(this.axis, UP)));
+    this.chest.getWorldQuaternion(this.worldRotation).invert();
+    this.fallBend.copy(this.axis).applyQuaternion(this.worldRotation);
+    this.fallTwist.copy(UP).applyQuaternion(this.worldRotation);
+    if (headshot && this.head) {
+      this.head.getWorldQuaternion(this.worldRotation).invert();
+      this.head.rotateOnAxis(this.axis.applyQuaternion(this.worldRotation), HEADSHOT_HEAD_SNAP_RAD);
+      this.head.updateWorldMatrix(false, true);
+    }
+    for (const { bone, rotation } of this.fallPose) rotation.copy(bone.quaternion);
+    this.fallPelvis.copy(this.pelvis.position);
+    this.pelvis.parent!.getWorldQuaternion(this.worldRotation).invert();
+    this.fallDown.copy(UP).negate().applyQuaternion(this.worldRotation);
+    for (const leg of this.legs) {
+      leg.foot.getWorldPosition(leg.target);
+      leg.fallLift = Math.max(0, leg.target.y - leg.groundY - leg.contactHeight);
+      leg.thigh.getWorldPosition(this.hip);
+      leg.fallAxis.subVectors(leg.target, this.hip).normalize();
+      leg.shin.getWorldPosition(leg.fallPole).sub(this.hip);
+      leg.fallPole.addScaledVector(leg.fallAxis, -leg.fallAxis.dot(leg.fallPole));
+      if (leg.fallPole.lengthSq() < 1e-6) leg.fallPole.copy(this.forward);
+      leg.fallPole.normalize();
+    }
   }
 
   isFrozen(): boolean { return this.frozen; }
+
+  /** Lower the hips before the shoulders land. Feet stay behind as the root tips. */
+  updateFall(elapsed: number): void {
+    if (!this.frozen || elapsed <= 0) return;
+    for (const { bone, rotation } of this.fallPose) bone.quaternion.copy(rotation);
+    const t = Math.min(1, elapsed / .3);
+    const buckle = t * t * (3 - 2 * t);
+    const impact = Math.sin(Math.min(1, elapsed / .19) * Math.PI);
+    this.pelvis.position.copy(this.fallPelvis).addScaledVector(this.fallDown, .21 * buckle);
+    this.chest.rotateOnAxis(this.fallBend, (9 * impact - 11 * buckle) * DEG);
+    this.chest.rotateOnAxis(this.fallTwist, 13 * DEG * buckle * this.flinchTwistSign);
+    this.model.updateWorldMatrix(true, true);
+    for (const leg of this.legs) {
+      this.target.copy(leg.target);
+      // When falling forward, let the knees open as they approach the floor.
+      const turnOut = this.fallForward * buckle * (leg.shift === 0 ? 1 : -1);
+      this.solveLeg(leg, turnOut * 83 * DEG);
+      // Let a raised boot come down. As the toes turn up, ground the new heel
+      // contact instead of burying it at the old flat-sole height.
+      leg.foot.getWorldQuaternion(this.footRotation).invert();
+      this.axis.copy(leg.normal).applyQuaternion(this.footRotation);
+      this.target.y = leg.groundY + bootHeight(leg, this.axis) / leg.normal.y + leg.fallLift * (1 - buckle);
+      this.solveLeg(leg, turnOut * 83 * DEG);
+    }
+  }
 
   update(position: Vector3, yaw: number, dt: number, grounded: boolean,
     surfaces?: TraversalSurfaceResolver, viewerDistanceM = 0): void {
     if (this.frozen) return;
     const wasIdle = this.motion.moveWeight < .01;
+    this.stepped = false;
     if (!this.motion.update(position, yaw, dt, grounded)) return;
     // Hysteresis avoids silhouette flicker while crossing the 12 m LOD boundary.
     if (viewerDistanceM < 11) this.high.visible = true;
@@ -360,6 +440,7 @@ export class RaiderAnimation {
     // Hit flinch, additive on top of the sampled clip and recoil.
     this.flinch.step(Math.min(dt, .1));
     const flinch = this.flinch.amount();
+    this.headFollow += (flinch - this.headFollow) * (1 - Math.exp(-Math.min(dt, .1) * 20));
     if (flinch !== 0) {
       this.chest.getWorldQuaternion(this.worldRotation).invert();
       this.axis.copy(this.flinchLeanAxis).applyQuaternion(this.worldRotation);
@@ -368,6 +449,13 @@ export class RaiderAnimation {
       this.chest.rotateOnAxis(this.axis, flinch * FLINCH_YAW_RAD * this.flinchTwistSign);
     }
     this.chest.updateWorldMatrix(false, true);
+    if (this.head && Math.abs(this.headFollow - flinch) > .001) {
+      // The head initially lags the chest, then follows through as it recovers.
+      this.head.getWorldQuaternion(this.worldRotation).invert();
+      this.axis.copy(this.flinchLeanAxis).applyQuaternion(this.worldRotation);
+      this.head.rotateOnAxis(this.axis, (this.headFollow - flinch) * 5 * DEG);
+      this.head.updateWorldMatrix(false, true);
+    }
     this.model.getWorldQuaternion(this.worldRotation);
     this.forward.set(1, 0, 0).applyQuaternion(this.worldRotation);
     this.shadow.visible = grounded;
@@ -375,9 +463,15 @@ export class RaiderAnimation {
     this.normal.set(rootGround?.normal.x ?? 0, rootGround?.normal.y ?? 1, rootGround?.normal.z ?? 0);
     this.normal.applyQuaternion(this.worldRotation.invert());
     this.shadow.quaternion.setFromUnitVectors(this.axis.set(0,0,1),this.normal);
-    let pelvisDrop = 0;
+    if (grounded && !this.motion.moving) {
+      this.settleFeet(position, Math.min(dt, .1), surfaces);
+    } else {
+      this.stepping = null;
+    }
+    this.groundedLastFrame = grounded;
     for (const leg of this.legs) {
       if (!grounded) { leg.planted = leg.rollingPlant = false; leg.releaseOffset.set(0, 0, 0); continue; }
+      if (!this.motion.moving) continue;
       leg.foot.getWorldPosition(this.target);
       let footHeight = FOOT_HEIGHT_M;
       if (this.directionWeights.Forward > .001) {
@@ -385,11 +479,7 @@ export class RaiderAnimation {
         // surface, rather than forcing the rolling ankle back to a fixed height.
         leg.foot.getWorldQuaternion(this.footRotation).invert();
         this.axis.copy(UP).applyQuaternion(this.footRotation);
-        footHeight = -Infinity;
-        for (const point of leg.solePoints) {
-          const height = -point.dot(this.axis);
-          if (height > footHeight) { footHeight = height; leg.plantPivot.copy(point); }
-        }
+        footHeight = bootHeight(leg, this.axis);
       }
       const phase = (this.motion.phase + leg.shift) % 1;
       // A reversal must finish transferring weight before taking a new plant;
@@ -399,8 +489,11 @@ export class RaiderAnimation {
       // Match the authored contact intervals: fast steps spend less of each
       // cycle planted, covering more ground without forcing a crouched split.
       const sideBlend = this.directionWeights.Left + this.directionWeights.Right;
-      const stanceEnd = .5 + ((.32 * this.directionWeights.Forward + .35 * this.directionWeights.Backward + .27 * sideBlend) - .5) * this.runBlend;
-      const stance = this.motion.moving && this.motion.moveWeight > .9 && directionWeight > .9 && phase <= stanceEnd
+      const trailing = leg.shift === 0 ? this.directionWeights.Left : this.directionWeights.Right;
+      const walkContact = .5 - .15 * trailing;
+      const runContact = .32 * this.directionWeights.Forward + .35 * this.directionWeights.Backward + .27 * sideBlend - .03 * trailing;
+      const stanceEnd = walkContact + (runContact - walkContact) * this.runBlend;
+      const stance = this.motion.moveWeight > .9 && directionWeight > .9 && phase <= stanceEnd
         && (this.directionWeights.Forward < .001 || this.target.y - position.y - footHeight < .003);
       const rollingPlant = stance && this.directionWeights.Forward > .001;
       if (stance) {
@@ -428,20 +521,28 @@ export class RaiderAnimation {
         leg.releaseOffset.subVectors(this.target, leg.releaseOffset);
         leg.releaseOffset.y = 0;
       } else {
-        // Carry the planting correction into swing/idle, then release it
+        // Carry the planting correction into swing, then release it
         // continuously instead of snapping back to the sampled clip.
         leg.releaseOffset.multiplyScalar(Math.exp(-Math.min(dt, .1) * 12));
         this.target.add(leg.releaseOffset);
       }
+      if (stance && !leg.planted) this.stepped = true;
       leg.planted = stance;
       leg.rollingPlant = rollingPlant;
       const ground = surfaces?.sample(this.target.x, this.target.z, position.y);
       const groundY = ground?.elevationM ?? position.y;
       const lift = stance ? 0 : Math.max(0, this.target.y - position.y - footHeight);
       leg.contactHeight = footHeight / (this.directionWeights.Forward > .001 ? ground?.normal.y ?? 1 : 1);
-      this.target.y = position.y + Math.max(-.35, Math.min(.35, groundY - position.y)) + leg.contactHeight + lift;
+      leg.groundY = position.y + Math.max(-.35, Math.min(.35, groundY - position.y));
+      this.target.y = leg.groundY + leg.contactHeight + lift;
       leg.target.copy(this.target);
       leg.normal.set(ground?.normal.x ?? 0, ground?.normal.y ?? 1, ground?.normal.z ?? 0);
+      leg.foot.getWorldQuaternion(leg.targetRotation).premultiply(this.deltaRotation.setFromUnitVectors(UP, leg.normal));
+    }
+    if (!grounded) return;
+    let pelvisDrop = .023 * Math.max(0, this.headFollow);
+    for (const leg of this.legs) {
+      this.target.copy(leg.target);
       leg.thigh.getWorldPosition(this.hip);
       leg.shin.getWorldPosition(this.knee);
       leg.foot.getWorldPosition(this.ankle);
@@ -450,20 +551,78 @@ export class RaiderAnimation {
       const horizontalSq = (this.hip.x - this.target.x) ** 2 + (this.hip.z - this.target.z) ** 2;
       pelvisDrop = Math.max(pelvisDrop, this.hip.y - this.target.y - Math.sqrt(Math.max(0, reach * reach - horizontalSq)));
     }
-    if (grounded) {
-      // Lower the render rig to reach a downhill plant. Targets retain their
-      // sampled swing lift; recomputing them after this would erase that lift.
-      this.pelvis.getWorldPosition(this.target);
-      this.target.y -= Math.min(.18, pelvisDrop);
-      this.pelvis.position.copy(this.pelvis.parent!.worldToLocal(this.target));
-      this.pelvis.updateWorldMatrix(false, true);
-      for (const leg of this.legs) {
-        this.target.copy(leg.target);
-        this.normal.copy(leg.normal);
-        this.solveLeg(leg);
-        leg.foot.getWorldPosition(leg.plantPosition);
-        leg.foot.getWorldQuaternion(leg.plantRotation);
+    // Lower the render rig to reach a downhill plant. Preserve swing height.
+    this.pelvis.getWorldPosition(this.target);
+    this.target.y -= Math.min(.18, pelvisDrop);
+    this.pelvis.position.copy(this.pelvis.parent!.worldToLocal(this.target));
+    this.pelvis.updateWorldMatrix(false, true);
+    for (const leg of this.legs) {
+      this.target.copy(leg.target);
+      this.solveLeg(leg);
+      leg.foot.getWorldPosition(leg.plantPosition);
+      // Keep the requested orientation. Repeated matrix decomposition drifts
+      // under a stationary parent, eventually triggering a false turn step.
+      leg.plantRotation.copy(leg.targetRotation).normalize();
+    }
+  }
+
+  /** A stationary root can still be turning. Keep one boot in world space and
+   * step the other to its neutral lane instead of dragging both through idle. */
+  private settleFeet(position: Vector3, dt: number, surfaces?: TraversalSurfaceResolver): void {
+    const keep = this.groundedLastFrame && this.motion.continuous;
+    if (!keep) this.stepping = null;
+    let next: Leg | null = null;
+    let largest = 0;
+    this.model.getWorldQuaternion(this.worldRotation);
+    for (const leg of this.legs) {
+      leg.target.copy(leg.idlePosition).applyMatrix4(this.model.matrixWorld);
+      leg.targetRotation.multiplyQuaternions(this.worldRotation, leg.idleRotation);
+      const ground = surfaces?.sample(leg.target.x, leg.target.z, position.y);
+      leg.normal.set(ground?.normal.x ?? 0, ground?.normal.y ?? 1, ground?.normal.z ?? 0);
+      leg.targetRotation.premultiply(this.deltaRotation.setFromUnitVectors(UP, leg.normal));
+      if (!keep || this.stepping) continue;
+      const gap = Math.hypot(leg.target.x - leg.plantPosition.x, leg.target.z - leg.plantPosition.z);
+      const rotation = leg.plantRotation.angleTo(leg.targetRotation);
+      if (gap < .045 && rotation < .3) continue;
+      // Finish the outgoing swing before picking up the weight-bearing leg.
+      const priority = gap + rotation * .1 + (leg.planted ? 0 : 1);
+      if (priority > largest) { largest = priority; next = leg; }
+    }
+    if (next) {
+      this.stepping = next;
+      this.stepStart.copy(next.plantPosition);
+      this.stepRotation.copy(next.plantRotation);
+      this.stepTime = 0;
+    }
+    this.stepTime += dt;
+    const t = Math.min(1, this.stepTime / SETTLE_STEP_S);
+    const blend = t * t * (3 - 2 * t);
+    for (const leg of this.legs) {
+      const shifting = this.stepping === leg;
+      if (shifting) {
+        leg.target.lerp(this.stepStart, 1 - blend);
+        leg.targetRotation.slerp(this.stepRotation, 1 - blend);
+      } else if (keep) {
+        leg.target.copy(leg.plantPosition);
+        leg.targetRotation.copy(leg.plantRotation);
       }
+      const ground = surfaces?.sample(leg.target.x, leg.target.z, position.y);
+      leg.normal.set(ground?.normal.x ?? 0, ground?.normal.y ?? 1, ground?.normal.z ?? 0);
+      this.axis.copy(leg.normal).applyQuaternion(this.footRotation.copy(leg.targetRotation).invert());
+      leg.contactHeight = bootHeight(leg, this.axis) / leg.normal.y;
+      leg.groundY = position.y + Math.max(-.35, Math.min(.35, (ground?.elevationM ?? position.y) - position.y));
+      const landing = leg.groundY + leg.contactHeight;
+      leg.target.y = shifting
+        ? landing + SETTLE_STEP_HEIGHT_M * Math.sin(Math.PI * t) + Math.max(0, this.stepStart.y - landing) * (1 - blend)
+        : keep ? Math.max(landing, leg.plantPosition.y - dt * 1.6) : landing;
+      leg.planted = (!shifting || t === 1) && leg.target.y - landing < .003;
+      leg.rollingPlant = false;
+      leg.anchor.copy(leg.target);
+      leg.releaseOffset.set(0, 0, 0);
+    }
+    if (this.stepping && t === 1) {
+      this.stepped = true;
+      this.stepping = null;
     }
   }
 
@@ -502,11 +661,10 @@ export class RaiderAnimation {
     bone.updateWorldMatrix(false, true);
   }
 
-  private solveLeg(leg: Leg): void {
+  private solveLeg(leg: Leg, turnOut = 0): void {
     leg.thigh.getWorldPosition(this.hip);
     leg.shin.getWorldPosition(this.knee);
     leg.foot.getWorldPosition(this.ankle);
-    leg.foot.getWorldQuaternion(this.footRotation);
     const upper = this.hip.distanceTo(this.knee);
     const lower = this.knee.distanceTo(this.ankle);
     this.axis.subVectors(this.target, this.hip);
@@ -515,7 +673,19 @@ export class RaiderAnimation {
     const along = (upper * upper - lower * lower + distance * distance) / (2 * distance);
     // Preserve the authored knee pole, including the strafe hip turn. Forcing
     // every knee toward aim erases lower-body direction during foot correction.
-    this.bend.subVectors(this.knee, this.hip);
+    if (this.frozen) {
+      // Transport the impact pose as the hip moves past the planted ankle.
+      // Projecting a rotating thigh here flips the knee near full extension.
+      this.deltaRotation.setFromUnitVectors(leg.fallAxis, this.axis);
+      this.bend.copy(leg.fallPole).applyQuaternion(this.deltaRotation).applyAxisAngle(this.axis, turnOut);
+    } else {
+      // Recover the pole relative to the *authored* ankle first. Projecting
+      // the thigh directly onto a far-away foot anchor can reverse the knee
+      // as the mixer fades into a straight standing pose.
+      this.from.subVectors(this.ankle, this.hip).normalize();
+      this.bend.subVectors(this.knee, this.hip);
+      this.bend.addScaledVector(this.from, -this.bend.dot(this.from));
+    }
     this.bend.addScaledVector(this.axis, -this.bend.dot(this.axis));
     if (this.bend.lengthSq() < .000001) {
       this.bend.copy(this.forward).addScaledVector(this.axis, -this.forward.dot(this.axis));
@@ -527,9 +697,11 @@ export class RaiderAnimation {
     leg.shin.getWorldPosition(this.knee);
     leg.foot.getWorldPosition(this.ankle);
     this.rotateBone(leg.shin, this.from.subVectors(this.ankle, this.knee), this.to.subVectors(this.target, this.knee));
-    this.deltaRotation.setFromUnitVectors(UP, this.normal);
+    // The foot follows the shin once the stance releases. Keeping a world-space
+    // sole orientation through the fall folds the ankle back over the trouser cuff.
+    if (this.frozen) return;
     leg.foot.parent!.getWorldQuaternion(this.parentRotation).invert();
-    leg.foot.quaternion.copy(this.parentRotation).multiply(this.deltaRotation).multiply(this.footRotation);
+    leg.foot.quaternion.copy(this.parentRotation).multiply(leg.targetRotation).normalize();
     leg.foot.updateWorldMatrix(false, true);
   }
 

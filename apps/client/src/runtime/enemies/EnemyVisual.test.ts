@@ -37,6 +37,25 @@ function worldUp(object: Object3D): Vector3 {
   return new Vector3(0, 1, 0).applyQuaternion(object.getWorldQuaternion(new Quaternion()));
 }
 
+test("while the rig loads, offscreen footsteps follow travel and can only be consumed once", () => {
+  const { visual } = createVisual();
+  visual.setRenderVisible(false);
+  let count = 0;
+  for (let i = 0; i <= 60; i++) {
+    visual.update(0, 0, -3 * i / 60, 0, true, 1 / 60);
+    if (visual.consumeFootstep()) count++;
+    assert.equal(visual.consumeFootstep(), false);
+  }
+  assert.equal(count, 3);
+  for (let i = 0; i < 60; i++) {
+    visual.update(0, 0, -3, 0, true, 1 / 60);
+    assert.equal(visual.consumeFootstep(), false);
+  }
+  visual.reset();
+  visual.update(0, 0, 10, 0, true, 1 / 60);
+  assert.equal(visual.consumeFootstep(), false);
+});
+
 test("death fall eases in to 80 deg over 0.4 s, sinks 0.15 m and hides at 0.55 s", () => {
   assert.equal(resolveDeathPose(0).fallRad, 0);
   assert.ok(Math.abs(resolveDeathPose(DEATH_FALL_DURATION_S / 2).fallRad - DEATH_FALL_RAD / 4) < 1e-12, "ease-in");

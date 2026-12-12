@@ -18,6 +18,14 @@ The loading screen starts asset warmup, collects a control mode and player name,
 
 Desktop human, mobile human and desktop agent runs have separate profile identities. The balance fingerprint contributes to the tuning revision and leaderboard board key. Keep shared tuning importable from Node and the atlas worker free of DOM dependencies. [Board keys](../apps/shared/highScore.ts) · [Public contract](../apps/client/public/skills.md)
 
+## Movement animation and footsteps
+
+[PlayerGait](../apps/client/src/runtime/game/PlayerGait.ts) measures ground travel after collision. It drives local footsteps, arm movement and the small response to strafing or backing up. Holding movement against a wall used to keep a full stride playing. Short taps now carry the remaining time to the next footfall. AI hearing keeps its own original cadence and speed input so presentation changes leave detection and game balance alone.
+
+The [raider builder](../assets/source/enemy-raider/build.py) authors the 19-bone skeleton and nine clips. The hips lead the torso, the elbows follow and the wrists stay fixed relative to the chest. Side steps release the trailing foot earlier to keep the boots clear. Narrowing the stance alone caused overlap. Keep the contact phases in [RaiderAnimation](../apps/client/src/runtime/enemies/RaiderAnimation.ts) aligned with the builder when changing the stride.
+
+On stops and turns, the animation keeps one boot grounded until the other finishes its step. Footfalls trigger enemy audio with a 120 ms cooldown per character. The local mix fades from 15 to 20 m so a distant group cannot mask nearby steps. Until the model loads, the same distance-based gait provides timing. Hit reactions and the short fall affect the render rig only. Recheck both detail levels, slopes, turns, stops mid-stride and live encounters after rig changes. [Raider browser checks](../apps/client/playwright/enemy-raider.spec.ts)
+
 ## World and rendering
 
 The client loads the committed Bazaar map, builds traversal geometry and colliders, then installs facade models, props and atmosphere dressing. The map guide identifies the source for each layer. Asset loading selects model and material IDs used by the scene. Some textures also have direct runtime consumers. [Map](map.md) · [Asset loading](../apps/client/src/runtime/bootstrap/assetLoading.ts) · [Asset pipeline](assets.md)

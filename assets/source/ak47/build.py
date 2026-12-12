@@ -4,13 +4,15 @@ Run from the repository:
   Blender --background --python-exit-code 1 --python assets/source/ak47/build.py
 
 viewmodel_v2.py authors the arm budget, finish, the anatomical idle support grip and
-the magazine-only Reload clip into ak47.blend; glove_finish.py then adds the moulded
-knuckle guards, sleeve folds and the baked glove, trim and sleeve atlases. The reload marks it was authored to are
+the Reload clip into ak47.blend. On the finished base from glove_finish.py,
+the reload bake also sculpts the hands and tailors the sleeves. This exporter
+applies the final texture pass once in memory. Authored marks are
 checked here against apps/client/src/runtime/weapons/ak47ReloadMarks.ts.
 This exporter does not regenerate anatomy, solve the grip, or author reloads.
 Pass -- --blend PATH to export a review copy instead of ak47.blend.
 """
 from pathlib import Path
+import importlib.util
 import hashlib
 import json
 import math
@@ -60,6 +62,8 @@ def runtime_pose():
 bpy.ops.wm.open_mainfile(filepath=str(BLEND))
 if not bpy.context.scene.get('glove_finish'):
     raise RuntimeError(str(BLEND) + ' has no glove finish; run glove_finish.py after viewmodel_v2.py')
+if not all(bpy.data.objects[name].get('sculptedGlove') for name in ('L_Armature', 'R_Armature')):
+    raise RuntimeError('Bake the tailored viewmodel with viewmodel_v2.py --reload-only before export')
 marks = reload_marks()
 # ponytail: cap embedded textures at 2K for GitHub's file limit; use external
 # asset storage if higher-resolution runtime textures become necessary.
@@ -69,6 +73,10 @@ for image in bpy.data.images:
         scale = 2048 / max(width, height)
         image.scale(max(1, round(width * scale)), max(1, round(height * scale)))
         image.pack()
+spec = importlib.util.spec_from_file_location('finish_materials', SOURCE / 'finish_materials.py')
+finish = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(finish)
+material_pass = finish.finish_materials()
 scene = bpy.context.scene
 scene.frame_set(1)
 root = bpy.data.objects['AK47_Rig']
@@ -81,13 +89,13 @@ if not bpy.data.objects.get('R_Armature') or not bpy.data.objects['R_Armature'].
 bpy.context.view_layer.update()
 bpy.ops.object.select_all(action='DESELECT')
 for ob in [root, *root.children_recursive]:
-    ob.select_set(True)
+    ob.select_set(not ob.hide_render)
 export = OUT / 'ak47.glb'
 bpy.ops.export_scene.gltf(
     filepath=str(export), export_format='GLB', use_selection=True,
     export_animations=True, export_animation_mode='NLA_TRACKS',
     export_force_sampling=True, export_anim_slide_to_zero=True,
-    export_yup=True, export_extras=True,
+    export_yup=True, export_extras=True, export_vertex_color='ACTIVE',
     export_image_format='JPEG', export_jpeg_quality=90,
 )
 
@@ -100,6 +108,11 @@ def step_magazine_scales(path):
     gltf = json.loads(data[20:20 + json_len])
     rest = data[20 + json_len:]
     names = {i: node.get('name') for i, node in enumerate(gltf['nodes'])}
+    # Count the actual exported skins. The editable file keeps the old
+    # thumb guards hidden, so its modelling statistics include spare parts.
+    triangles = sum(gltf['accessors'][part['indices']]['count'] // 3
+                    for node in gltf['nodes'] if 'skin' in node
+                    for part in gltf['meshes'][node['mesh']]['primitives'])
     stepped = 0
     for animation in gltf.get('animations', []):
         if animation.get('name') != 'Reload':
@@ -114,13 +127,16 @@ def step_magazine_scales(path):
     chunk += b' ' * ((4 - len(chunk) % 4) % 4)
     body = len(chunk).to_bytes(4, 'little') + b'JSON' + chunk + rest
     path.write_bytes(data[:8] + (12 + len(body)).to_bytes(4, 'little') + body)
+    return triangles
 
-step_magazine_scales(export)
+glove_report = json.loads(scene['gloveFinishReport'])
+glove_report['armTriangles'] = step_magazine_scales(export)
+glove_report['guards'].pop('Thumb guard', None)
 # Source-space samples allow the capture tool to test glTF skinning parity.
 positions = []
 weight_errors = []
 for ob in root.children_recursive:
-    if ob.type != 'MESH' or not any(m.type == 'ARMATURE' for m in ob.modifiers):
+    if ob.hide_render or ob.type != 'MESH' or not any(m.type == 'ARMATURE' for m in ob.modifiers):
         continue
     evaluated = ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
     mesh = evaluated.to_mesh()
@@ -158,7 +174,7 @@ for ob in root.children_recursive:
     if ob.type != 'MESH':
         continue
     for material in ob.data.materials:
-        if not material or not material.use_nodes:
+        if not material or not material.node_tree:
             continue
         for node in material.node_tree.nodes:
             if node.type == 'TEX_IMAGE' and node.image and node.image.filepath:
@@ -195,11 +211,17 @@ manifest = {
         'construction': 'Decimated anatomical glove with continuous palm/thumb/fingertip reinforcement, double stitching, sewn closure and pull tab, rolled cuff binding, tailored ripstop sleeve, machined rifle edge radii; glove, trims and sleeve finished by glove_finish.py (below)',
         'runtimeLighting': 'World-sampled sun key with shade detection, 2048px animated self-shadows, 16x anisotropic filtering',
     },
+    'tailoring': {
+        'scripts': [{'file': 'assets/source/ak47/' + name, 'md5': md5(SOURCE / name)}
+                    for name in ['arm_tailoring.py', 'glove_sculpt.py', 'finish_materials.py']],
+        'construction': 'Bias folds gather into rolled cuffs. Two palm joints and three skin correctives shape the thumb base, dorsal arch and wrist. The padded yoke takes the skin weights of the fabric underneath it. Mirrored fingertip caps and their trim are fitted in joint space.',
+        'materials': material_pass,
+    },
     'gloveFinish': {
         'source': 'repo://assets/source/ak47/glove_finish.py',
         'sourceMd5': md5(SOURCE / 'glove_finish.py'),
-        'report': json.loads(bpy.context.scene.get('gloveFinishReport', '{}')),
-        'construction': 'Moulded TPR knuckle guards (four-segment MCP bridge, flex-grooved proximal and thumb guards) on both hands; compression folds displaced into the sleeve at the cuff; charcoal knit shell with side seams, stitch rows, PIP accordion flex ribs and joint creases; ribbed elastic cuff; wolf-grey synthetic suede palm with flexion creases, silicone fingertip grip print and contact abrasion; quilted graphite dorsal panel with a printed claw mark; coyote hook-and-loop strap and embossed rubber pull tab; charcoal knit binding; olive ripstop sleeve with fold creases, drape folds, fading and dust',
+        'report': glove_report,
+        'construction': 'Moulded TPR knuckle bridge and proximal finger guards, ribbed thumbs without hard tabs, reinforced suede palm with grip print, shortened arched dorsal panel, bound cuff and slate ripstop sleeves with a continuous hem and double topstitch',
         'bakes': 'Cycles in the rest pose: per-texel surface position and normal, ambient occlusion with every arm part present, high-to-low tangent normals and curvature of the sculpted guards; idle-pose contact occlusion of the left glove (with over without the rifle). The sculpt layer is evaluated on the baked surface and converted to tangent normals and cavity',
         'atlases': 'Glove (UVMap), trims and guards (BakeUV), sleeve (cylindrical BakeUV), each 2048 px colour, normal and ORM shared by both hands; ORM blue carries the left glove contact occlusion (metallic factor 0)',
         'materials': 'KHR_materials_sheen on the knit shell, cuff, suede, binding, strap and sleeve; persistent glTF occlusion on every arm material; the runtime multiplies the contact term in and fades it while the hand is away',
@@ -212,7 +234,7 @@ manifest = {
         'sourceMd5': md5(SOURCE / 'right_hand.py'),
         'construction': 'Accepted left glove and skeleton mirrored into a right hand with corrected face winding; guards lifted onto the right glove from the left patches; trims sample the left atlases through the mirror',
         'grip': 'Right/rear palm support, three curled fingers on the pistol grip, opposed thumb, index pad resting against the trigger',
-        'animation': 'Rigid pistol-grip contact throughout idle, firing and reload',
+        'animation': 'Anchored wrist with delayed flexion across the thumb, middle joints and outside fingers',
     },
     'animations': ['Idle', 'Fire', 'Reload'],
     'reload': {
@@ -221,16 +243,16 @@ manifest = {
         'clips': {'Reload': marks['durationSeconds']},
         'timeline': 'repo://apps/client/src/runtime/weapons/ak47ReloadMarks.ts',
         'audioMarks': {k: v for k, v in marks.items() if k != 'durationSeconds'},
-        'sequence': 'The support hand opens during the reach, closes around the magazine and carries it out of frame. The incoming magazine uses the same grasp. The thumb and fingers release the prop before the hand returns to its idle pose.',
+        'sequence': 'The support hand opens during the reach, closes around the magazine and carries it out of frame. The incoming pose has its own wrist, thumb and four finger shapes. The thumb and fingers release the prop before the hand returns to its idle pose.',
         'magazines': 'Magazine rocks about its front lug (0.008, 0, 0.055) in AK47_Rig space; MagazineSpare is the fresh magazine with a MagazineSpare_TopRound child; the two swap invisibly at the latch, co-located at the seat',
         'rifleMotion': 'Tilt and presentation authored in the clip on AK47_Rig, pivoting about the pistol grip, with small damped reactions to the paddle push, the yank, the incoming magazine, the hook, the pre-seat anticipation and the seat tap; no runtime procedural tilt',
-        'handMotion': 'Arm IK is baked onto the left skeleton. Forearm bones share the axial turn. The hand opens and closes using calibrated finger hinges. Both visible carries use a fixed magazine-relative wrist placement. The left cuff enters from the lower left, the dorsal knuckles face the player and the thumb pad opposes the four curled fingers.',
+        'handMotion': 'Baked arm IK shares rotation across the forearm. The upright first hold contrasts with a lower wrist-led second entrance and an inward turn. Separate finger arcs and pressure shapes gather the outer pair on the return.',
         'grips': {
             'helper': {'file': 'assets/source/ak47/hand_pose.py', 'md5': md5(SOURCE / 'hand_pose.py'), 'usage': 'Anatomical joint angles to digit quaternions (thumb MCP/IP flex about the calibrated pad hinge)'},
             'specs': [{'file': 'assets/source/ak47/grips/' + p.name, 'md5': md5(p)} for p in sorted((SOURCE / 'grips').glob('*.json'))],
-            'usage': 'reload-fit defines the shared magazine grip and motion. The idle file defines the handguard grip. The remove, insert and reach files document earlier poses.',
+            'usage': 'reload-fit defines the two grip poses and their motion. The idle file defines the handguard grip. The remove, insert and reach files document earlier poses.',
         },
-        'armTriangles': '%d for both arms with the guards and sleeve folds (source 634k)' % json.loads(bpy.context.scene.get('gloveFinishReport', '{}')).get('armTriangles', 0),
+        'armTriangles': '%d for both arms with the guards and sleeve folds (source 634k)' % glove_report['armTriangles'],
     },
     'files': [{'file': export.name, 'md5': md5(export)}],
 }

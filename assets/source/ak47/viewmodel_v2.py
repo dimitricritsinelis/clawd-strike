@@ -4,7 +4,8 @@ Run from the repository (always start from the v1 blend, ak47.blend at commit 82
   Blender -b --factory-startup --python-exit-code 1 --python assets/source/ak47/viewmodel_v2.py -- \
       --in v1.blend --out assets/source/ak47/ak47.blend
 
-Use --reload-only with a finished v2 scene to update the authored Reload clip.
+On a finished v2 scene, --reload-only bakes the clip, fits each glove once
+and rebuilds the sleeves from their pattern. Run this after glove_finish.py.
 At the same timeline marks it preserves the magazine visibility keys.
 
 Stages
@@ -23,7 +24,7 @@ Stages
    The rifle tilt is authored in the clip (AK47_Rig, pivoting about the pistol grip),
    the left arm is solved by IK against hand targets with its shoulder held in camera
    space, then baked to FK with the forearm carrying the roll. Hand placements and digits come from
-   grips/reload-fit.json. Both magazines share one pose measured on the exported glove.
+   grips/reload-fit.json. Each carry has a separate pose measured on the exported glove.
    The thumb pad and fingertips meet opposite sides of the prop. Folding stitch dashes
    of the palm overlay are pinned to the suede or removed during the initial mesh build.
 """
@@ -365,6 +366,13 @@ def load_module(name, path):
     spec.loader.exec_module(module)
     return module
 
+glove = load_module('glove_sculpt', SOURCE / 'glove_sculpt.py')
+if args.reload_only:
+    for arm in (L, R):
+        glove.sculpt(arm)
+    glove.prepare_palm(L)
+    glove.fit_correctives(L)
+    glove.bind_yoke(L)
 hand_pose = load_module('hand_pose', SOURCE / 'hand_pose.py')
 GRIPS = {n: json.loads((SOURCE / 'grips' / f'{n}.json').read_text()) for n in ['idle', 'reach', 'remove', 'insert']}
 for grip_name, grip in GRIPS.items():
@@ -698,12 +706,13 @@ def mag_pose(theta=0., offset=(0, 0, 0), roll=0.):
     turn = Matrix.Rotation(roll, 4, 'X') @ Matrix.Rotation(theta, 4, 'Y')
     return Matrix.Translation(LUG + Vector(offset)) @ turn @ Matrix.Translation(-LUG) @ seat
 
-# Shared contact pose in magazine-local metres, with the thumb pad opposed to the curled fingers.
 FIT = json.loads((SOURCE / 'grips' / 'reload-fit.json').read_text())
-HAND_IN_MAG = Matrix(FIT['hand_in_mag'])
-problems = hand_pose.validate(FIT['anatomy'])
-if problems:
-    raise RuntimeError(f'Invalid magazine grasp in grips/reload-fit.json: {problems}')
+OUTGOING = Matrix(FIT['outgoing']['hand_in_mag'])
+INCOMING = Matrix(FIT['incoming']['hand_in_mag'])
+for phase in ('outgoing','incoming'):
+    problems = hand_pose.validate(FIT[phase]['anatomy'])
+    if problems:
+        raise RuntimeError(f'Invalid {phase} pose in grips/reload-fit.json: {problems}')
 
 # Elbow pole offsets in the held and lowered poses.
 POLE_GRIP = (0, .40, 0)
@@ -758,76 +767,77 @@ def reload_clip():
     in_view, hook, latch, opens, on_guard, end = m['newMagazineInView'], m['hook'], m['latch'], m['gripOpens'], m['handOnHandguard'], m['end']
     fetch = drop + .03          # the fresh magazine is taken from the pouch, off screen
     pull0 = release + .03       # the downward/rearward pull builds while the magazine rocks out: one accelerating arc
-    turn_back = drop - .10      # while carrying, the hand hands its orientation over to the forearm
+    turn_back = drop - .10      # the forearm leads the turn below the frame
     present = fetch + .04       # ...and takes the fresh magazine's presentation before it shows (~0.65 s)
     latch_frame = 1 + round(latch * FPS)
-    tilt_loc, tilt_rot = np.array(FIT['tilt']['loc']), np.array(FIT['tilt']['rot'])
-
-    # Rifle presentation: cant up to the left hand, react to every beat with small damped motions, then untilt
-    # with a damped overshoot that settles exactly on idle. drot is Euler XYZ about the pistol grip: +x rolls the
-    # magazine well toward the camera, +y dips the muzzle.
-    def T(scale=1., dloc=(0, 0, 0), drot=(0, 0, 0)):
-        return (tilt_loc * scale + np.array(dloc), tilt_rot * scale + np.array(drot))
-    # The rifle is never a posed prop: every beat of the hands reaches it as a small damped motion (2-3 deg, a few
-    # mm), and between beats it drifts (the counter-roll toward the incoming magazine), so no frame is static.
-    rig_keys = [
-        (lh, T(0)),
-        (grip - .07, T(1.035)),          # tilt-in overshoots a little...
-        (grip - .02, T(.992)),           # ...and settles
-        (grip + .03, T(1, (0, .0006, -.0006), (.004, .002, 0))),           # leaning into the paddle press
-        (release, T(1, (0, .0008, -.0008), (.006, .003, .001))),
-        (release + .012, T(1, (.0018, -.0006, .0012), (-.012, .022, .008))),   # click: a sharp 1-2 deg shake
-        (release + .04, T(1, (-.0006, .0003, -.0004), (.006, -.010, -.004))),
-        (rocked - .01, T(1, (0, .0004, -.0008), (.004, .002, 0))),
-        (rocked + .07, T(1, (0, .0045, -.0085), (.048, .028, .012))),      # the yank: dip and roll after the magazine
-        (drop + .025, T(1, (0, -.0015, .0025), (-.016, -.009, -.004))),    # damped overshoot
-        (drop + .07, T(1, (0, .0005, -.0008), (.004, .002, .001))),
-        (in_view - .02, T(1, (0, .0025, -.0035), (.036, .014, .006))),     # slow counter-roll toward the incoming hand
-        (hook - .06, T(1, (0, .0018, -.0028), (.026, .010, .004))),
-        (hook + .015, T(1, (0, .0005, .0032), (.014, -.016, 0))),           # the hook pushes the rifle up
-        (latch - .04, T(1, (0, .0008, -.0012), (.010, .008, .002))),       # anticipation before the seat
-        (latch + .045, T(1, (0, 0, .0042), (.016, -.046, -.006))),         # seat kick: peak 45 ms after the latch...
-        (latch + .10, T(1, (0, 0, -.0014), (-.004, .015, .002))),          # ...quick damped rebound
-        (latch + .15, T(1, (0, 0, .0004), (.002, -.004, 0))),
-        (opens + .10, T()),
-        (on_guard - .06, T(.97)),        # still presenting while the hand regrips the handguard
-        (end - .14, T(-.06)),            # untilt, overshoot, settle
-        (end - .06, T(.018)),
-        (end, T(0)),
+    # Camera-space blocking, keyed around the right wrist. First the
+    # knuckles rise, then the elbow drops with the old prop. Keep the
+    # right side moving during the exchange. The fresh hand sweeps up
+    # across that motion, checks, presses and recovers on a longer arc.
+    poses = [
+        (lh,              (0,0,0,0,0,0)),
+        (lh+.036,         (-.012,-.009,-.007,-.034,.015,-.015)),
+        (grip-.117,       (.021,-.004,.028,.102,-.167,.300)),
+        (grip-.039,       (.063,.014,.018,.284,-.374,.589)),
+        (grip+.017,       (.082,.024,-.006,.318,-.438,.648)),
+        (release-.006,    (.087,.020,.002,.288,-.415,.631)),
+        (release+.038,    (.079,.014,.004,.324,-.379,.641)),
+        (rocked+.004,     (.094,.005,.018,.409,-.371,.691)),
+        (drop-.019,       (.064,-.008,-.018,.377,-.274,.648)),
+        (drop+.061,       (.061,-.004,-.011,.330,-.276,.649)),
+        (in_view-.025,    (.100,.021,.033,.505,-.326,.491)),
+        (in_view+.063,    (.098,.028,.025,.651,-.354,.458)),
+        (hook-.057,       (.101,.023,.012,.610,-.387,.475)),
+        (hook+.009,       (.091,.028,.024,.555,-.413,.506)),
+        (latch-.041,      (.077,.033,.003,.510,-.367,.534)),
+        (latch+.019,      (.085,.027,.025,.471,-.457,.492)),
+        (opens+.014,      (.068,.010,-.003,.422,-.408,.463)),
+        (opens+.112,      (.070,.004,.007,.375,-.319,.458)),
+        (on_guard-.133,   (.064,.001,.009,.298,-.292,.484)),
+        (on_guard-.064,   (.056,-.002,.012,.233,-.235,.397)),
+        (on_guard-.006,   (.034,-.005,.004,.138,-.151,.205)),
+        (on_guard+.056,   (-.009,-.007,-.008,-.039,.031,-.026)),
+        (end-.072,        (.003,.003,.003,.014,-.011,.007)),
+        (end,             (0,0,0,0,0,0)),
     ]
 
     def rig_at(t):
-        return rig_matrix(Vector(pchip([(k, v[0]) for k, v in rig_keys], t)),
-                          Vector(pchip([(k, v[1]) for k, v in rig_keys], t)))
+        key = pchip(poses, t)
+        return rig_matrix(key[:3], key[3:])
 
-    seated_hand = seat @ HAND_IN_MAG
-    below_guard = idle_hand.translation + Vector((0, .03, -.04))   # down and out off the handguard, fingers clear of its far side
+    outgoing_hand = seat @ OUTGOING
+    incoming_hand = seat @ INCOMING
+    base = idle_hand.translation
+    below = base + Vector((.009, .036, -.047))
+    before = outgoing_hand.translation + SLIDE
+    via = below.lerp(before, .55) + Vector((.012, .041, -.011))
+    approach = ArcPath([base, below, via, before, outgoing_hand.translation],
+                       lh, grip, ease_in_out(.33, .40))
+    def reach(t):
+        u = (t-lh)/(grip-lh)
+        clear = smooth((u-.42)/.30) * (1-smooth((u-.79)/.21))
+        lower = smooth((t-lh)/.053) * (1-smooth((t-lh-.059)/.066))
+        return approach.at(t) + Vector((.009,.057,-.014))*clear - Vector((0,0,.047*lower))
 
-    # The open hand swings clear of the prop, reaches the grasp and retraces that arc on release.
-    pre_grip = Matrix.Translation(SLIDE) @ seated_hand
-    via_in = below_guard.lerp(pre_grip.translation, .55) + Vector((0, .026, -.006))
-    approach_path = ArcPath([idle_hand.translation, below_guard, via_in, pre_grip.translation, seated_hand.translation],
-                            lh, grip, ease_in_out(.3, .4))
-
-    def reach_position(t):
-        u = (t - lh) / (grip - lh)
-        # As the wrist rolls, let the fingertips pass the near face while the thumb clears the rear corner.
-        clearance = smooth((u - .42) / .30) * (1 - smooth((u - .79) / .21))
-        # Leave the underside of the handguard before rolling the knuckles around it.
-        lower = smooth((t - lh) / .053) * (1 - smooth((t - lh - .070) / .055))
-        return approach_path.at(t) + Vector((.009, .056, -.015)) * clearance - Vector((0, 0, .047 * lower))
-
+    # The heel pulls away first. Carry the tucked hand forward, then roll
+    # the palm up into its resting position as the fingers finish opening.
     wrapped = grip + .027
+    depart = math.ceil(opens*FPS)/FPS
+    def progress(t):
+        return min(1., max(0., (t-depart)/(on_guard-depart)))
 
-    def return_time(t):
-        # Release the wrist and fingers together on the first sampled key after the cue.
-        depart = math.ceil(opens * FPS) / FPS
-        return lh + (wrapped - lh) * min(1., max(0., (on_guard - t) / (on_guard - depart)))
+    home = incoming_hand.translation
+    recovery = [
+        (.106, home), (.143, home+Vector((.001,.005,-.0044))),
+        (.214, home+Vector((.004,.042,-.0165))),
+        (.305, Vector((-.038,.154,-.147))), (.455, Vector((.036,.174,-.165))),
+        (.615, Vector((.101,.126,-.128))), (.763, Vector((.135,.084,-.086))),
+        (.887, Vector((.126,.034,-.057))), (.956, Vector((.116,.009,-.045))), (1., base),
+    ]
 
     def transit(t, t0, t1, start, finish):
-        # Use the same orientation arc on the reach and return. The IK bake distributes
-        # this rotation through the forearm and preserves the wrist's calibrated twist.
-        return start.to_quaternion().slerp(finish.to_quaternion(), glide((t - t0) / (t1 - t0), .125))
+        return start.to_quaternion().slerp(finish.to_quaternion(), glide((t-t0)/(t1-t0), .15))
+
 
     # Old magazine: rocks out about the front lug, fast out of the release and easing off, while the pull down
     # and back-left starts 40 ms before rockedOut and accelerates out of frame: one continuous arc.
@@ -849,28 +859,41 @@ def reload_clip():
     def old_rigid(t):
         return Matrix.Translation(Vector(pchip(pull_keys, t))) @ mag_pose(theta(t))
 
-    # Fresh magazine: from the pouch (off screen) on one direct upward arc, fast through newMagazineInView and
-    # braking late and hard into the lug hook (it arrives with ~30% of its speed; the hook stops it).
-    # (theta, roll, offset) of the magazine along the arc, pouch side first.
-    spare_path = [(-.52, .22, (-.065, .11, -.21)), (-.45, .12, (-.032, .05, -.11)), (-.37, .02, (.002, .004, -.014)),
-                  (-.35, 0., (0, 0, 0))]
+    # Stage the two passes separately. The diagonal entry reveals
+    # the leading knuckles first, then turns the wrist into the hold.
+    spare_path = [
+        (-.26, .36, (-.034,.122,-.212)),
+        (-.18, .18, (-.019,.064,-.108)),
+        (-.24, .038, (.012,.027,-.051)),
+        (-.369, -.009, (.002,.006,-.012)),
+        (-.35, 0., (0,0,0)),
+    ]
 
     def spare_key(i):
         th, rl, off = spare_path[i]
         return mag_pose(th, off, rl)
 
-    at_pouch = (old_rigid(fetch) @ HAND_IN_MAG).translation
-    # Front-loaded: quick out of the pouch so its top clears the frame edge by ~0.65 s and it is readable by
-    # newMagazineInView, then one decisive push that brakes only over the last ~40 ms onto the lug (it arrives
-    # with ~30% of its speed; the hook stops it).
-    spare_arc = ArcPath([at_pouch] + [(spare_key(i) @ HAND_IN_MAG).translation for i in range(len(spare_path))],
-                        fetch, hook, lambda u: smooth(u / .04) * (1. + 9. * (1 - u) ** 2) * (1 - .7 * smooth((u - .89) / .11)))
+    at_pouch = (old_rigid(fetch) @ OUTGOING).translation
+    # Brisk lift, a soft check, then a short acceleration to contact.
+    def presentation_speed(u):
+        lift = 7.8 * (1-u)**2.25
+        check = 1.05*math.exp(-((u-.53)/.15)**2)
+        accent = 1.6*math.exp(-((u-.87)/.135)**2)
+        return smooth(u/.07) * (1.05+lift-check+accent) * (1-.79*smooth((u-.91)/.09))
+
+    spare_arc = ArcPath([at_pouch] + [(spare_key(i) @ INCOMING).translation for i in range(len(spare_path))],
+                        fetch, hook, presentation_speed)
 
     def spare_orient(t):
         c = spare_arc.param(t)
         th = float(pchip([(spare_arc.chord[i + 1], k[0]) for i, k in enumerate(spare_path)], c)[0])
         rl = float(pchip([(spare_arc.chord[i + 1], k[1]) for i, k in enumerate(spare_path)], c)[0])
-        return mag_pose(th, (0, 0, 0), rl)
+        # Lead with the edge of the glove. Unwind across the diagonal of
+        # the frame before the next beat instead of retracing the exit.
+        twist = float(pchip([(fetch,.18), (in_view-.027,.36), (in_view+.064,.23),
+                             (hook-.055,.036), (hook,0.)], t)[0])
+        axis = rig_at(t).to_quaternion().inverted() @ Vector((1,0,0))
+        return Matrix.Rotation(twist, 4, axis) @ mag_pose(th, (0, 0, 0), rl)
 
     def rock_in(t):
         u = min(1., max(0., (t - hook) / (latch - hook)))
@@ -878,39 +901,48 @@ def reload_clip():
 
     def hand_position(t):
         if t <= grip:
-            return reach_position(t)
+            return reach(t)
         if t <= fetch:
             # rigid on the seated, then rocking and pulled magazine: rock and pull are one continuous arc
-            return (old_rigid(t) @ HAND_IN_MAG).translation
+            return (old_rigid(t) @ OUTGOING).translation
         if t <= hook:
-            return spare_arc.at(t)
+            # Carry the knuckles high enough to show the silhouette as
+            # the hand enters. Ease sideways into the change of direction.
+            reveal = smooth((t-present)/.105)*smooth((hook-.017-t)/.205)
+            lift = rig_at(t).to_quaternion().inverted() @ Vector((0,.012,.041))
+            return spare_arc.at(t) + lift*reveal
         if t <= latch:
-            return (rock_in(t) @ HAND_IN_MAG).translation
+            return (rock_in(t) @ INCOMING).translation
         if t <= opens:
-            return seated_hand.translation.copy()
-        return reach_position(return_time(t))
+            return incoming_hand.translation.copy()
+        return spline(recovery, progress(t))
 
     def hand(t):
         p = hand_position(t)
         if t <= grip:
-            return pose_matrix(p, transit(t, lh, grip, idle_hand, seated_hand))
+            return pose_matrix(p, transit(t, lh, grip, idle_hand, outgoing_hand))
         if t <= hook:
-            q_old = (old_rigid(min(t, drop)) @ HAND_IN_MAG).to_quaternion()
-            q_new = (spare_orient(t) @ HAND_IN_MAG).to_quaternion()
+            q_old = (old_rigid(min(t, drop)) @ OUTGOING).to_quaternion()
+            q_new = (spare_orient(t) @ INCOMING).to_quaternion()
             if t < turn_back:
                 return pose_matrix(p, q_old)
             if t >= present:
                 return pose_matrix(p, q_new)
             # Turn between the two carry poses below the frame.
             return pose_matrix(p, transit(t, turn_back, present,
-                                          pose_matrix(p, (old_rigid(turn_back) @ HAND_IN_MAG).to_quaternion()),
-                                          pose_matrix(p, (spare_orient(present) @ HAND_IN_MAG).to_quaternion())))
+                                          pose_matrix(p, (old_rigid(turn_back) @ OUTGOING).to_quaternion()),
+                                          pose_matrix(p, (spare_orient(present) @ INCOMING).to_quaternion())))
         if t <= latch:
-            return rock_in(t) @ HAND_IN_MAG
+            return rock_in(t) @ INCOMING
         if t <= opens:
-            return pose_matrix(p, seated_hand.to_quaternion())
+            return pose_matrix(p, incoming_hand.to_quaternion())
         if t < on_guard:
-            return pose_matrix(p, transit(return_time(t), lh, grip, idle_hand, seated_hand))
+            u = progress(t)
+            roll = glide((u-.099)/.901, .205)
+            q = incoming_hand.to_quaternion().slerp(idle_hand.to_quaternion(), roll)
+            lead = smooth((u-.20)/.27)*smooth((.897-u)/.42)
+            q = q @ Quaternion((.85,.42,.13), math.radians(26)*lead)
+            return pose_matrix(p, q)
         return idle_hand.copy()
 
     def old_mag(t, frame, hand_m):
@@ -919,59 +951,111 @@ def reload_clip():
         if t <= release:
             return seat.copy(), 1.
         # Rigid in the hand from the release: no slip, then let go out of frame.
-        return hand_m @ HAND_IN_MAG.inverted(), (1. if t <= drop else HIDDEN)
+        return hand_m @ OUTGOING.inverted(), (1. if t <= drop else HIDDEN)
 
     def spare_mag(t, frame, hand_m):
         if frame >= latch_frame:
             return seat.copy(), (1. if frame <= latch_frame + 2 else SPARE_HIDDEN)   # both shown, co-located, for a frame
         if t > hook:
             return rock_in(t), 1.
-        return hand_m @ HAND_IN_MAG.inverted(), (1. if t >= fetch else SPARE_HIDDEN)
+        return hand_m @ INCOMING.inverted(), (1. if t >= fetch else SPARE_HIDDEN)
 
     idle = GRIPS['idle']['anatomy']
-    held = FIT['anatomy']
+    first, second = FIT['outgoing']['anatomy'], FIT['incoming']['anatomy']
 
-    def loosen(shape, fraction):
-        # Retain each finger's cascade as the knuckles extend for clearance.
-        return {digit: {joint: angle * (1 - fraction) for joint, angle in joints.items()}
-                if digit != 'thumb' else dict(joints) for digit, joints in shape.items()}
+    def release_shape(held):
+        # The two outside fingers stay gathered and the index leads.
+        shape = {d: {k: v*.37 for k,v in angles.items()} for d,angles in held.items()}
+        shape['thumb'] = dict(held['thumb'])
+        for joint, delta in [('cmc_flex',9), ('cmc_abduct',6), ('cmc_rot',8), ('mcp',10), ('ip',15)]:
+            shape['thumb'][joint] = max(hand_pose.JOINT_LIMITS['thumb'][joint][0], held['thumb'][joint]-delta)
+        return shape
 
-    def open_thumb(shape):
-        opened = dict(shape['thumb'])
-        for joint, delta in [('cmc_flex', 28), ('cmc_abduct', 6), ('cmc_rot', 8), ('mcp', 16), ('ip', 28)]:
-            opened[joint] = max(hand_pose.JOINT_LIMITS['thumb'][joint][0], opened[joint] - delta)
-        return opened
+    near, away = release_shape(first), release_shape(second)
+    loose = mix_anatomy(idle, near, .29)
+    loose['thumb'].update(cmc_flex=-1., cmc_abduct=30., cmc_rot=35., mcp=12., ip=17.)
+    # On the outward turn, keep the fingertips clustered until the reach.
+    def opening(t):
+        if t < lh+.045:
+            return mix_anatomy(idle, loose, smooth((t-lh)/.045))
+        if t < grip*.52:
+            u = (t-lh-.045)/(grip*.52-lh-.045)
+            shape = mix_anatomy(loose, near, glide(u))
+        else:
+            shape = {}
+            for digit, lead in [('pinky',.041), ('ring',.029), ('middle',.015), ('index',0.), ('thumb',0.)]:
+                start, finish = grip-.050-lead, grip+.009+lead
+                if digit == 'thumb':
+                    start, finish = grip-.017, wrapped
+                a = smooth((t-start)/(finish-start))
+                shape[digit] = {k: v+(first[digit][k]-v)*a for k,v in near[digit].items()}
+        gather = smooth((t-.045)/.049)*smooth((.17-t)/.062)
+        for digit, bend in [('index',10), ('middle',24), ('ring',37), ('pinky',45)]:
+            shape[digit]['pip'] += gather*bend
+            shape[digit]['dip'] += gather*bend*.4
+        shape['thumb']['cmc_flex'] += gather*11
+        shape['thumb']['cmc_abduct'] += gather*6
+        shape['thumb']['ip'] -= gather*7
+        return shape
 
-    reach = loosen(held, .63)
-    reach['thumb'] = open_thumb(held)
-    landing = loosen(idle, .22)
+    # A compact passing pose. The index uncurls ahead of the other fingers,
+    # the ring and little fingers stay hooked until the wrist has turned.
+    tucked = {
+        'index': dict(mcp=14, pip=28, dip=16, mcp_abduct=2),
+        'middle': dict(mcp=32, pip=54, dip=30, mcp_abduct=-2),
+        'ring': dict(mcp=41, pip=68, dip=40, mcp_abduct=3),
+        'pinky': dict(mcp=55, pip=71, dip=39, mcp_abduct=11),
+        'thumb': dict(cmc_flex=6, cmc_abduct=27, cmc_rot=33, mcp=18, ip=13),
+    }
 
-    # Preshape the hand in flight. Finish opposition as the wrist reaches the grip.
-    digit_keys = [
-        (lh, idle), (lh + .045, landing), (grip * .52, reach),
-        (grip - .048, reach), (grip + .007, held),
-        (drop + 1 / FPS, held), ((drop + fetch) / 2 + 1 / FPS, loosen(held, .05)), (fetch, held),
-        (opens, held),
-    ]
+    def returning(u):
+        shape = {}
+        for digit, delay in [('thumb',0), ('index',.018), ('middle',.04), ('ring',.07), ('pinky',.09)]:
+            lift = smooth(u/.165) if digit=='thumb' else smooth((u-.034+.35*delay)/(.22+.79*delay))
+            fold = smooth((u-.272+delay*.35)/.29)
+            settle = glide((u-.53-delay)/(.47-delay), .26)
+            shape[digit] = {}
+            for k,v in second[digit].items():
+                v += (away[digit][k]-v)*lift
+                v += (tucked[digit][k]-v)*fold
+                shape[digit][k] = v + (idle[digit][k]-v)*settle
+        return shape
 
     def fingers(t):
+        if t < grip+.055:
+            return opening(t)
         if t > opens:
-            t = return_time(t)
-        for (start, a), (end, b) in zip(digit_keys, digit_keys[1:]):
-            if t <= end:
-                shape = mix_anatomy(a, b, smooth((t - start) / (end - start)))
-                if grip * .52 <= t <= wrapped:
-                    # The pad rounds the rear corner as the wrist slows, finishing one authored frame after contact.
-                    w = smooth((t - (grip - .016)) / (wrapped - grip + .016))
-                    shape['thumb'] = {joint: angle + w * (held['thumb'][joint] - angle)
-                                      for joint, angle in reach['thumb'].items()}
-                return shape
-        return idle
+            return returning(progress(t))
+        # Change the hand shape during the off-screen turnover, then breathe
+        # through each accent. A slight release in the outer joints lets the
+        # glove recover without sliding the anchored pads.
+        blend = smooth((t-drop+.01)/(fetch-drop+.05))
+        shape = mix_anatomy(first,second,blend)
+        for digit,delay in [('pinky',.0), ('ring',.013), ('middle',.023), ('index',.031)]:
+            a = smooth((t-release-delay)/.073)*smooth((drop+.015-t)/.072)
+            b = smooth((t-fetch-delay)/.10)*smooth((latch-t)/.16)
+            c = smooth((t-latch)/.03)*smooth((opens-t)/.03)
+            amount = (.47*a+.64*b+.25*c)*(1. if digit in ('pinky','ring') else .45)
+            shape[digit]['dip'] -= amount
+            shape[digit]['pip'] -= amount*.52
+        release_pad = smooth((t-release)/.081)*smooth((drop-t)/.054)
+        soften = smooth((t-fetch)/.105)*smooth((latch-t)/.14)
+        shape['thumb']['ip'] -= .39*release_pad+.61*soften
+        return shape
+
+    def palm(t):
+        pressure = float(pchip([(lh,0), (grip-.055,0), (grip+.014,.59), (release,.96),
+                                (rocked,.77), (drop,.34), (fetch,.18), (in_view,.36),
+                                (hook,.52), (latch+.017,1.), (opens,.62), (opens+.075,0)],t)[0])
+        curl = smooth((t-lh)/.089)*smooth((grip-.025-t)/.11)
+        curl += smooth((t-opens)/.11)*smooth((on_guard-t)/.105)
+        return pressure, curl
+
 
     # Off screen, with the hand low and close to the shoulder, the elbow drops back so the IK plane stays stable.
     pole_keys = [(lh, (0, 0, 0)), (grip, POLE_GRIP), (rocked, POLE_GRIP), (drop, POLE_LOW),
                  (in_view + .08, POLE_GRIP), (opens, POLE_GRIP), (on_guard, (0, 0, 0))]
-    return dict(end=end, rig=rig_at, hand=hand, old=old_mag, spare=spare_mag, fingers=fingers,
+    return dict(end=end, rig=rig_at, hand=hand, old=old_mag, spare=spare_mag, fingers=fingers, palm=palm,
                 # The IK arm matches the FK idle arm exactly at rest (pole calibration), so the solve runs
                 # throughout: the shoulder stays in camera space until the rifle has settled.
                 ik=lambda t: 1.,
@@ -1126,8 +1210,14 @@ def bake(spec, name):
         s = idle_shoulder + Vector((.03, -.035, -.07)) * spec['shoulder'](t)
         d = target_world - s
         limit = max(REACH * .955, (idle_hand.translation - idle_shoulder).length + 1e-4)   # idle arm is nearly straight
-        if d.length > limit:
-            s = s + d * (1 - limit / d.length)
+        # Let the shoulder take up the last bit of reach gradually. A hard
+        # stop near full extension snapped the elbow on the return arc.
+        ease = .031 * smooth(t/.09) * smooth((end-t)/.17)
+        extra = d.length - limit
+        if ease > 0 and abs(extra) < ease:
+            extra = (extra+ease)**2 / (4*ease)
+        if extra > 0:
+            s += d.normalized() * extra
         sh.append(s)
     temp = []
     def temp_action(owner, channels):
@@ -1145,9 +1235,9 @@ def bake(spec, name):
         # Swivel the elbow around the shoulder-to-wrist line as the palm turns onto the prop.
         # This shares the turn with the shoulder while preserving the wrist target and elbow bend.
         axis = (rig_m[i] @ hand_m[i].translation - sh[i]).normalized()
-        reach = glide((t - MK['leaveHandguard']) / (MK['grip'] - MK['leaveHandguard']), .18)
+        reach = glide((t - MK['leaveHandguard']) / (MK['grip'] - MK['leaveHandguard']), .12)
         release = glide((MK['handOnHandguard'] - t) / (MK['handOnHandguard'] - MK['gripOpens']), .18)
-        angle = math.radians(67)
+        angle = math.radians(62)
         pole.append(sh[i] + Quaternion(axis, angle * reach * release) @ offset)
     temp_action(targets['LElbowPole'], {('location', k): [v[k] for v in pole] for k in range(3)})
     digit_q = []
@@ -1159,6 +1249,10 @@ def bake(spec, name):
         for bone in L.pose.bones:
             loc, q, scl = idle_basis[bone.name]
             q = digit_q[i][bone.name].copy() if bone.name in digits else q.copy()
+            if bone.name in ('PalmCup','PalmFold'):
+                q = glove.palm_pose(bone.name, *spec['palm'](t))
+            if bone.name in glove.CORRECTIVES:
+                loc = glove.displacement(bone.name, *spec['palm'](t))
             if bone.name in prev and q.dot(prev[bone.name]) < 0:
                 q.negate()
             prev[bone.name] = q
@@ -1240,17 +1334,39 @@ def bake(spec, name):
     out[root] = write_action(name + '_Rifle', root, object_channels(rig_m), frames)
     out[mag] = write_action(name + '_Magazine', mag, object_channels(old_m, old_s), frames)
     out[spare] = write_action(name + '_SpareMagazine', spare, object_channels(spare_m, spare_s), frames)
-    # No charging-handle work: the bolt and the right hand hold their rest poses.
+    # Preserve the right wrist anchor. Only the soft grip responds to each weight shift.
     out[bolt] = write_action(name + '_Bolt', bolt, object_channels([Matrix.Identity(4)] * 2), [frames[0], frames[-1]])
     idle_r = bpy.data.actions['Idle_RightHand_PistolGrip']
     r_ch = {}
+    squeeze = [(0.,0.), (.089,.68), (MK['grip']+.016,1.), (MK['rockedOut'],.34),
+               (MK['drop']-.021,.91), (MK['newMagazineInView'],.18), (MK['hook'],.53),
+               (MK['latch']+.018,1.), (MK['gripOpens']+.087,.34),
+               (MK['handOnHandguard']+.012,.74), (end,0.)]
     for bone in R.pose.bones:
         base = f'pose.bones["{bone.name}"].'
-        for path, n in [('location', 3), ('rotation_quaternion', 4), ('scale', 3)]:
+        # Pads compress around the palm with the ring and little finger trailing.
+        response = {'R_f_middle.01':(1.6,0), 'R_f_ring.01':(2.4,.011),
+                    'R_f_pinky.01':(3.,.022), 'R_thumb.01':(-5.1,.017),
+                    'R_thumb.02':(3.8,.030), 'R_thumb.03':(4.9,.048),
+                    'R_f_middle.02':(-2.4,.012), 'R_f_ring.02':(-2.6,.024),
+                    'R_f_pinky.02':(-3.1,.032),
+                    'R_f_index.01':(-2.2,.014), 'R_f_index.02':(-2.,.028)}.get(bone.name)
+        for path, n in [('location',3), ('rotation_quaternion',4), ('scale',3)]:
             for k in range(n):
                 v = action_values(idle_r, 1, base + path, k)
-                r_ch[(base + path, k)] = [v if v is not None else (1. if path != 'location' and (path == 'scale' or k == 0) else 0.)] * 2
-    out[R] = write_action(name + '_RightHand', R, r_ch, [frames[0], frames[-1]])
+                if v is None:
+                    v = float(path == 'scale' or (path == 'rotation_quaternion' and k == 0))
+                r_ch[base+path,k] = [v]*len(frames)
+        if response:
+            amount, delay = response
+            path = base+'rotation_quaternion'
+            rest = Quaternion([r_ch[path,k][0] for k in range(4)])
+            for i,t in enumerate(times):
+                force = float(pchip(squeeze,t-delay)[0])*smooth((end-t)/.1)
+                q = rest @ Quaternion((1,0,0),math.radians(amount*force))
+                for k in range(4):
+                    r_ch[path,k][i] = q[k]
+    out[R] = write_action(name+'_RightHand', R, r_ch, frames)
     for owner, (act, slot) in out.items():
         push_track(owner, name, act, slot)
     return {'frames': len(frames), 'durationSeconds': (frames[-1] - 1) / FPS, 'maxWristErrorM': wrist_err,
@@ -1385,6 +1501,9 @@ scene['viewmodel_v2'] = True
 scene['reloadMarks'] = json.dumps(report['reloadMarks'])   # build.py copies these into provenance
 print('VIEWMODEL_V2 ' + json.dumps(report), flush=True)
 
+if args.reload_only:
+    tailoring = load_module('arm_tailoring', SOURCE / 'arm_tailoring.py')
+    tailoring.tailor_arms(L,R)
 if args.out:
     bpy.context.preferences.filepaths.save_version = 0
     bpy.ops.wm.save_as_mainfile(filepath=str(Path(args.out).resolve()))

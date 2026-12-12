@@ -508,7 +508,6 @@ export class EnemyController {
   private peekTimerS = 0;
   private sweepDir = 1;
   private sweepTimerS = 0;
-  private footstepTimerS = 0;
   private movingForSpread = false;
   private movementSpreadTimerS = 0;
   private burstCompletedSinceLastStep = false;
@@ -619,7 +618,6 @@ export class EnemyController {
     this.peekTimerS = 0;
     this.sweepDir = 1;
     this.sweepTimerS = 0;
-    this.footstepTimerS = 0;
     this.movingForSpread = false;
     this.movementSpreadTimerS = 0;
     this.burstCompletedSinceLastStep = false;
@@ -650,7 +648,6 @@ export class EnemyController {
     worldColliders: WorldColliders,
     enemyAabbs: readonly EnemyAabb[],
     onEnemyShot: (targetId: string, damage: number) => void,
-    onFootstep?: (distanceToPlayer: number) => void,
     onPerception?: (event: EnemyPerceptionEvent) => void,
   ): void {
     if (this.dead) return;
@@ -915,22 +912,6 @@ export class EnemyController {
 
     // The manager shares these objects with later raiders in this frame.
     this.getAabb();
-
-    if (onFootstep && this.grounded) {
-      const speed = desiredSpeedMps;
-      if (speed > 0.3) {
-        const targetDistance = this.lastKnownTargetPos
-          ? Math.hypot(this.lastKnownTargetPos.x - this.position.x, this.lastKnownTargetPos.z - this.position.z)
-          : 20;
-        this.footstepTimerS -= clampedDt;
-        if (this.footstepTimerS <= 0) {
-          this.footstepTimerS = speed > 2.6 ? 0.46 : 0.68;
-          onFootstep(targetDistance);
-        }
-      } else {
-        this.footstepTimerS = 0;
-      }
-    }
   }
 
   private clipRaiderMotion(delta: number, axis: "x" | "z", bodies: readonly EnemyAabb[]): number {
