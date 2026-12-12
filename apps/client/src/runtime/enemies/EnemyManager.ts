@@ -545,6 +545,7 @@ export class EnemyManager {
   private readonly gameplayTuning: GameplayTuning;
   private controllers: EnemyController[] = [];
   private visuals: EnemyVisual[] = [];
+  private readonly nextFootstepAtS = new Float64Array(ENEMIES_PER_WAVE);
   private nameplatesVisible = true;
   private visualsVisible = true;
   private readonly publicTargetIds = new WeakMap<EnemyController, string>();
@@ -727,13 +728,6 @@ export class EnemyManager {
     this.resolveEnemyShot(targetId, damage);
   };
 
-  private readonly handleFootstep = (distanceToPlayer: number): void => {
-    const audio = this.weaponAudio;
-    if (!audio) return;
-    const distNorm = Math.min(1, distanceToPlayer / 20);
-    audio.playEnemyFootstep(distNorm);
-  };
-
   private readonly handlePerception = (event: EnemyPerceptionEvent): void => {
     if (this.isPlayerIntelSuppressed()) return;
     if (event.kind !== "seen-player") return;
@@ -840,6 +834,7 @@ export class EnemyManager {
     this.waveNumber += 1;
     this.waveRespawnTimer = null;
     this.waveElapsedS = 0;
+    this.nextFootstepAtS.fill(0);
     this.playerHealthDelta = 0;
     this.preventedFriendlyFireCount = 0;
     this.deathFadeStarted.clear();
@@ -2131,7 +2126,6 @@ export class EnemyManager {
 
     this.coordinateAttackTokens(preparedUpdates, this.blackboard.currentTier);
 
-    const onFootstep = this.weaponAudio ? this.handleFootstep : undefined;
     for (const { controller, directive } of preparedUpdates) {
       controller.step(
         deltaSeconds,
@@ -2140,7 +2134,6 @@ export class EnemyManager {
         worldColliders,
         this.aabbScratch,
         this.handleEnemyShot,
-        onFootstep,
         this.handlePerception,
       );
     }
@@ -2180,13 +2173,20 @@ export class EnemyManager {
 
       if (hitReaction) visual.triggerHitReaction(hitReaction);
 
+      const distanceToPlayerM = distanceM(pos.x, pos.z, playerTarget.position.x, playerTarget.position.z);
       visual.update(pos.x, pos.y, pos.z, controller.getYaw(), true,
         deltaSeconds, controller.isGrounded(), worldColliders.traversalSurfaces,
-        distanceM(pos.x, pos.z, playerTarget.position.x, playerTarget.position.z));
+        distanceToPlayerM);
+
+      // Consume contacts even during cooldown. A rig arriving mid-stride must
+      // not replay a fallback footfall while its 120 ms sound is still playing.
+      if (visual.consumeFootstep() && this.waveElapsedS >= this.nextFootstepAtS[i]!) {
+        this.weaponAudio?.playEnemyFootstep(Math.min(1, distanceToPlayerM / 20));
+        this.nextFootstepAtS[i] = this.waveElapsedS + .12;
+      }
 
       if (controller.isFiring()) {
         visual.triggerShotFx();
-        const distanceToPlayerM = distanceM(pos.x, pos.z, playerTarget.position.x, playerTarget.position.z);
         const spatial = this.audioListener
           ? computeListenerSpatial(this.audioListener.matrixWorld.elements, pos.x, pos.y + ENEMY_EYE_HEIGHT_M, pos.z)
           : null;

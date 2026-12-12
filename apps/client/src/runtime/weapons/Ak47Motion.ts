@@ -81,6 +81,8 @@ export class Ak47Motion {
   readonly lookPitch = new Spring();
   readonly landing = new Spring();
   readonly movement = new Spring();
+  private readonly strafe = new Spring();
+  private readonly retreat = new Spring();
   readonly pose = { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 };
   private readonly rng = new DeterministicRng(0x47a11);
   private breathPhase = 0;
@@ -123,7 +125,7 @@ export class Ak47Motion {
   }
 
   /**
-   * Footstep hook: the bootstrap footstep timer stays the cadence authority. The bob
+   * Footstep hook: PlayerGait stays the cadence authority. The bob
    * phase then runs at pi per interval and is pulled to its vertical trough here.
    */
   onFootstep(intervalS: number): void {
@@ -139,7 +141,8 @@ export class Ak47Motion {
     }
   }
 
-  update(dt: number, speed: number, grounded: boolean, lookYawRate: number, lookPitchRate: number): void {
+  update(dt: number, speed: number, grounded: boolean, lookYawRate: number, lookPitchRate: number,
+    rightMps = 0, forwardMps = 0): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
     dt = Math.min(dt, .1);
     const { kick, sustain, sway, bob, breath, landing } = this.tuning;
@@ -172,6 +175,10 @@ export class Ak47Motion {
     this.landing.step(0, landing.spring.frequency, landing.spring.damping, dt);
     this.movement.step(grounded ? Math.min(1, speed / bob.fullMoveSpeedMps) : 0,
       bob.movementSpring.frequency, bob.movementSpring.damping, dt);
+    const directionScale = grounded ? 1 / Math.max(speed, bob.fullMoveSpeedMps) : 0;
+    const direction = bob.directionSpring;
+    this.strafe.step(rightMps * directionScale, direction.frequency, direction.damping, dt);
+    this.retreat.step(Math.max(0, -forwardMps) * directionScale, direction.frequency, direction.damping, dt);
 
     this.breathPhase += dt * Math.PI * 2 * breath.hz;
     if (this.footstepIntervalS > 0) {
@@ -194,21 +201,21 @@ export class Ak47Motion {
     const bounce = Math.cos(this.stepPhase * 2);
     const kickPitch = this.pitch.value + this.sustainPitch.value;
     this.pose.x = stride * bob.x * move + this.lookYaw.value * sway.yawToX + this.side.value
-      + eight * breath.figure8X;
+      + eight * breath.figure8X + this.strafe.value * bob.strafeX;
     this.pose.y = breathe * breath.y + bounce * bob.y * move + this.landing.value + kickPitch * kick.pitchToLift;
     this.pose.z = this.back.value + this.sustainBack.value + Math.cos(this.breathPhase) * breath.z + move * bob.moveZ;
     this.pose.pitch = kickPitch + this.lookPitch.value + breathe * breath.figure8Pitch * still
-      + move * bob.movePitch + bounce * bob.pitch * move;
+      + move * bob.movePitch + bounce * bob.pitch * move + this.retreat.value * bob.retreatPitch;
     this.pose.yaw = this.yaw.value + this.sustainYaw.value + this.lookYaw.value - eight * breath.figure8Yaw;
     this.pose.roll = this.roll.value + this.sustainRoll.value + this.lookYaw.value * sway.yawToRoll
-      + stride * bob.roll * move - eight * breath.figure8Roll;
+      + stride * bob.roll * move - eight * breath.figure8Roll + this.strafe.value * bob.strafeRoll;
   }
 
   reset(): void {
     for (const spring of [
       this.back, this.pitch, this.yaw, this.roll, this.side,
       this.sustainBack, this.sustainPitch, this.sustainYaw, this.sustainRoll,
-      this.lookYaw, this.lookPitch, this.landing, this.movement,
+      this.lookYaw, this.lookPitch, this.landing, this.movement, this.strafe, this.retreat,
     ]) spring.reset();
     this.rng.reset();
     this.breathPhase = this.stepPhase = this.stepCorrection = this.footstepIntervalS = this.clockS = this.burst = 0;

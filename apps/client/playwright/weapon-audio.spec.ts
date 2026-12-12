@@ -109,6 +109,58 @@ test("marketplace asset plays quietly, repeats, and stops on mute", async ({ pag
   expect(result.stopped && result.cleared).toBe(true);
 });
 
+test("market voices recede for reload movement and recover on pause, cancel and natural end", async ({ page }) => {
+  await page.route("**/__market_reload", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+  await page.goto("/__market_reload");
+  const levels = await page.evaluate(async () => {
+    const moduleUrl = "/src/runtime/audio/WeaponAudio.ts";
+    const { WeaponAudio } = await import(moduleUrl);
+    const original = window.AudioContext;
+    const ctx = new OfflineAudioContext(1, 48000 * 9, 48000);
+    let time = 0;
+    window.AudioContext = function () {
+      return new Proxy(ctx, { get(target, key) {
+        if (key === "currentTime") return time;
+        if (key === "state") return "running";
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      } });
+    } as unknown as typeof AudioContext;
+    try {
+      const audio = new WeaponAudio();
+      audio.startAmbient();
+      audio.ensureBuffersLoaded();
+      await Promise.all([audio.marketplaceLoadPromise, audio.loadPromise]);
+      // Drive the actual market bus with a constant signal. A gap in
+      // the recorded dialogue would obscure the gain envelope.
+      audio.marketplaceSource.disconnect();
+      audio.ambientGain.disconnect();
+      audio.reloadGain.disconnect();
+      const source = ctx.createConstantSource();
+      source.connect(audio.marketplaceGain);
+      source.start();
+      time = 3.5; audio.playReloadStart(1.7);
+      time = 4; audio.setReloadPaused(true);
+      time = 4.7; audio.setReloadPaused(false);
+      time = 5.1; audio.stopReload();
+      time = 6; audio.playReloadStart(1.7);
+      time = 7.7; audio.playReloadEnd();
+      const samples = (await ctx.startRendering()).getChannelData(0);
+      const normal = samples[48000 * 3.25]!;
+      return [3.8, 4.6, 5, 5.8, 7.4, 8.5].map(t => samples[Math.round(48000 * t)]! / normal);
+    } finally {
+      window.AudioContext = original;
+    }
+  });
+  for (const [i, gain] of levels.entries()) {
+    if (i % 2) expect(gain).toBeCloseTo(1, 2);
+    else {
+      expect(gain).toBeGreaterThan(.55);
+      expect(gain).toBeLessThan(.8);
+    }
+  }
+});
+
 test("late or failed marketplace loads preserve ambient lifecycle", async ({ page }) => {
   await page.route("**/__market_lifecycle", (route) => route.fulfill({
     contentType: "text/html", body: "<!doctype html><title>Marketplace lifecycle test</title>",
@@ -154,6 +206,43 @@ test("late or failed marketplace loads preserve ambient lifecycle", async ({ pag
   }
 });
 
+test("enemy footfalls fade at the edge of hearing and distant crowds are silent", async ({ page }) => {
+  await page.route("**/__footsteps", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+  await page.goto("/__footsteps");
+  const peaks = await page.evaluate(async () => {
+    const audioUrl = "/src/runtime/audio/WeaponAudio.ts";
+    const { WeaponAudio } = await import(audioUrl);
+    const original = window.AudioContext;
+    const ctx = new OfflineAudioContext(1, 48000, 48000);
+    let time = 0;
+    window.AudioContext = function () {
+      return new Proxy(ctx, { get(target, key) {
+        if (key === "state") return "running";
+        if (key === "currentTime") return time;
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      } });
+    } as unknown as typeof AudioContext;
+    try {
+      const audio = new WeaponAudio();
+      audio.playEnemyFootstep(.2);
+      time = .3;
+      audio.playEnemyFootstep(.96);
+      time = .6;
+      for (let i = 0; i < 10; i++) audio.playEnemyFootstep(1);
+      const samples = (await ctx.startRendering()).getChannelData(0);
+      return [0, .3, .6].map(t => samples.subarray(t * 48000, (t + .25) * 48000)
+        .reduce((peak, x) => Math.max(peak, Math.abs(x)), 0));
+    } finally {
+      window.AudioContext = original;
+    }
+  });
+  expect(peaks[0]).toBeGreaterThan(0);
+  expect(peaks[1]).toBeGreaterThan(0);
+  expect(peaks[1]).toBeLessThan(peaks[0]! * .4);
+  expect(peaks[2]).toBe(0);
+});
+
 test("each fired round schedules audio and keeps its flash on the shot frame", async ({ page }) => {
   await page.route("**/__weapon_sync_test", (route) => route.fulfill({
     contentType: "text/html", body: "<!doctype html><title>Weapon sync test</title>",
@@ -191,6 +280,8 @@ test("each fired round schedules audio and keeps its flash on the shot frame", a
       await vm.load();
       const camera = vm.viewModelCamera.clone(false);
       const flash = vm.viewModelScene.getObjectByName("MuzzleFlame");
+      vm.updateFromMainCamera(camera, 1 / 60);
+      const idleScales = flash.children.map((child: import("three").Object3D) => child.matrixWorld.determinant());
       for (const fps of [144, 60, 30, 10]) for (const rate of [8, 12.5]) {
         const weapon = new Ak47Weapon({ seed: 7 });
         weapon.setFireIntervalS(1 / rate);
@@ -219,17 +310,132 @@ test("each fired round schedules audio and keeps its flash on the shot frame", a
         vm.updateFromMainCamera(camera, .1);
         results.push({ fps, rate, shots, audioMatches, shotFrames, visibleShotFrames, ended: !flash.visible });
       }
+      vm.reset();
+      const offset = camera.position.clone();
+      const effects = Array.from({ length: 4 }, () => {
+        vm.triggerShotFx();
+        vm.updateFromMainCamera(camera, 1 / 60);
+        const peak = vm.getMuzzleFlash(offset);
+        const texture = vm.flashCoreMaterial.map.uuid;
+        const spill = vm.flashLight.intensity;
+        vm.updateFromMainCamera(camera, 1 / 60);
+        const fade = vm.getMuzzleFlash(offset);
+        vm.updateFromMainCamera(camera, .07);
+        const after = vm.getMuzzleFlash(offset);
+        const smoke = vm.smoke.find((p: { sprite: { visible: boolean } }) => p.sprite.visible);
+        const density = smoke?.sprite.material.opacity ?? 0;
+        for (let i = 0; i < 5; i++) vm.updateFromMainCamera(camera, .1);
+        return { peak, texture, spill, fade, after, density,
+          cleared: !smoke?.sprite.visible && smoke?.sprite.material.opacity === 0 };
+      });
       vm.dispose();
-      return results;
+      return { rounds: results, effects, idleScales };
     } finally {
       window.AudioContext = original;
     }
   });
-  for (const result of results) {
+  for (const determinant of results.idleScales) {
+    expect(determinant, "hidden flash transforms must stay invertible for viewmodel surface queries").toBeGreaterThan(0);
+  }
+  for (const result of results.rounds) {
     expect(result.shots, JSON.stringify(result)).toBeGreaterThanOrEqual(Math.floor(result.rate));
     expect(result.audioMatches, JSON.stringify(result)).toBe(result.shots);
     expect(result.visibleShotFrames, JSON.stringify(result)).toBe(result.shotFrames);
     expect(result.ended, JSON.stringify(result)).toBe(true);
+  }
+  for (const [index, fx] of results.effects.entries()) {
+    if (index) expect(fx.texture).not.toBe(results.effects[index - 1]!.texture);
+    expect(fx.spill).toBeGreaterThan(0);
+    expect(fx.spill).toBeLessThan(fx.peak * .35);
+    expect(fx.fade).toBeGreaterThan(0);
+    expect(fx.fade).toBeLessThan(fx.peak);
+    expect(fx.after).toBe(0);
+    expect(fx.density).toBeGreaterThan(0);
+    expect(fx.cleared).toBe(true);
+  }
+});
+
+test("late and irregular frames retain distinct audible attacks at the game cadence", async ({ page }, testInfo) => {
+  await page.route("**/__shot_spacing", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+  await page.goto("/__shot_spacing");
+  const results = await page.evaluate(async () => {
+    const audioUrl = "/src/runtime/audio/WeaponAudio.ts";
+    const weaponUrl = "/src/runtime/weapons/Ak47Weapon.ts";
+    const worldUrl = "/src/runtime/sim/collision/WorldColliders.ts";
+    const { WeaponAudio } = await import(audioUrl);
+    const { Ak47Weapon } = await import(weaponUrl);
+    const { WorldColliders } = await import(worldUrl);
+    const world = new WorldColliders([], { x: -100, y: -100, w: 200, h: 200 });
+    const original = window.AudioContext;
+    const sampleRate = 48000;
+    const ctx = new OfflineAudioContext(2, sampleRate * 9, sampleRate);
+    let now = 0;
+    window.AudioContext = function () {
+      return new Proxy(ctx, { get(target, key) {
+        if (key === "currentTime") return now;
+        if (key === "state") return "running";
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      } });
+    } as unknown as typeof AudioContext;
+    try {
+      const audio = new WeaponAudio();
+      audio.ensureAudioGraph();
+      audio.ensureBuffersLoaded();
+      await audio.loadPromise;
+      if (!audio.shotVariants) throw new Error("Gunshot assets did not load");
+      const runs = [];
+      for (const { steps, cover } of [
+        { steps: [0.1], cover: 1 },
+        { steps: [0.017, 0.034, 0.095, 0.022, 0.082, 0.1, 0.07], cover: 0 },
+      ]) {
+        const weapon = new Ak47Weapon({ seed: 7 });
+        weapon.setFireIntervalS(0.08);
+        now += 2.25;
+        const events: { frame: number; time: number; at: number }[] = [];
+        for (let frame = 0; events.length < 16 && frame < 60; frame++) {
+          const dt = steps[frame % steps.length]!;
+          now += dt;
+          weapon.update({
+            deltaSeconds: dt, fireHeld: true, world,
+            origin: { x: 0, y: 1, z: 0 }, forward: { x: 0, y: 0, z: -1 },
+            grounded: true, speedMps: 0,
+          }, (shot: { lateS: number }) => {
+            audio.playAk47Shot(now - shot.lateS, cover);
+            events.push({ frame, time: now, at: audio.playerBurst.close.startTime });
+          });
+        }
+        runs.push(events);
+      }
+      const output = await ctx.startRendering();
+      const channel = output.getChannelData(0);
+      // Measure the rendered transient against the preceding body. Checking
+      // callback counts alone misses two events landing on a single sample.
+      const rms = (start: number, end: number) => {
+        let energy = 0;
+        for (let i = Math.round(start * sampleRate); i < Math.round(end * sampleRate); i++) energy += channel[i]! ** 2;
+        return Math.sqrt(energy / Math.round((end - start) * sampleRate));
+      };
+      return runs.map((events) => events.map(({ frame, time, at }, i) => ({
+        frame, time, at, spacing: i ? at - events[i - 1]!.at : 0,
+        attack: rms(at + 0.006, at + 0.024), before: rms(at - 0.018, at),
+      })));
+    } finally {
+      window.AudioContext = original;
+    }
+  });
+  await testInfo.attach("rendered-shot-spacing", { body: JSON.stringify(results, null, 2), contentType: "application/json" });
+  for (const events of results) {
+    expect(events.length).toBeGreaterThanOrEqual(16);
+    expect(events.some((event, i) => event.frame === events[i - 1]?.frame)).toBe(true);
+    expect(events[0]!.at).toBe(events[0]!.time);
+    for (const [i, event] of events.entries()) {
+      expect(event.at).toBeGreaterThanOrEqual(event.time);
+      expect(event.at).toBeLessThanOrEqual(event.time + 0.1);
+      if (i) expect(event.spacing).toBeGreaterThanOrEqual(0.0799);
+      expect(event.attack, JSON.stringify(event)).toBeGreaterThan(Math.max(0.002, event.before * Math.SQRT2));
+    }
+    expect(events.at(-1)!.spacing).toBeCloseTo(0.08, 5);
   }
 });
 
@@ -241,10 +447,11 @@ test("rebuilt AK layers, burst ducking, variations, and positional enemy mix", a
   await page.goto("/__weapon_audio_test");
   const results = await page.evaluate(async () => {
     const moduleUrl = "/src/runtime/audio/WeaponAudio.ts";
-    const { WeaponAudio } = await import(moduleUrl);
+    const { WeaponAudio, createShotEnclosureSampler } = await import(moduleUrl);
+    const enclosure = createShotEnclosureSampler(await (await fetch("/maps/bazaar-map/map_spec.json")).json());
     const sampleRate = 48000;
     const originalConstructor = window.AudioContext;
-    type Shot = { time: number; enemy?: string; distance?: number; pan?: number; behind?: number };
+    type Shot = { time: number; enemy?: string; distance?: number; pan?: number; behind?: number; cover?: number };
     async function render(shots: Shot[], seconds = 6) {
       const ctx = new OfflineAudioContext(2, sampleRate * seconds, sampleRate);
       let time = 0;
@@ -268,7 +475,7 @@ test("rebuilt AK layers, burst ducking, variations, and positional enemy mix", a
         if (shot.enemy) {
           audio.playAk47ShotQuiet({ sourceId: shot.enemy, distanceM: shot.distance, pan: shot.pan, behind: shot.behind });
         } else {
-          audio.playAk47Shot();
+          audio.playAk47Shot(undefined, shot.cover);
           picks.push(audio.lastPlayerVariant);
         }
       }
@@ -305,6 +512,7 @@ test("rebuilt AK layers, burst ducking, variations, and positional enemy mix", a
         Math.max(Math.abs(value), Math.abs(samples[1]![i]!)) > peak * 0.01);
       return {
         rms, channelDb, brightness, peak, nearFullScale, picks, onsetS: onsetSample / sampleRate,
+        samples,
         variantCount: audio.shotVariants.length, activeEnemies: audio.enemyBursts.size,
         activePlayer: Object.keys(audio.playerBurst).filter((key) => key !== "lastVariant").length,
       };
@@ -312,7 +520,20 @@ test("rebuilt AK layers, burst ducking, variations, and positional enemy mix", a
     const db = (ratio: number) => 20 * Math.log10(ratio);
     try {
       const solo = await render([{ time: 0.3 }]);
+      const covered = await render([{ time: 0.3, cover: enclosure(47, 41) }]);
+      // The first arcade return arrives after the compressor latency
+      // and before the second reflection. Compare samples in both ears
+      // so a change of the late room level alone cannot pass.
+      let earlyDifference = 0, earlyEnergy = 0;
+      for (const ear of [0, 1]) {
+        for (let i = Math.round(.329 * sampleRate); i < Math.round(.340 * sampleRate); i++) {
+          const dry = solo.samples[ear]![i]!;
+          earlyDifference += (covered.samples[ear]![i]! - dry) ** 2;
+          earlyEnergy += dry ** 2;
+        }
+      }
       const burstShots = Array.from({ length: 30 }, (_, i) => ({ time: 0.3 + i * 0.1 }));
+      const five = await render(burstShots.slice(0, 5));
       const burst = await render(burstShots, 7);
       const window20Ms: number[] = [];
       for (let t = 0.5; t < 3.2; t += 0.02) window20Ms.push(burst.rms(t, t + 0.02));
@@ -336,9 +557,16 @@ test("rebuilt AK layers, burst ducking, variations, and positional enemy mix", a
       }))));
       const sameShooter = await render([{ time: 0.3, enemy: "a", distance: 2 }, { time: 0.4, enemy: "a", distance: 2 }]);
       const separateShooters = await render([{ time: 0.3, enemy: "a", distance: 2 }, { time: 0.4, enemy: "b", distance: 2 }]);
+      const overlap = await render([{ time: 0.3 }, { time: 0.38, enemy: "b", distance: 5, pan: 0.9 }]);
       const invalid = await render([{ time: 0.3, enemy: "a", distance: NaN }, { time: 0.4, enemy: "a", distance: Infinity }]);
       return {
         variantCount: solo.variantCount,
+        enclosure: [enclosure(28, 7), enclosure(47, 41), enclosure(36, 41), enclosure(29, 54), enclosure(40.25, 36)],
+        coveredHeadDb: db(covered.rms(0.3, 0.312) / solo.rms(0.3, 0.312)),
+        earlyReflectionDb: db(Math.sqrt(earlyDifference / earlyEnergy)),
+        coveredTailDb: db(covered.rms(0.45, 0.7) / solo.rms(0.45, 0.7)),
+        fiveShotReleaseDb: db(five.rms(0.8, 0.9) / five.rms(0.7, 0.8)),
+        overlapPanDb: overlap.channelDb(0.38, 0.48) - solo.channelDb(0.38, 0.48),
         picks,
         soloPeak: solo.peak,
         soloPeakDb: db(solo.peak),
@@ -354,6 +582,8 @@ test("rebuilt AK layers, burst ducking, variations, and positional enemy mix", a
         soloStereoDb: solo.channelDb(0.3, 1.1),
         playerBurstRms: burst.rms(0.8, 3.2),
         playerBurstRmsDb: db(burst.rms(0.8, 3.2)),
+        burstBrightness: burst.brightness(0.8, 3.2),
+        bodyDropDb: db(solo.rms(0.36, 0.41) / solo.rms(0.308, 0.35)),
         burstPeakDb: db(burst.peak),
         burstMinWindowDb: db(Math.min(...window20Ms) / burstMean),
         finalTailRatioDb: db(burst.rms(3.7, 4.2) / solo.rms(0.8, 1.3)),
@@ -371,12 +601,28 @@ test("rebuilt AK layers, burst ducking, variations, and positional enemy mix", a
   await testInfo.attach("weapon-audio-measurements", { body: JSON.stringify(results, null, 2), contentType: "application/json" });
   console.info("Gunshot measurements:", JSON.stringify({
     soloPeakDb: results.soloPeakDb, soloRmsDb: results.soloRmsDb, burstRmsDb: results.playerBurstRmsDb,
+    burstBrightness: results.burstBrightness, bodyDropDb: results.bodyDropDb,
     burstPeakDb: results.burstPeakDb, onsetMs: results.soloOnsetDelayMs,
   }));
   // Rebuilt variations: at least four, never the same one twice in a row.
   expect(results.variantCount).toBeGreaterThanOrEqual(4);
+  // The direct attack stays dry. The room changes continuously across an arcade entrance.
+  expect(results.enclosure).toEqual([0, 1, 1, 1, 0.5]);
+  expect(Math.abs(results.coveredHeadDb)).toBeLessThan(0.01);
+  expect(results.earlyReflectionDb).toBeGreaterThan(-18);
+  expect(results.earlyReflectionDb).toBeLessThan(-8);
+  expect(results.coveredTailDb).toBeGreaterThan(1);
+  // A final reflection should leave space for the next movement cue.
+  expect(results.fiveShotReleaseDb).toBeLessThan(-6);
+  expect(results.overlapPanDb).toBeGreaterThan(1);
   expect(new Set(results.picks).size).toBeGreaterThanOrEqual(4);
   for (let i = 1; i < results.picks.length; i++) expect(results.picks[i]).not.toBe(results.picks[i - 1]);
+  // Each group uses the full set of takes. Random selection with only
+  // adjacent repeat protection could alternate between two for a whole run.
+  for (let i = 0; i < results.picks.length; i += results.variantCount) {
+    const group = results.picks.slice(i, i + results.variantCount);
+    expect(new Set(group).size).toBe(group.length);
+  }
   // Undelayed crack, no clipping, natural body decay and an audible room tail that then ends.
   expect(results.soloPeak).toBeGreaterThan(0);
   expect(results.soloPeak).toBeLessThan(1);
@@ -395,6 +641,13 @@ test("rebuilt AK layers, burst ducking, variations, and positional enemy mix", a
   expect(results.soloPeakDb).toBeLessThan(-33);
   expect(results.soloRmsDb).toBeGreaterThan(-54);
   expect(results.soloRmsDb).toBeLessThan(-48);
+  // With this 48 kHz mix the piercing version measured about .11 and
+  // the hollow version .023. Check the repeated edge and the body of a
+  // single hit separately from overall level and late reflections.
+  expect(results.burstBrightness).toBeGreaterThan(.035);
+  expect(results.burstBrightness).toBeLessThan(.08);
+  expect(results.bodyDropDb).toBeGreaterThan(-5.7);
+  expect(results.bodyDropDb).toBeLessThan(-2);
   // Sprays stay continuous (no dropouts between rounds) and the last tail rings out.
   expect(results.burstMinWindowDb).toBeGreaterThan(-12);
   expect(results.finalTailRatioDb).toBeGreaterThan(-3);
@@ -505,6 +758,8 @@ test("magazine-only reload audio follows the shared marks, scales without pitch,
 
     const results = [];
     const listening: Record<string, string> = {};
+    const clothTakes: { id: string; index: number }[][] = [];
+    const motionRms: number[] = [];
     let shotPeak = 0;
     try {
       // Reference: the loudest of several single rendered shots (variants and level jitter differ per shot).
@@ -635,6 +890,28 @@ test("magazine-only reload audio follows the shared marks, scales without pitch,
           remaining: audio.reloadVoices.size,
         });
       }
+      // Listen to both cloth takes with the same timing. The mix includes
+      // the scheduled voices, the game buses and the master compressor.
+      {
+        const { ctx, audio, setTime } = await setup(4.5);
+        const starts = [.1, 2.2];
+        for (const start of starts) {
+          setTime(start);
+          audio.playReloadStart(AK47_RELOAD_DURATION_S);
+          clothTakes.push([...audio.reloadVoices].filter(v => v.id.endsWith("Cloth")).map(v => ({
+            id: v.id, index: audio.reloadFoley.get(v.id).buffers.indexOf(v.source.buffer),
+          })));
+          audio.playReloadEnd(false);
+        }
+        const rendered = await ctx.startRendering();
+        const { rms } = measure(rendered);
+        for (const start of starts) {
+          for (const mark of [AK47_RELOAD_MARKS.drop, AK47_RELOAD_MARKS.handOnHandguard]) {
+            motionRms.push(rms(start + mark - .05, start + mark - .01));
+          }
+        }
+        listening["reload-two-takes"] = wavBase64(rendered);
+      }
       // Context listening file: a five-round burst, then the reload.
       {
         const { ctx, audio, setTime } = await setup(3);
@@ -646,7 +923,7 @@ test("magazine-only reload audio follows the shared marks, scales without pitch,
     } finally {
       window.AudioContext = originalConstructor;
     }
-    return { shotPeak, results, listening };
+    return { shotPeak, results, listening, clothTakes, motionRms };
   });
   // Listening files (master gain undone) for the human listening gate: test-results/<this test>/*.wav.
   for (const [name, base64] of Object.entries(results.listening)) {
@@ -654,6 +931,9 @@ test("magazine-only reload audio follows the shared marks, scales without pitch,
     writeFileSync(testInfo.outputPath(`${name}.wav`), body);
     await testInfo.attach(`${name}.wav`, { body, contentType: "audio/wav" });
   }
+  expect(results.clothTakes).toEqual([0, 1].map(index =>
+    ["liftCloth", "grabCloth", "readyCloth"].map(id => ({ id, index }))));
+  for (const rms of results.motionRms) expect(rms, "cloth and swish precede their landing beats").toBeGreaterThan(1e-6);
   const summary = results.results.map((result) => ({
     speed: result.speed, kind: result.kind, at: result.at, latency: result.latency, committed: result.committed,
     seatDb: 20 * Math.log10(result.seatPeak / results.shotPeak),
@@ -701,7 +981,7 @@ test("magazine-only reload audio follows the shared marks, scales without pitch,
       expect(result.afterEndRms, detail).toBeLessThan(1e-7);
     }
     if (result.kind === "cancel" && result.at! < 1.1) {
-      // Cancel before the latch: 5 ms fade, then silence, and no seat at all, whatever the output latency.
+      // Cancel before the latch: 4 ms fade, then silence, and no seat at all, whatever the output latency.
       expect(result.afterEventRms, detail).toBeLessThan(1e-7);
       expect(result.seatPeak, detail).toBeLessThan(1e-6);
     }

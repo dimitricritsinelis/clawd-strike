@@ -76,7 +76,7 @@ const motion = {
     yawToX: 0.19,
     yawToRoll: 0.45,
   },
-  /** Walk bob. The bootstrap footstep timer is the cadence authority when it calls onFootstep. */
+  /** Walk bob. PlayerGait drives local footstep audio and onFootstep. */
   bob: {
     x: 0.0036,
     y: 0.0033,
@@ -85,7 +85,7 @@ const motion = {
     pitch: 0.003,
     /** Phase rad per metre when no footstep hook has reported an interval (legacy stride). */
     fallbackPhasePerMetre: 2.65,
-    /** Footsteps only advance the phase above this speed (matches the bootstrap footstep gate). */
+    /** Footsteps only advance the phase above this speed (matches PlayerGait). */
     minSpeedMps: 0.5,
     /** Time constant of the pull to the vertical trough on a footstep; 0 snaps instantly. */
     footstepSnapS: 0.05,
@@ -94,6 +94,11 @@ const motion = {
     movePitch: -0.025,
     movementSpring: { frequency: 10, damping: 0.85 },
     fullMoveSpeedMps: 5,
+    /** Small changes in carry as the body accelerates sideways or retreats. */
+    strafeX: -.003,
+    strafeRoll: -.009,
+    retreatPitch: .007,
+    directionSpring: { frequency: 16, damping: .82 },
   },
   /** Breathing: the base breath stays on while moving; the figure-8 fades out with movement. */
   breath: {

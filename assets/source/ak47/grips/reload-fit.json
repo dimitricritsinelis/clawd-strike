@@ -1,86 +1,15 @@
 {
  "_meta": {
-  "version": 6,
+  "version": 11,
   "concept": "The left cuff approaches from the lower left with the dorsal knuckles facing the player. The index through little finger curl along the length of the magazine, with the thumb closing against the other edge.",
-  "fit": "Placement and joint angles are calibrated on the exported glove. The camera view is compared to the Tarkov and Sandstorm clips in the supplied game-animation reference.",
+  "fit": "The first hold presents the dorsal pads. The second leads with the outer edge and rolls back into the palm as pressure peaks.",
   "coordinates": "hand_in_mag maps the hand frame to magazine-local Blender metres. Joint values are anatomical degrees for hand_pose.py."
- },
- "hand_in_mag": [
-  [
-   0.62796372,
-   0.7256307,
-   -0.28128606,
-   -0.07977054
-  ],
-  [
-   0.00243234,
-   -0.36326569,
-   -0.93168253,
-   0.07031015
-  ],
-  [
-   -0.77823883,
-   0.5843786,
-   -0.22988263,
-   -0.14349732
-  ],
-  [
-   0.0,
-   0.0,
-   0.0,
-   1.0
-  ]
- ],
- "anatomy": {
-  "index": {
-   "mcp": 10.053,
-   "pip": 46.499,
-   "dip": 46.499,
-   "mcp_abduct": -14.999
-  },
-  "middle": {
-   "mcp": 32.875,
-   "pip": 59.842,
-   "dip": 59.842,
-   "mcp_abduct": -11.699
-  },
-  "ring": {
-   "mcp": 29.09,
-   "pip": 68.125,
-   "dip": 42.514,
-   "mcp_abduct": 4.941
-  },
-  "pinky": {
-   "mcp": 12.645,
-   "pip": 50.796,
-   "dip": 35.857,
-   "mcp_abduct": 0.622
-  },
-  "thumb": {
-   "cmc_flex": 17.211,
-   "cmc_abduct": 59.085,
-   "cmc_rot": 32.898,
-   "mcp": 25.62,
-   "ip": 44.843
-  }
  },
  "approach_slide_m": [
   -0.043,
   0.02,
   -0.014
  ],
- "tilt": {
-  "loc": [
-   0.024,
-   0.022,
-   0.042
-  ],
-  "rot": [
-   0.254,
-   -0.325,
-   0.531
-  ]
- },
  "pull": [
   [
    "rockedOut",
@@ -95,18 +24,18 @@
    "rockedOut",
    0.05,
    [
-    -0.01,
-    0.012,
-    -0.018
+    -0.007,
+    0.024,
+    -0.014
    ]
   ],
   [
    "drop",
    -0.04,
    [
-    -0.03,
-    0.045,
-    -0.16
+    -0.021,
+    0.068,
+    -0.116
    ]
   ],
   [
@@ -114,8 +43,8 @@
    0,
    [
     -0.045,
-    0.075,
-    -0.28
+    0.058,
+    -0.217
    ]
   ],
   [
@@ -123,9 +52,131 @@
    0.04,
    [
     -0.05,
-    0.08,
-    -0.27
+    0.06,
+    -0.21
    ]
   ]
- ]
+ ],
+ "outgoing": {
+  "hand_in_mag": [
+   [
+    0.83162521,
+    0.5386997,
+    -0.13491575,
+    -0.06374178
+   ],
+   [
+    0.08794822,
+    -0.36763569,
+    -0.92580199,
+    0.0696194
+   ],
+   [
+    -0.54832895,
+    0.75805465,
+    -0.35311276,
+    -0.15013311
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  ],
+  "anatomy": {
+   "index": {
+    "mcp": -7.2409,
+    "pip": 46.8473,
+    "dip": 44.7267,
+    "mcp_abduct": -20.0
+   },
+   "middle": {
+    "mcp": 25.1075,
+    "pip": 70.0013,
+    "dip": 62.5443,
+    "mcp_abduct": -15.2518
+   },
+   "ring": {
+    "mcp": 25.8785,
+    "pip": 77.9279,
+    "dip": 46.5608,
+    "mcp_abduct": 10.9519
+   },
+   "pinky": {
+    "mcp": 18.3533,
+    "pip": 64.9219,
+    "dip": 45.7269,
+    "mcp_abduct": 3.5819
+   },
+   "thumb": {
+    "cmc_flex": -5.6971,
+    "cmc_abduct": 35.1587,
+    "cmc_rot": 44.9991,
+    "mcp": 22.2035,
+    "ip": 35.3469
+   }
+  }
+ },
+ "incoming": {
+  "hand_in_mag": [
+   [
+    0.83593638,
+    0.5361476,
+    -0.11728701,
+    -0.06277878
+   ],
+   [
+    0.08220706,
+    -0.33361394,
+    -0.93911871,
+    0.06635136
+   ],
+   [
+    -0.54263467,
+    0.77540165,
+    -0.32295512,
+    -0.15441185
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  ],
+  "anatomy": {
+   "index": {
+    "mcp": -6.508,
+    "pip": 48.3246,
+    "dip": 41.1791,
+    "mcp_abduct": -20.0
+   },
+   "middle": {
+    "mcp": 27.3646,
+    "pip": 68.3563,
+    "dip": 63.5892,
+    "mcp_abduct": -15.7175
+   },
+   "ring": {
+    "mcp": 30.3867,
+    "pip": 78.2249,
+    "dip": 43.6577,
+    "mcp_abduct": 10.644
+   },
+   "pinky": {
+    "mcp": 23.7941,
+    "pip": 66.268,
+    "dip": 41.4507,
+    "mcp_abduct": 5.3642
+   },
+   "thumb": {
+    "cmc_flex": -6.5603,
+    "cmc_abduct": 35.3599,
+    "cmc_rot": 44.2588,
+    "mcp": 22.3395,
+    "ip": 37.0
+   }
+  }
+ }
 }

@@ -108,7 +108,7 @@ def repair_hand_boundaries(body):
             for v,co in updates.items():v.co=co
         smoothed += len(vs)
         # Fan closure keeps each small patch on its own adjacent UV island.
-        # New centers receive the same Chest weights as the existing hand.
+        # New centers receive the same skin weights as the existing hand.
         center=mesh.verts.new(sum((v.co for v in vs),Vector())/len(vs), vs[0])
         if support:center.co.z += .002
         for e in loop:
@@ -317,6 +317,19 @@ definition = {
     'Shin_L': ((.17,.16,.525), (0,.16,.13), 'Thigh_L'),
     'Foot_L': ((0,.16,.13), (.18,.176,.13), 'Shin_L'),
 }
+# Pivots measured on the posed donor in Blender metres. Its shoulders are
+# staggered, so mirroring an arm would put the elbow outside the sleeve.
+arms = {
+    'R': [(.025,-.045,1.46), (-.025,-.205,1.465), (.075,-.352,1.285), (.302,-.246,1.414), (.418,-.24,1.441)],
+    'L': [(.055,.045,1.46), (.166,.195,1.464), (.438,.038,1.273), (.605,-.135,1.375), (.707,-.225,1.433)],
+}
+arm_chain = ('Shoulder', 'UpperArm', 'Forearm', 'Hand')
+for side, points in arms.items():
+    parent = 'Chest'
+    for name, start, end in zip(arm_chain, points, points[1:]):
+        definition[name+'_'+side] = (start, end, parent)
+        parent = name+'_'+side
+    arms[side] = tuple(map(Vector, points))
 # Bind to neutral 47.5 cm thighs and 43 cm shins for the selected higher hip
 # pivot. Unpose the donor geometry into this frame to keep the knees aligned.
 for side in ['L','R']:
@@ -389,6 +402,32 @@ def smooth(a, b, value):
     t = max(0, min(1, (value-a)/(b-a)))
     return t*t*(3-2*t)
 
+def arm_weights(point, weights):
+    # Use the same sleeve envelopes on both meshes. Fade into the vest at the
+    # shoulder, across the elbow crease and back to the fixed glove at the cuff.
+    for side, (_, shoulder, elbow, wrist, hand) in arms.items():
+        upper, lower = elbow-shoulder, wrist-elbow
+        def distance(start, axis):
+            t = max(0, min(1, (point-start).dot(axis)/axis.length_squared))
+            return (point-start-t*axis).length
+        radius = min(distance(shoulder, upper), distance(elbow, lower), distance(wrist, hand-wrist))
+        if radius >= .16:
+            continue
+        sleeve = 1-smooth(.096, .16, radius)
+        sleeve *= smooth(.105, .23, -point.y if side == 'R' else point.x)
+        sleeve *= 1-smooth(1.49, 1.56, point.z)
+        if sleeve <= 0:
+            continue
+        for name in weights:
+            weights[name] *= 1-sleeve
+        at_shoulder = smooth(-.018, .105, (point-shoulder).dot(upper.normalized()))
+        at_elbow = smooth(-.075, .075, (point-elbow).dot((upper+lower).normalized()))
+        at_wrist = smooth(-.08, .01, (point-wrist).dot(lower.normalized()))
+        weights['Shoulder_'+side] = sleeve*(1-at_shoulder)
+        weights['UpperArm_'+side] = sleeve*at_shoulder*(1-at_elbow)
+        weights['Forearm_'+side] = sleeve*at_shoulder*at_elbow*(1-at_wrist)
+        weights['Hand_'+side] = sleeve*at_shoulder*at_elbow*at_wrist
+
 for surface in [body, hero]:
     groups = {name: surface.vertex_groups.new(name=name) for name in definition}
     for v in surface.data.vertices:
@@ -414,6 +453,7 @@ for surface in [body, hero]:
             chest = smooth(1.06, 1.27, z)
             head = smooth(1.54, 1.66, z) if x < .58 else 0
             weights = {'Spine': 1-chest, 'Chest': chest*(1-head), 'Head': chest*head}
+            arm_weights(v.co, weights)
         weights = sorted(((n,w) for n,w in weights.items() if w > .001), key=lambda item: -item[1])[:4]
         total = sum(w for _,w in weights)
         for name, weight in weights:
@@ -471,7 +511,33 @@ def foot_rotation(side, pitch):
     forward = Vector((.18, -.016 if side == 'R' else .016, 0))
     return forward.normalized().rotation_difference((Quaternion((0,1,0), pitch) @ forward).normalized())
 
-def leg(side, ankle, pelvis_offset, pelvis_rotation, pitch=0):
+def pose_arm(side, lift, sweep, swing):
+    # Two-link solve in the chest's rest frame. The shoulder follows the
+    # step, the elbow lags, and the hand stays fixed relative to the prop.
+    base, shoulder, elbow, wrist, _ = arms[side]
+    clavicle = Quaternion((1,0,0), lift) @ Quaternion((0,0,1), sweep)
+    joint = base + clavicle @ (shoulder-base)
+    axis = wrist-joint
+    distance = axis.length
+    axis.normalize()
+    upper, lower = elbow-shoulder, wrist-elbow
+    along = (upper.length_squared-lower.length_squared+distance**2)/(2*distance)
+    pole = (upper-axis*upper.dot(axis)).normalized()
+    bend = Quaternion(axis, swing) @ pole
+    target = joint + axis*along + bend*math.sqrt(upper.length_squared-along**2)
+    # Cancel the parent's delta when writing a child. This also cancels
+    # forearm rotation at the wrist, without moving or stretching any bones.
+    rotations = (clavicle, upper.rotation_difference(target-joint),
+                 lower.rotation_difference(wrist-target), Quaternion())
+    parent = Quaternion()
+    for name, delta in zip(arm_chain, rotations):
+        bone = rig.pose.bones[name+'_'+side]
+        rest = bone.bone.matrix_local.to_quaternion()
+        bone.rotation_mode = 'QUATERNION'
+        bone.rotation_quaternion = rest.inverted() @ parent.inverted() @ delta @ rest
+        parent = delta
+
+def leg(side, ankle, pelvis_offset, pelvis_rotation, pitch=0, lateral=False):
     hip = Vector(definition['Pelvis'][0]) + pelvis_offset + pelvis_rotation @ (Vector(definition['Thigh_'+side][0])-Vector(definition['Pelvis'][0]))
     target = Vector(ankle)
     upper = (Vector(definition['Thigh_'+side][1])-Vector(definition['Thigh_'+side][0])).length
@@ -480,7 +546,9 @@ def leg(side, ankle, pelvis_offset, pelvis_rotation, pitch=0):
     distance = min(direction.length, upper+lower-.0005)
     direction.normalize()
     along = (upper*upper-lower*lower+distance*distance)/(2*distance)
-    bend = pelvis_rotation @ Vector((1,0,0))
+    # A side step opens the knee toward its own boot as the legs pass.
+    flare = (.36 if side == 'L' else -.36) if lateral else 0
+    bend = pelvis_rotation @ Vector((1,flare,0))
     bend -= direction*bend.dot(direction)
     bend.normalize()
     knee = hip + direction*along + bend*math.sqrt(max(0,upper*upper-along*along))
@@ -494,20 +562,33 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
     # Let the supporting leg extend as the feet pass beneath the hips.
     # The reach limit below lowers the pelvis only where the stride needs it.
     cycle = math.sin(phase*math.tau) if stride else 0
+    breath = math.sin(idle_time*math.tau/3) if not stride else 0
+    load = math.cos((phase-.055)*math.tau*2) if stride else 0
     forward_walk = bool(stride and direction[0] > 0)
-    offset = Vector((.035 if forward_walk else 0, -cycle*.025, (.065 if forward_walk else .075) if stride else .045))
+    lateral = bool(stride and direction[1])
+    sway = .045 if lateral else (.027 if run else .035)
+    offset = Vector((.035 if forward_walk else 0, -cycle*sway+breath*.005,
+                     (.065 if forward_walk else .075) if stride else .045))
     # Rotate around anatomical world axes; bone-local axes include bind roll.
-    strafe_turn = direction[1]*.18 if stride else 0
-    pelvis_rotation = Quaternion((0,0,1), strafe_turn + cycle*.025) @ Quaternion((1,0,0), cycle*.012)
+    strafe_turn = direction[1]*.14 if lateral else 0
+    hip_turn = math.cos(phase*math.tau)*(.062 if run else .045) if stride else 0
+    pelvis_rotation = Quaternion((0,0,1), strafe_turn + hip_turn) @ Quaternion((1,0,0), cycle*.021)
     if stride:
-        offset.z += (-math.cos((phase-.05)*math.tau*2)*.005 if forward_walk
-            else math.cos(phase*math.tau*2)*(.008 if run else .005))
-    stance = (.27 if direction[1] else (.32 if forward_walk else .35)) if run else .5
+        offset.z -= load*(.014 if run else .009)
     targets = []
     for side, shift in [('R',0),('L',.5)]:
+        # The trailing foot releases early so it follows the hips before
+        # the lead foot lands. Match the runtime plant windows.
+        trailing = direction[1] == (1 if side == 'R' else -1)
+        if lateral:
+            stance = (.24 if run else .35) if trailing else (.27 if run else .5)
+        else:
+            stance = (.32 if forward_walk else .35) if run else .5
         p = (phase+shift)%1
         pitch = 0
-        if p <= stance:
+        if not stride:
+            travel = lift = 0
+        elif p <= stance:
             if forward_walk:
                 pitch = -.4*(1-smooth(0, .22, p/stance)) + .28*smooth(.6, 1, p/stance)
             travel = stride*(stance/2-p)
@@ -531,9 +612,11 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
                 tangent = -stride*(1-stance)
                 travel = (2*t**3-3*t*t+1)*start + (t**3-2*t*t+t)*tangent + (-2*t**3+3*t*t)*end + (t**3-t*t)*tangent
                 pitch = .28-.68*smooth(0, 1, t)
-        # Faster gaits cover more ground per cycle with a shorter plant, not
-        # a wider split. Separate lanes retain trailing-boot clearance.
-        half_stance = (.31 if run else .285) if direction[1] else .16
+        # Keep the lateral landing slightly ahead of the hips. The trailing
+        # knee can then pass the lead boot in the walk/run blend.
+        half_stance = (.29 if run else .272) if lateral else .16
+        if lateral:
+            travel += .03
         height = -min((foot_rotation(side, pitch) @ point).z for point in boot_points[side]) if forward_walk else .13
         ankle = (direction[0]*travel, (-half_stance if side=='R' else half_stance)+direction[1]*travel, height+lift)
         targets.append((side, ankle, pitch))
@@ -548,28 +631,36 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
     pelvis.rotation_mode = 'QUATERNION'
     rest = armature.bones['Pelvis'].matrix_local.to_quaternion()
     pelvis.rotation_quaternion = rest.inverted() @ pelvis_rotation @ rest
-    # Let the torso ride the pelvis instead of telescoping down at the waist.
-    # A small upright correction and counter-rotation retain the two-hand aim
-    # while giving the shoulders weight transfer through every step.
-    shoulder_cycle = math.sin((phase-.025)*math.tau) if forward_walk else cycle
+    # The hips lead the chest through a weight transfer. The head absorbs
+    # part of the chest roll and pitch so the gaze stays steady.
+    follow = math.sin((phase-.045)*math.tau) if stride else 0
+    twist = math.cos((phase-.045)*math.tau)*(.027 if run else .02) if stride else 0
+    lean = (.043 if run and forward_walk else -.035) + load*(.025 if run else .013)
+    roll = -follow*(.058 if run else .049)
     for name, rotation in [
-        ('Spine', Quaternion((0,1,0), -.035) @ Quaternion((0,0,1), -strafe_turn - cycle*.015)),
-        ('Chest', Quaternion((1,0,0), -shoulder_cycle*.025) @ Quaternion((0,1,0),
-            math.cos(phase*math.tau*2)*.012 if stride else .004*math.sin(idle_time*math.tau/3))),
+        ('Spine', Quaternion((0,0,1), -strafe_turn-hip_turn) @ Quaternion((0,1,0), lean)),
+        ('Chest', Quaternion((1,0,0), roll) @ Quaternion((0,0,1), -twist)
+            @ Quaternion((0,1,0), .006*breath)),
+        ('Head', Quaternion((0,0,1), twist*.6) @ Quaternion((1,0,0), -roll*.54)
+            @ Quaternion((0,1,0), -.012*load-.003*breath)),
     ]:
         rest = armature.bones[name].matrix_local.to_quaternion()
         pb = rig.pose.bones[name]
         pb.rotation_mode = 'QUATERNION'
         pb.rotation_quaternion = rest.inverted() @ rotation @ rest
-    if forward_walk:
-        # The head responds slightly later and counters part of the chest
-        # pitch, keeping the rifle-facing pose steady through the weight shift.
-        rest = armature.bones['Head'].matrix_local.to_quaternion()
-        rig.pose.bones['Head'].rotation_mode = 'QUATERNION'
-        rig.pose.bones['Head'].rotation_quaternion = rest.inverted() @ Quaternion((0,1,0), -.004*math.cos((phase-.04)*math.tau*2)) @ rest
+    lag = math.sin((phase-.12)*math.tau) if stride else 0
+    for side, sign in [('L',1), ('R',-1)]:
+        pose_arm(side, follow*.032 + sign*(.012*breath-.016*load),
+                 twist*1.6, lag*(.093 if run else .066) + sign*(.012*breath-.026*load))
     bpy.context.view_layer.update()
+    chest = rig.pose.bones['Chest']
+    to_rest = chest.bone.matrix_local @ chest.matrix.inverted()
+    for side in arms:
+        hand = rig.pose.bones['Hand_'+side]
+        if max((to_rest @ point-rest).length for point, rest in zip((hand.head, hand.tail), arms[side][-2:])) > .0001:
+            raise RuntimeError(f'{side} hand lost contact at phase {phase}')
     for side, ankle, pitch in targets:
-        leg(side, ankle, offset, pelvis_rotation, pitch)
+        leg(side, ankle, offset, pelvis_rotation, pitch, lateral)
 
 def animation(name, seconds, stride=0, direction=(1,0), run=False):
     frames = round(seconds*60)
@@ -667,6 +758,7 @@ manifest = {
          'author':'lokeig','license':'CC-BY-NC-4.0',
          'md5':hashlib.md5((ROOT/'assets/source/ak47/legacy/ak47.glb').read_bytes()).hexdigest()}],
     'triangles':triangles, 'bones':len(definition), 'heightM':1.8,
+    'motion': 'Planted idle, staggered lateral contacts, torso counter-rotation and two-link arms with chest-relative wrist targets.',
     'coordinates':'Blender +X forward, +Z up; glTF +X forward, +Y up. Foot plane at 0.',
     'animations':[track.name for track in rig.animation_data.nla_tracks],
     'files':[{'file':p.name,'md5':hashlib.md5(p.read_bytes()).hexdigest()} for p in sorted(OUT.iterdir()) if p.suffix in ['.glb','.jpg','.png']],

@@ -29,7 +29,7 @@ export const AK47_RELOAD_MARKS = Object.freeze({
   /** Grip opens after the seat tap. */
   gripOpens: 1.16,
   /** Hand back on the handguard. */
-  handOnHandguard: 1.4,
+  handOnHandguard: 1.5,
   /** Rifle settled at idle. */
   end: 1.7,
 });

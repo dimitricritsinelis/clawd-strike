@@ -26,6 +26,7 @@ import {
   FLINCH_YAW_RAD,
   FlinchSpring,
   RaiderAnimation,
+  RaiderMotion,
   resolveHitReactionFrame,
 } from "./RaiderAnimation";
 
@@ -251,6 +252,8 @@ export class EnemyVisual {
   private readonly headMat: MeshStandardMaterial;
   private modelRoot: Group | null = null;
   private animation: RaiderAnimation | null = null;
+  private readonly fallbackMotion = new RaiderMotion();
+  private footstep = false;
   private disposed = false;
   private readonly nameSprite: Sprite;
   private namesVisible = true;
@@ -373,6 +376,8 @@ export class EnemyVisual {
         this.modelRoot.rotation.y = MODEL_FACING_FIXUP_YAW_RAD;
         this.modelRoot.add(modelInstance);
         this.animation = new RaiderAnimation(modelInstance, templateData.animations);
+        this.fallbackMotion.reset();
+        this.footstep = false;
         this.muzzleFlashMat!.depthTest = true;
         this.muzzleAnchor.position.set(0, 0, 0);
         modelInstance.getObjectByName("MuzzleSocket")!.add(this.muzzleAnchor);
@@ -392,6 +397,7 @@ export class EnemyVisual {
 
   update(x: number, y: number, z: number, yaw: number, isAlive: boolean,
     dt = 0, grounded = true, surfaces?: TraversalSurfaceResolver, viewerDistanceM = 0): void {
+    this.footstep = false;
     // When fading out, only update position so the corpse stays in place.
     // Visibility and yaw are controlled by the fade logic.
     if (this.fadingOut) {
@@ -406,9 +412,17 @@ export class EnemyVisual {
     this.root.rotation.set(0, yaw, 0);
     if (this.animation) {
       this.animation.update(this.root.position, yaw, dt, grounded, surfaces, viewerDistanceM);
+      this.footstep = this.animation.stepped;
     } else {
+      this.footstep = this.fallbackMotion.update(this.root.position, yaw, dt, grounded) && this.fallbackMotion.stepped;
       this.applyRootFlinch(dt);
     }
+  }
+
+  consumeFootstep(): boolean {
+    const landed = this.footstep;
+    this.footstep = false;
+    return landed;
   }
 
   /**
@@ -438,6 +452,8 @@ export class EnemyVisual {
 
   reset(): void {
     this.animation?.reset();
+    this.fallbackMotion.reset();
+    this.footstep = false;
     this.fadingOut = false;
     this.deathElapsedS = 0;
     this.deathSinkM = 0;
@@ -477,6 +493,7 @@ export class EnemyVisual {
   startDeathFade(reaction: EnemyVisualHitReaction | null = null): void {
     if (this.fadingOut) return;
     this.fadingOut = true;
+    this.footstep = false;
     this.deathElapsedS = 0;
     this.deathSinkM = 0;
     this.deathYaw = this.yaw;
@@ -495,7 +512,7 @@ export class EnemyVisual {
       // Backward = -forward = (sin yaw, 0, cos yaw); lean axis = up x backward.
       this.deathFallAxis.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     }
-    this.animation?.die(this.deathFallAxis.x, this.deathFallAxis.z, reaction?.headshot ?? false);
+    this.animation?.die(this.deathFallAxis.x, this.deathFallAxis.z, reaction?.headshot ?? false, frame?.twistSign);
     if (reaction) {
       this.hitFlashTimerS = HIT_FLASH_DURATION_S;
       this.hitFlashFresh = true;
@@ -627,6 +644,7 @@ export class EnemyVisual {
     this.root.quaternion.copy(_fallQuat).multiply(_yawQuat);
     this.deathSinkM = pose.sinkM;
     this.root.position.y = this.deathBaseY - pose.sinkM;
+    this.animation?.updateFall(this.deathElapsedS);
     if (!pose.visible) this.root.visible = false;
     return pose.visible;
   }

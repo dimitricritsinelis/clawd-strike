@@ -288,7 +288,33 @@ test("desktop preserves PBR and its weapon after a warmup network timeout", { ta
     extraSearchParams: { bootGate: 1 },
   }), { waitUntil: "domcontentloaded" });
   await recoveredAsset;
-  await waitForRuntimeReady(page, { routeId: "ColdLoadProbe", timeoutMs: 90_000 });
+  // A cold SwiftShader draw can block page.evaluate for 28–31 seconds.
+  // Observe the existing boot milestones from the test process first. Both
+  // stages share the original deadline, including time spent on the draw.
+  const readyBy = Date.now() + 90_000;
+  const remaining = () => {
+    const ms = readyBy - Date.now();
+    if (ms <= 0) throw new Error("ColdLoadProbe exceeded the 90 s startup deadline");
+    return ms;
+  };
+  const waitForBootMessage = async (prefix: string) => {
+    let message: string | undefined;
+    await expect.poll(() => {
+      const events = recorder.snapshot();
+      const failure = events.find((event: { kind: string; type: string; text: string }) =>
+        event.kind === "pageerror" || (event.type === "error" && event.text.startsWith("[runtime] launch failed")));
+      if (failure) throw new Error(failure.text);
+      message = events.find((event: { text: string }) => event.text.startsWith(prefix))?.text;
+      return message;
+    }, { timeout: remaining(), message: `Waiting for ${prefix}` }).toBeTruthy();
+    return message!;
+  };
+  const rendererEvent = await waitForBootMessage("[renderer] ");
+  const rendererIdentity = JSON.parse(rendererEvent.slice("[renderer] ".length));
+  if (rendererIdentity.softwareRendering) {
+    console.info(await waitForBootMessage("[runtime:boot] software first draw completed"));
+  }
+  await waitForRuntimeReady(page, { routeId: "ColdLoadProbe", timeoutMs: remaining() });
   const state = await readRuntimeState(page);
   const groups = await page.evaluate(() => {
     const perf = window.__debug_render_perf?.() as { scene: { groups: Record<string, unknown> } } | undefined;
@@ -298,9 +324,6 @@ test("desktop preserves PBR and its weapon after a warmup network timeout", { ta
   expect(delayedRequests).toBeGreaterThan(0);
   expect(state.boot?.warmupTimedOut).toBe(true);
   expect(state.boot?.performanceSafeFallback).toBe(false);
-  const rendererEvent = recorder.snapshot().find((event: { text?: string }) => event.text?.startsWith("[renderer] "));
-  expect(rendererEvent).toBeTruthy();
-  const rendererIdentity = JSON.parse(rendererEvent!.text.slice("[renderer] ".length));
   // Both paths finish their first draw during boot. Software stages compilation
   // and uploads first; it does not force the hardware asset gate.
   expect(state.boot?.hiddenWarmupRenderDone).toBe(true);
@@ -311,9 +334,6 @@ test("desktop preserves PBR and its weapon after a warmup network timeout", { ta
   if (rendererIdentity.softwareRendering) {
     expect(rendererIdentity.composerSamples).toEqual([0, 0]);
     expect(rendererIdentity.canvasAntialias).toBe(false);
-    const firstDraw = recorder.snapshot().find((event: { text?: string }) => event.text?.startsWith("[runtime:boot] software first draw completed"));
-    expect(firstDraw).toBeTruthy();
-    console.info(firstDraw!.text);
   }
   expect(state.assets?.floor?.activeMode).toBe("pbr");
   expect(state.assets?.wall?.activeMode).toBe("pbr");

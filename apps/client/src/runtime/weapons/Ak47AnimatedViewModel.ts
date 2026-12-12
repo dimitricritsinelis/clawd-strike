@@ -1,12 +1,13 @@
 import {
   AdditiveBlending, AmbientLight, AnimationMixer, CanvasTexture, Color,
-  DirectionalLight, DoubleSide, Group, HemisphereLight, LatheGeometry,
-  LoopOnce, Mesh, MeshBasicMaterial, NormalBlending, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight,
+  DirectionalLight, Group, HemisphereLight, LatheGeometry,
+  LoopOnce, Mesh, MeshStandardMaterial, PerspectiveCamera, PointLight,
   Quaternion, Scene, ShaderChunk, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3,
   type AnimationAction, type IUniform, type Object3D, type SkinnedMesh, type Texture,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DeterministicRng } from "../utils/Rng";
+import { applyFirstPersonFinish } from "./Ak47Finish";
 import { Ak47Motion, type Ak47MotionShot } from "./Ak47Motion";
 import type { Ak47AmmoSnapshot } from "./Ak47Weapon";
 import { AK47_RELOAD_DURATION_S, AK47_RELOAD_MARKS } from "./ak47ReloadMarks";
@@ -23,13 +24,14 @@ export type WeaponViewModel = {
   readonly viewModelCamera: PerspectiveCamera;
   load: () => Promise<void>;
   setAspect: (aspect: number) => void;
-  setFrameInput: (speedMps: number, grounded: boolean, mouseDeltaX: number, mouseDeltaY: number) => void;
+  setFrameInput: (speedMps: number, grounded: boolean, mouseDeltaX: number, mouseDeltaY: number,
+    rightMps?: number, forwardMps?: number) => void;
   updateFromMainCamera: (mainCamera: PerspectiveCamera, deltaSeconds: number) => void;
   getAlignmentSnapshot: () => WeaponAlignmentSnapshot;
   dispose: () => void;
   /** Shot facts from the fire controller. */
   triggerShotFx: (event?: Ak47MotionShot) => void;
-  /** Footstep cadence from the bootstrap timer (seconds until the next step). */
+  /** PlayerGait reports the expected interval in seconds at each footfall. */
   onFootstep?: (intervalS: number) => void;
   setAmmoState?: (ammo: Ak47AmmoSnapshot) => void;
   setEnvironment?: (environment: Texture | null) => void;
@@ -134,98 +136,77 @@ function noiseSampler(seed: number): (x: number, y: number) => number {
   };
 }
 
-/** Emission ramp: white-hot core through yellow to orange at the fringe. */
-function writeFlashPixel(data: Uint8ClampedArray, i: number, intensity: number): void {
-  const x = Math.min(1, Math.max(0, intensity));
-  data[i] = 255;
-  data[i + 1] = Math.round(110 + Math.min(1, x * 1.35) * 145);
-  data[i + 2] = Math.round(20 + Math.pow(x, 2.2) * 235);
-  data[i + 3] = Math.round(Math.min(1, x * 1.15) * 255);
-}
-
-/** Muzzle-facing star: a hot core and 4-6 irregular petals (the AK's slant brake throws uneven prongs). */
-function frontFlashTexture(variant: number): CanvasTexture {
-  const size = 256;
+/** Shared radial domain for the short-lived sprite maps. All detail is baked
+ * once on load. The last pixels taper to transparency even after distortion. */
+function effectTexture(size: number, paint: (data: Uint8ClampedArray, i: number, x: number, y: number, r: number) => void): CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d")!;
   const pixels = ctx.createImageData(size, size);
-  const sample = noiseSampler(0x47f1a6 + variant * 101);
-  const random = new DeterministicRng(0x5a11 + variant);
-  const petals = 4 + (variant % 3);
-  const phase = random.range(0, Math.PI * 2);
-  const reach = Array.from({ length: petals }, () => random.range(.55, 1));
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const dx = (x / (size - 1) - .5) * 2, dy = (y / (size - 1) - .5) * 2;
-      const r = Math.hypot(dx, dy), angle = Math.atan2(dy, dx) - phase;
-      const n = sample(x / size * 11, y / size * 11) * .65 + sample(x / size * 27, y / size * 27) * .35;
-      const sector = ((angle / (Math.PI * 2)) * petals % petals + petals) % petals;
-      const k = Math.floor(sector), f = sector - k;
-      const petalReach = reach[k]! * .92;
-      const lobe = Math.pow(Math.max(0, Math.cos((f - .5) * Math.PI)), 3.5);
-      const edge = .16 + lobe * petalReach * (.75 + n * .45);
-      const petal = Math.max(0, 1 - r / edge);
-      const core = Math.exp(-r * r * 30);
-      const halo = Math.exp(-r * r * 6) * .35;
-      writeFlashPixel(pixels.data, (y * size + x) * 4, core * 1.2 + Math.pow(petal, 1.3) * (.55 + n * .7) + halo);
-    }
-  }
-  ctx.putImageData(pixels, 0, 0);
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = SRGBColorSpace;
-  return texture;
-}
-
-/** Side-on plume: a bright throat at the muzzle breaking into turbulent tongues. */
-function sideFlashTexture(variant: number): CanvasTexture {
-  const w = 256, h = 128;
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d")!;
-  const pixels = ctx.createImageData(w, h);
-  const sample = noiseSampler(0x2f00d + variant * 37);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const u = x / (w - 1), v = y / (h - 1);
-      const n = sample(u * 9 + variant * 3, v * 5) * .6 + sample(u * 23, v * 13 + variant) * .4;
-      const center = .5 + (sample(u * 4 + variant, 1.5) - .5) * .18 * u;
-      const width = (.07 + .30 * Math.pow(u, .55)) * (.65 + n * .6) * Math.pow(1 - u, .45);
-      const cross = Math.exp(-Math.pow(Math.abs(v - center) / Math.max(.002, width), 2.2));
-      const along = Math.min(1, u * 22) * Math.pow(1 - u, .9);
-      const throat = Math.exp(-u * 9) * Math.exp(-Math.pow((v - .5) / .08, 2));
-      writeFlashPixel(pixels.data, (y * w + x) * 4, along * cross * (.35 + n * .95) + throat * .9);
-    }
-  }
-  ctx.putImageData(pixels, 0, 0);
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = SRGBColorSpace;
-  return texture;
-}
-
-function smokeTexture(): CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d")!;
-  const pixels = ctx.createImageData(size, size);
-  const sample = noiseSampler(0x5307e);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x / (size - 1) - .5, dy = y / (size - 1) - .5;
-      const r = Math.hypot(dx, dy) * 2;
-      const n = sample(x / size * 7, y / size * 7) * .6 + sample(x / size * 17, y / size * 17) * .4;
-      const a = Math.max(0, 1 - r / (.62 + n * .38)) * (.35 + n * .65);
+      const u = 2 * x / (size - 1) - 1, v = 2 * y / (size - 1) - 1;
+      const r = Math.hypot(u, v);
+      if (r >= 1) continue;
       const i = (y * size + x) * 4;
-      pixels.data[i] = 176; pixels.data[i + 1] = 170; pixels.data[i + 2] = 158;
-      pixels.data[i + 3] = Math.round(Math.min(1, a) * 150);
+      paint(pixels.data, i, u, v, r);
+      if (r > .84) pixels.data[i + 3] = pixels.data[i + 3]! * (1 - r) / .16;
     }
   }
   ctx.putImageData(pixels, 0, 0);
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
   return texture;
+}
+
+/** A broken, asymmetrical silhouette with a warm fringe. The bright core
+ * uses ordinary alpha so a sunlit backdrop cannot bleach out its detail. */
+function flashTexture(variant: number): CanvasTexture {
+  const sample = noiseSampler(0x47f1a6 + variant * 101);
+  const rng = new DeterministicRng(0x5a11 + variant);
+  // One long tongue breaks the circular silhouette. The short ones curl
+  // away independently. Taper each tip instead of fading a whole orange disc.
+  const tongues = Array.from({ length: 3 + variant }, (_, i) => {
+    const a = i * 2.4 + rng.range(-.55, .55);
+    return {
+      x: Math.cos(a), y: Math.sin(a), curve: rng.range(-.2, .2),
+      width: rng.range(.035, .099), length: i === 0 ? .78 : rng.range(.22, .64),
+    };
+  });
+  return effectTexture(256, (data, i, x, y, r) => {
+    const warp = .036 + r * .32;
+    const u = x + (sample(x * 7, y * 7) - .5) * warp;
+    const v = y + (sample(y * 6 + 13, x * 6) - .5) * warp;
+    const turbulence = .7 * sample(u * 15, v * 15) + .3 * sample(x * 43, y * 43) - .5;
+    let heat = Math.exp(-33 * (u * u + v * v));
+    for (const tongue of tongues) {
+      const t = (u * tongue.x + v * tongue.y) / tongue.length;
+      if (t <= 0 || t >= 1) continue;
+      const width = tongue.width * (1.12 - t) + .012;
+      const cross = (u * tongue.y - v * tongue.x + tongue.curve * t * (1 - t)) / width;
+      // High-frequency breaks in the cooler tips, a continuous hot centre.
+      const tip = 1 + t * 2.7 * turbulence;
+      heat = Math.max(heat, Math.exp(-cross * cross) * (1.1 - .77 * t) * tip);
+    }
+    heat = Math.min(1, heat * (1 + turbulence * 1.22));
+    data[i] = 255;
+    data[i + 1] = 84 + 169 * heat;
+    data[i + 2] = 11 + 206 * heat * heat;
+    data[i + 3] = 255 * Math.max(0, 2.3 * heat - .31);
+  });
+}
+
+function smokeTexture(variant: number): CanvasTexture {
+  const sample = noiseSampler(0x5307e + 131 * variant);
+  return effectTexture(144, (data, i, x, y, r) => {
+    const u = x + .58 * (sample(x * 2, y * 2) - .5);
+    const v = y + .58 * (sample(y * 2, x * 2 + 8) - .5);
+    const body = sample(u * 3.5, v * 3.5);
+    const wisps = sample(u * 12, v * 9) * .7 + sample(x * 27, y * 24) * .3;
+    const density = Math.max(0, 1.56 * body + .86 * wisps - .74);
+    data[i] = 215; data[i + 1] = 219; data[i + 2] = 223;
+    data[i + 3] = 255 * density * (1 - r * r) ** 1.6;
+  });
 }
 
 /** 7.62x39 case: rim, extractor groove, tapered body, shoulder and neck (metres, axis +Y). */
@@ -240,51 +221,58 @@ function casingGeometry(): LatheGeometry {
 class Ak47AnimatedViewModel implements WeaponViewModel {
   readonly viewModelScene = new Scene();
   readonly viewModelCamera = new PerspectiveCamera(54, 1, .01, 10);
+  private narrowView = 0;
   private readonly weaponRoot = new Group();
   private readonly modelRoot = new Group();
   private readonly motion = new Ak47Motion();
   private readonly rng = new DeterministicRng(0x47f1a5);
   private readonly alignment: WeaponAlignmentSnapshot = { loaded: false, dot: -1, angleDeg: 180 };
-  private readonly frontFlashTextures = Array.from({ length: FLASH_VARIANTS }, (_, i) => frontFlashTexture(i));
-  private readonly sideFlashTextures = Array.from({ length: FLASH_VARIANTS }, (_, i) => sideFlashTexture(i));
-  private readonly flashPlaneGeometry = new PlaneGeometry(.3, .15);
+  private readonly flashTextures = Array.from({ length: FLASH_VARIANTS }, (_, i) => flashTexture(i));
   private readonly flashCoreMaterial = new SpriteMaterial({
-    map: this.frontFlashTextures[0]!, transparent: true, depthWrite: false,
-    blending: AdditiveBlending, toneMapped: false,
+    map: this.flashTextures[0]!, alphaTest: .015, transparent: true, depthWrite: false, toneMapped: false,
   });
   private readonly flashCore = new Sprite(this.flashCoreMaterial);
-  /** Wide, faint bloom so the shot reads as a burst of light, not a sticker. */
+  // A dimmer second sheet travels beyond the hot centre on the next
+  // frames. Both sheets share the baked maps but break up independently.
+  private readonly flashPlume = new Sprite(new SpriteMaterial({
+    map: this.flashTextures[1]!, color: 0xff9c47, alphaTest: .025, transparent: true,
+    depthWrite: false, blending: AdditiveBlending, toneMapped: false,
+  }));
+  // Only the faint surrounding light adds to the scene.
+  private readonly glowMap = effectTexture(64, (data, i, _x, _y, r) => {
+    data[i] = 255; data[i + 1] = 168; data[i + 2] = 63;
+    data[i + 3] = 255 * Math.exp(-5 * r * r);
+  });
   private readonly flashGlowMaterial = new SpriteMaterial({
-    map: this.frontFlashTextures[0]!, transparent: true, depthWrite: false, opacity: .35,
-    blending: AdditiveBlending, toneMapped: false,
+    map: this.glowMap, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false,
   });
   private readonly flashGlow = new Sprite(this.flashGlowMaterial);
-  // Alpha-blended plumes stay visible against sunlit walls, where an additive flash washes out.
-  private readonly flashMaterial = new MeshBasicMaterial({
-    map: this.sideFlashTextures[0]!, transparent: true, opacity: 1, depthWrite: false,
-    blending: NormalBlending, side: DoubleSide, toneMapped: false,
-  });
   private readonly flash = new Group();
-  // Placed ahead of the muzzle so the handguard and glove are lit without hot spots.
-  private readonly flashLight = new PointLight(0xffa24d, 0, 1.1, 2);
+  private readonly flashLight = new PointLight(0xffb565, 0, .65, 2);
   private readonly caseGeometry = casingGeometry();
   private readonly caseMaterial = new MeshStandardMaterial({ color: 0xc19a52, metalness: .85, roughness: .34 });
-  private readonly smokeMap = smokeTexture();
+  private readonly smokeMaps = Array.from({ length: 3 }, (_, i) => smokeTexture(i));
   /** Casings and smoke live in the world-oriented scene, not on the camera, so turning never drags them. */
   private readonly cases = Array.from({ length: 10 }, () => ({
     mesh: new Mesh(this.caseGeometry, this.caseMaterial), velocity: new Vector3(), spin: new Vector3(), age: CASING_LIFE_S,
   }));
-  private readonly smoke = Array.from({ length: 8 }, () => ({
-    sprite: new Sprite(new SpriteMaterial({ map: this.smokeMap, transparent: true, depthWrite: false, opacity: 0 })),
-    velocity: new Vector3(), age: SMOKE_LIFE_S, spin: 0,
+  private readonly smoke = Array.from({ length: 8 }, (_, i) => ({
+    sprite: new Sprite(new SpriteMaterial({ map: this.smokeMaps[i % this.smokeMaps.length]!, transparent: true, depthWrite: false, opacity: 0 })),
+    velocity: new Vector3(), age: SMOKE_LIFE_S, spin: 0, width: 0,
   }));
   private readonly key = new DirectionalLight(0xffeedc, 1.8);
-  private readonly fill = new DirectionalLight(0xe2e7e9, .35);
+  private readonly fill = new DirectionalLight(0xfff1dc, .35);
+  private readonly edge = new DirectionalLight(0xe3eeff, 0);
+  private readonly bounce = new Color(0xfff1de);
+  private readonly skylight = new Color(0xdbeaff);
   private readonly hemi = new HemisphereLight(0xf2eee6, 0x554d43, .7);
   private readonly ambient = new AmbientLight(0xffffff, 0);
   private worldLit = false;
   private sunVisibility = 1;
-  private readonly lighting = { sunDirection: new Vector3(), sunColor: new Color(), sunIntensity: 0, sunVisible: true };
+  private readonly lighting = {
+    sunDirection: new Vector3(), sunColor: new Color(), sunIntensity: 0, sunVisible: true,
+    environmentIntensity: 0, hemiIntensity: 0,
+  };
   private lookDeltaX = 0;
   private lookDeltaY = 0;
   private readonly cameraForward = new Vector3();
@@ -305,9 +293,16 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private loadPromise: Promise<void> | null = null;
   private disposed = false;
   private speed = 0;
+  private rightMps = 0;
+  private forwardMps = 0;
   private grounded = true;
   private flashAge = 1;
   private flashStrength = 0;
+  private flashAmount = 0;
+  // Visibility hides the idle effect. Its transforms must remain invertible
+  // for world-to-local queries even before the first shot.
+  private flashScale = .42;
+  private flashVariant = -1;
   private shotPending = false;
   private caseIndex = 0;
   private smokeIndex = 0;
@@ -337,18 +332,12 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.viewModelScene.add(this.viewModelCamera);
     this.flash.visible = false;
     this.flash.name = "MuzzleFlame";
-    for (const angle of [0, Math.PI / 3, Math.PI * 2 / 3]) {
-      const plume = new Mesh(this.flashPlaneGeometry, this.flashMaterial);
-      plume.position.x = .128;
-      plume.rotation.x = angle;
-      this.flash.add(plume);
-    }
     this.flashCore.position.x = .025;
-    this.flashCore.scale.setScalar(.44);
+    this.flashCore.renderOrder = 1;
+    this.flashPlume.position.x = .08;
     this.flashGlow.position.x = .05;
-    this.flashGlow.scale.setScalar(.9);
     this.flashLight.position.x = .12;
-    this.flash.add(this.flashGlow, this.flashCore, this.flashLight);
+    this.flash.add(this.flashGlow, this.flashPlume, this.flashCore, this.flashLight);
     // The key follows the world sun in scene space (the camera sits at the origin with the
     // player's orientation), so the rifle is lit from where the map is lit.
     this.key.position.set(-.6, 1.5, .8);
@@ -359,9 +348,11 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.key.shadow.bias = -.00003;
     this.key.shadow.normalBias = .0005;
     this.key.shadow.radius = 2;
-    this.fill.position.set(.9, .6, -1.2);
-    this.viewModelCamera.add(this.fill);
-    this.viewModelScene.add(this.key, this.key.target, this.hemi, this.ambient);
+    // Keep the skylight in world space. Turning should move highlights over
+    // the glove and metal instead of pinning a reflection to the camera.
+    this.fill.position.set(.95, .93, -.06);
+    this.edge.position.set(-.17, .6, 1);
+    this.viewModelScene.add(this.key, this.key.target, this.fill, this.edge, this.hemi, this.ambient);
     // The world caches its shadows. This separate scene contains moving hands
     // and attachments, whose contact shadows must follow every rendered pose.
     this.viewModelScene.onBeforeRender = (renderer) => { renderer.shadowMap.needsUpdate = true; };
@@ -414,6 +405,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
           }
         }
       });
+      applyFirstPersonFinish(gltf.scene);
       this.muzzle.add(this.flash);
       this.mixer = new AnimationMixer(gltf.scene);
       this.idleAction = this.mixer.clipAction(idle);
@@ -431,7 +423,11 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   }
 
   setAspect(aspect: number): void {
+    // Keep the wrist and its return arc in the portrait frame without
+    // changing the world camera, player's aim or the landscape framing.
+    this.narrowView = Math.min(1, Math.max(0, (1.05 - aspect) / .59));
     this.viewModelCamera.aspect = aspect;
+    this.viewModelCamera.zoom = 1 - .32 * this.narrowView;
     this.viewModelCamera.updateProjectionMatrix();
   }
 
@@ -452,24 +448,28 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
       this.hemi.intensity = .7;
       this.ambient.intensity = 0;
       this.fill.intensity = .35;
+      this.fill.color.set(0xfff1dc);
+      this.edge.intensity = 0;
+      this.viewModelScene.environmentIntensity = .25;
       return;
     }
     this.lighting.sunDirection.copy(lighting.sunDirection);
     this.lighting.sunColor.copy(lighting.sunColor);
     this.lighting.sunIntensity = lighting.sunIntensity;
     this.lighting.sunVisible = lighting.sunVisible;
-    this.hemi.color.copy(lighting.skyColor);
-    this.hemi.groundColor.copy(lighting.groundColor);
-    this.hemi.intensity = lighting.hemiIntensity;
-    this.ambient.color.copy(lighting.ambientColor);
+    this.hemi.color.copy(lighting.skyColor).lerp(this.skylight, .55);
+    this.hemi.groundColor.copy(lighting.groundColor).lerp(this.bounce, .32);
+    this.lighting.hemiIntensity = lighting.hemiIntensity;
+    this.ambient.color.copy(lighting.ambientColor).lerp(this.bounce, .6);
     this.ambient.intensity = lighting.ambientIntensity;
-    // A little more reflection than the world: the rifle's metal reads from its reflections.
-    this.viewModelScene.environmentIntensity = Math.max(.12, lighting.environmentIntensity * 1.6);
-    this.fill.intensity = .12;
+    this.lighting.environmentIntensity = lighting.environmentIntensity;
   }
 
-  setFrameInput(speedMps: number, grounded: boolean, mouseDeltaX: number, mouseDeltaY: number): void {
+  setFrameInput(speedMps: number, grounded: boolean, mouseDeltaX: number, mouseDeltaY: number,
+    rightMps = 0, forwardMps = 0): void {
     this.speed = speedMps;
+    this.rightMps = rightMps;
+    this.forwardMps = forwardMps;
     this.grounded = grounded;
     this.lookDeltaX = mouseDeltaX;
     this.lookDeltaY = mouseDeltaY;
@@ -574,20 +574,14 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.flashAge = 0;
     this.shotPending = true;
     this.flash.visible = true;
-    const variant = this.rng.int(0, FLASH_VARIANTS);
-    this.flashCoreMaterial.map = this.frontFlashTextures[variant]!;
-    this.flashMaterial.map = this.sideFlashTextures[(variant + this.rng.int(1, FLASH_VARIANTS)) % FLASH_VARIANTS]!;
-    this.flash.rotation.x = this.rng.range(-Math.PI, Math.PI);
-    this.flash.scale.set(
-      this.rng.range(.8, 1.35) * FLASH_SIZE,
-      this.rng.range(.85, 1.2) * FLASH_SIZE,
-      this.rng.range(.85, 1.2) * FLASH_SIZE,
-    );
+    this.flashVariant = (this.flashVariant + this.rng.int(1, FLASH_VARIANTS)) % FLASH_VARIANTS;
+    this.flashCoreMaterial.map = this.flashTextures[this.flashVariant]!;
     this.flashCoreMaterial.rotation = this.rng.range(-Math.PI, Math.PI);
-    this.flashCore.scale.setScalar(this.rng.range(.38, .5));
-    this.flashGlowMaterial.map = this.frontFlashTextures[(variant + 2) % FLASH_VARIANTS]!;
-    this.flashGlowMaterial.rotation = this.rng.range(-Math.PI, Math.PI);
-    this.flashStrength = this.rng.range(.85, 1);
+    this.flashPlume.material.map = this.flashTextures[(this.flashVariant + 1) % FLASH_VARIANTS]!;
+    this.flashPlume.material.rotation = this.flashCoreMaterial.rotation + 1.4;
+    this.flash.scale.setScalar(FLASH_SIZE);
+    this.flashScale = this.rng.range(.34, .44);
+    this.flashStrength = this.rng.range(.8, 1);
     this.viewModelCamera.updateMatrixWorld(true);
     const casing = this.cases[this.caseIndex++ % this.cases.length]!;
     this.ejection!.getWorldPosition(casing.mesh.position);
@@ -601,16 +595,18 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     casing.mesh.visible = true;
     const smoke = this.smoke[this.smokeIndex++ % this.smoke.length]!;
     this.muzzle!.getWorldPosition(smoke.sprite.position);
-    smoke.velocity.set(this.rng.range(-.03, .03), this.rng.range(.05, .12), this.rng.range(-.2, -.1))
+    smoke.velocity.set(this.rng.range(-.15, .08), this.rng.range(.15, .32), this.rng.range(-.42, -.2))
       .applyQuaternion(this.viewModelCamera.quaternion);
-    smoke.spin = this.rng.range(-1, 1);
+    smoke.spin = this.rng.range(-1.5, 1.5);
+    smoke.sprite.material.rotation = this.rng.range(-Math.PI, Math.PI);
+    smoke.width = this.rng.range(.13, .21);
     smoke.age = 0;
   }
 
   getMuzzleFlash(outOffset: Vector3): number {
     if (!this.muzzle || !this.flash.visible) return 0;
     this.flashLight.getWorldPosition(outOffset);
-    return this.flashLight.intensity / 1.4;
+    return this.flashAmount;
   }
 
   updateFromMainCamera(mainCamera: PerspectiveCamera, deltaSeconds: number): void {
@@ -618,7 +614,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     // Intentional look input excludes gameplay recoil and camera shake.
     this.motion.update(dt, this.speed, this.grounded,
       dt > 0 ? -this.lookDeltaX * .002 / dt : 0,
-      dt > 0 ? -this.lookDeltaY * .002 / dt : 0);
+      dt > 0 ? -this.lookDeltaY * .002 / dt : 0,
+      this.rightMps, this.forwardMps);
     this.lookDeltaX = this.lookDeltaY = 0;
     this.viewModelCamera.quaternion.copy(mainCamera.quaternion);
     // Casings and smoke stay where they were thrown while the player moves.
@@ -629,6 +626,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     if (this.cameraDelta.lengthSq() > 4) this.cameraDelta.set(0, 0, 0);
     const pose = this.motion.pose;
     this.weaponRoot.position.set(BASE_POSITION.x + pose.x, BASE_POSITION.y + pose.y, BASE_POSITION.z + pose.z);
+    this.weaponRoot.position.x -= .061 * this.narrowView;
+    this.weaponRoot.position.y -= .075 * this.narrowView;
     this.weaponRoot.rotation.set(pose.pitch, pose.yaw, BASE_ROLL + pose.roll);
     this.advanceReloadClip(dt);
     // Keep the bolt's first visible pose even when a slow frame spans its entire cycle.
@@ -638,10 +637,20 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     const life = Math.max(0, 1 - this.flashAge / FLASH_SECONDS);
     this.flash.visible = life > 0;
     const glow = life * life * this.flashStrength;
-    this.flashMaterial.opacity = glow;
-    this.flashCoreMaterial.opacity = Math.min(1, glow * 1.1);
-    this.flashGlowMaterial.opacity = glow * .35;
-    this.flashLight.intensity = 1.4 * glow;
+    this.flashAmount = glow;
+    // The tips peel off as the core expands. Keep the spill in step with
+    // the short pulse, then let the independently moving smoke take over.
+    this.flashCore.scale.setScalar(this.flashScale * (.97 + .22 * (1 - life)));
+    this.flashCoreMaterial.alphaTest = .015 + .12 * (1 - life);
+    this.flashCoreMaterial.opacity = (.62 + .38 * this.flashStrength) * life ** 2.7;
+    this.flashPlume.position.x = .08 + .14 * (1 - life);
+    this.flashPlume.scale.setScalar(this.flashScale * (.95 + .42 * (1 - life)));
+    this.flashPlume.material.opacity = (.30 + .85 * (1 - life)) * glow;
+    this.flashGlow.scale.setScalar(this.flashScale * (1.22 + .49 * (1 - life)));
+    this.flashGlowMaterial.opacity = .21 * glow;
+    // World light keeps its existing intensity. The near field needs a shorter,
+    // quieter fill to keep the fabric and knuckles out of specular clipping.
+    this.flashLight.intensity = (.19 + .09 * this.sunVisibility) * glow;
     this.updateLighting(dt);
     for (const casing of this.cases) {
       if (casing.age >= CASING_LIFE_S) continue;
@@ -658,14 +667,17 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     for (const smoke of this.smoke) {
       if (smoke.age >= SMOKE_LIFE_S) continue;
       smoke.age += dt;
-      const t = smoke.age / SMOKE_LIFE_S;
+      const t = Math.min(1, smoke.age / SMOKE_LIFE_S);
       smoke.velocity.multiplyScalar(Math.exp(-dt * 2.5));
       smoke.velocity.y += dt * .08;
       smoke.sprite.position.addScaledVector(smoke.velocity, dt).sub(this.cameraDelta);
       smoke.sprite.visible = smoke.age > .03 && smoke.age < SMOKE_LIFE_S;
-      smoke.sprite.scale.setScalar(.03 + Math.sqrt(t) * .16);
-      smoke.sprite.material.rotation += smoke.spin * dt;
-      smoke.sprite.material.opacity = Math.min(1, smoke.age / .06) * Math.pow(1 - t, 1.6) * .22;
+      const width = .046 + Math.sqrt(t) * smoke.width;
+      smoke.sprite.scale.set(width, width * (1.05 + 1.18 * t), 1);
+      smoke.sprite.material.rotation += smoke.spin * dt * (2.4 - 2.2 * t);
+      const swell = Math.min(1, (smoke.age - .03) / .055);
+      smoke.sprite.material.opacity = Math.max(0, swell) * (1 - t) ** 1.65 * .43;
+      smoke.sprite.material.color.setScalar(.56 + .44 * this.sunVisibility);
     }
     this.viewModelCamera.updateMatrixWorld(true);
     mainCamera.getWorldDirection(this.cameraForward);
@@ -680,8 +692,18 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     // Ease between sun and shade so crossing a shadow edge does not pop.
     const target = this.lighting.sunVisible ? 1 : 0;
     this.sunVisibility += (target - this.sunVisibility) * (1 - Math.exp(-dt * 7));
-    this.key.color.copy(this.lighting.sunColor);
-    this.key.intensity = this.lighting.sunIntensity * (.06 + .94 * this.sunVisibility);
+    // Exposed metal reflects far more sky and warm stone than it does
+    // under awnings. A fixed environment made the top edge look painted on.
+    const lit = this.sunVisibility;
+    this.viewModelScene.environmentIntensity = this.lighting.environmentIntensity * (1.90 + 1.50 * lit);
+    this.hemi.intensity = this.lighting.hemiIntensity * (.97 + .37 * lit);
+    this.key.color.copy(this.lighting.sunColor).lerp(this.bounce, .64);
+    this.key.intensity = this.lighting.sunIntensity * (.085 + .57 * lit);
+    // Subtle warm fill on the shadow side and a cool grazing highlight
+    // in shade so the silhouette survives a dark wall.
+    this.fill.color.copy(this.bounce).lerp(this.hemi.groundColor, .24);
+    this.fill.intensity = .55 + .55 * lit;
+    this.edge.intensity = .44 + .22 * lit;
     this.key.position.copy(this.lighting.sunDirection).multiplyScalar(2);
     this.key.target.position.set(0, 0, 0);
     this.key.target.updateMatrixWorld();
@@ -708,7 +730,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.applyReloadTime();
     this.mixer?.update(0);
     this.flashAge = 1;
-    this.flashStrength = 0;
+    this.flashStrength = this.flashAmount = 0;
+    this.flashVariant = -1;
     this.shotPending = false;
     this.lookDeltaX = this.lookDeltaY = 0;
     this.caseIndex = this.smokeIndex = 0;
@@ -748,14 +771,14 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.reset();
     if (this.model) this.mixer?.uncacheRoot(this.model);
     this.disposeModel();
-    this.flashPlaneGeometry.dispose();
-    for (const texture of [...this.frontFlashTextures, ...this.sideFlashTextures]) texture.dispose();
+    for (const texture of this.flashTextures) texture.dispose();
+    this.glowMap.dispose();
     this.flashCoreMaterial.dispose();
+    this.flashPlume.material.dispose();
     this.flashGlowMaterial.dispose();
-    this.flashMaterial.dispose();
     this.caseGeometry.dispose();
     this.caseMaterial.dispose();
-    this.smokeMap.dispose();
+    for (const texture of this.smokeMaps) texture.dispose();
     for (const item of this.smoke) item.sprite.material.dispose();
     this.viewModelScene.traverse((object) => {
       if (object instanceof DirectionalLight) object.shadow.dispose();

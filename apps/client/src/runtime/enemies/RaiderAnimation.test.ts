@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   AnimationClip, Bone, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, Skeleton,
-  SkinnedMesh, Uint16BufferAttribute, Vector3, type Object3D,
+  SkinnedMesh, Texture, Uint16BufferAttribute, Vector3, type Object3D,
 } from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   FLINCH_PEAK_S, FLINCH_PITCH_RAD, FlinchSpring, HEADSHOT_HEAD_SNAP_RAD, RaiderAnimation, RaiderMotion,
   resolveHitReactionFrame,
@@ -151,6 +153,42 @@ function worldUp(object: Object3D): Vector3 {
   return new Vector3(0, 1, 0).applyQuaternion(object.getWorldQuaternion(new Quaternion()));
 }
 
+test("the installed rig transfers weight through both elbows without losing hand contact", async () => {
+  stubCanvasDocument();
+  const bytes = readFileSync(new URL("../../../public/assets/models/characters/enemy_raider_next/raider.glb", import.meta.url));
+  // Parse the shipping skeleton, skin and clips without a browser image decoder.
+  const loader = new GLTFLoader().register(() => ({ name: "HeadlessTextures", loadTexture: async () => new Texture() }));
+  const { scene, animations } = await loader.parseAsync(Uint8Array.from(bytes).buffer, "");
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  const chest = scene.getObjectByName("Chest")!;
+  const relative = (name: string) => chest.worldToLocal(scene.getObjectByName(name)!.getWorldPosition(new Vector3()));
+  const arms = ["L", "R"].map(side => ({
+    hand: relative("Hand_" + side), elbow: relative("Forearm_" + side), side,
+  }));
+  for (const [vx, vz] of [[0, -1.1], [0, -3.75], [3, 0]] as const) {
+    animation.reset();
+    root.position.set(0, 0, 0);
+    let contacts = 0;
+    const travel = new Map<string, number>();
+    for (let frame = 0; frame <= 120; frame++) {
+      root.position.set(vx * frame / 60, 0, vz * frame / 60);
+      animation.update(root.position, 0, 1 / 60, true);
+      if (animation.stepped) contacts++;
+      for (const { side, hand, elbow } of arms) {
+        const drift = hand.distanceTo(relative("Hand_" + side));
+        assert.ok(drift < .001, `${side} wrist moved ${drift} m relative to chest`);
+        travel.set(side, Math.max(travel.get(side) ?? 0, elbow.distanceTo(relative("Forearm_" + side))));
+      }
+    }
+    for (const [side, distance] of travel) assert.ok(distance > .01, `${side} elbow moved only ${distance} m`);
+    assert.ok(contacts >= 3, "footfalls survive transitions out of idle");
+  }
+  animation.dispose();
+});
+
 test("flinch spring peaks at 1 about 40 ms after a kick and is under 3% by 0.3 s", () => {
   const spring = new FlinchSpring();
   spring.kick();
@@ -222,7 +260,28 @@ test("raider flinch is an additive chest rotation on top of the sampled clip", (
   animation.dispose();
 });
 
-test("raider death freezes the pose and a headshot snaps the head back 15 deg until reset", () => {
+test("the head lags the flinch and the knees absorb it without moving a planted boot", () => {
+  stubCanvasDocument();
+  const { model, chest, head } = buildTestRaider();
+  const animation = new RaiderAnimation(model, CLIP_NAMES.map((name) => new AnimationClip(name, 1, [])));
+  const pelvis = model.getObjectByName("Pelvis")!;
+  const foot = model.getObjectByName("Foot_R")!;
+  const position = new Vector3();
+  animation.update(position, 0, 1 / 60, true);
+  const atRest = foot.getWorldPosition(new Vector3());
+  const restHeight = pelvis.position.y;
+  animation.hit(1, 0, 1);
+  for (let i = 0; i < 5; i++) animation.update(position, 0, 1 / 120, true);
+  assert.ok(worldUp(chest).z - worldUp(head).z > .02);
+  assert.ok(restHeight - pelvis.position.y > .005);
+  assert.ok(foot.getWorldPosition(new Vector3()).distanceTo(atRest) < .001);
+  for (let i = 0; i < 60; i++) animation.update(position, 0, 1 / 60, true);
+  assert.ok(Math.abs(pelvis.position.y - restHeight) < .0001);
+  assert.ok(worldUp(head).distanceTo(worldUp(chest)) < .001);
+  animation.dispose();
+});
+
+test("raider death freezes live sampling and a headshot snaps the head back 15 deg until reset", () => {
   stubCanvasDocument();
   const { model, chest, head } = buildTestRaider();
   const animation = new RaiderAnimation(model, CLIP_NAMES.map((name) => new AnimationClip(name, 1, [])));
@@ -245,9 +304,30 @@ test("raider death freezes the pose and a headshot snaps the head back 15 deg un
   animation.update(new Vector3(0, 0, -.05), 0, 1 / 60, true);
   assert.ok(chest.quaternion.equals(chestPose), "no sampling or flinch after death");
   assert.equal(shadow.visible, false, "frozen update does not re-show the shadow");
+  const shin = model.getObjectByName("Shin_L")!;
+  const boot = model.getObjectByName("Foot_L")!;
+  const ankleBefore = boot.quaternion.clone();
+  const pelvis = model.getObjectByName("Pelvis")!;
+  const kneeBefore = shin.quaternion.clone();
+  const hipBefore = pelvis.position.y;
+  animation.updateFall(.2);
+  assert.ok(hipBefore - pelvis.position.y > .1, "hips yield before the root lands");
+  assert.ok(kneeBefore.angleTo(shin.quaternion) > .25, "the knees bend under the torso");
+  assert.ok(chestPose.angleTo(chest.quaternion) > .1, "torso folds independently of the root");
+  const folded = shin.quaternion.clone();
+  animation.updateFall(.2);
+  assert.ok(folded.angleTo(shin.quaternion) < 1e-6, "the fall is sampled, not accumulated");
+  model.rotation.x = 80 * Math.PI / 180;
+  animation.updateFall(.4);
+  assert.ok(ankleBefore.angleTo(boot.quaternion) < .001, "boots rotate with the falling shins");
+  assert.ok(worldUp(boot).z > .4, "the heel releases from the standing pose");
+  model.rotation.x = 0;
   animation.reset();
   assert.equal(animation.isFrozen(), false);
   assert.equal(shadow.visible, true, "reset restores the contact shadow");
   assert.ok(head.quaternion.angleTo(headRest) < 1e-9);
+  animation.update(position, 0, 1 / 60, true);
+  assert.ok(Math.abs(pelvis.position.y - hipBefore) < .0001);
+  assert.ok(kneeBefore.angleTo(shin.quaternion) < .001);
   animation.dispose();
 });

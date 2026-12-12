@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Ak47Motion } from "./Ak47Motion";
 import { ak47FeelTuning, type Ak47MotionTuning } from "./ak47FeelTuning";
+import { PlayerGait } from "../game/PlayerGait";
+import { PlayerController } from "../sim/PlayerController";
+import { WorldColliders } from "../sim/collision/WorldColliders";
 
 const DEG = Math.PI / 180;
 const base = ak47FeelTuning.motion;
@@ -234,20 +237,20 @@ test("turning rolls the rifle with the yaw sway", () => {
 test("footsteps lock the bob: trough to trough equals the footstep interval", () => {
   for (const fps of [60, 144]) {
     const walking = new Ak47Motion(), idle = new Ak47Motion();
-    let timer = 0, previous = Number.NaN, falling = false, lastTrough = Number.NaN;
+    const gait = new PlayerGait();
+    let previous = Number.NaN, falling = false, lastTrough = Number.NaN;
     const steps: number[] = [];
     const gaps: [number, number][] = [];
     const troughs: number[] = [];
     for (let frame = 0; frame < fps * 10; frame++) {
       const speed = frame < fps * 4 ? 6 : 3;
-      // Mirrors the bootstrap footstep timer, which stays the cadence authority.
-      timer -= 1 / fps;
-      if (timer <= 0) {
-        timer = speed > 4.5 ? .45 : .65;
-        walking.onFootstep(timer);
+      const interval = gait.update(0, -speed / fps, 0, 1 / fps, true);
+      if (interval > 0) {
+        assert.equal(interval, speed === 6 ? .45 : .65);
+        walking.onFootstep(interval);
         steps.push(frame / fps);
       }
-      walking.update(1 / fps, speed, true, 0, 0);
+      walking.update(1 / fps, gait.speedMps, true, 0, 0, gait.rightMps, gait.forwardMps);
       idle.update(1 / fps, 0, true, 0, 0);
       const bounce = walking.pose.y - idle.pose.y;
       if (!Number.isNaN(previous)) {
@@ -273,6 +276,80 @@ test("footsteps lock the bob: trough to trough equals the footstep interval", ()
       assert.ok(nearest < .035, `trough at ${t}s is ${nearest}s from a footstep at ${fps} FPS`);
     }
   }
+});
+
+test("walking into a wall settles the hands and sound while diagonal travel keeps its unblocked component", () => {
+  const player = new PlayerController();
+  player.setWorld(new WorldColliders([
+    { id: "floor", kind: "floor_slab", min: { x: -20, y: -1, z: -20 }, max: { x: 20, y: 0, z: 20 } },
+    { id: "wall", kind: "wall", min: { x: 1, y: 0, z: -20 }, max: { x: 2, y: 3, z: 20 } },
+  ], { x: -20, y: -20, w: 40, h: 40 }));
+  player.setSpawn(0, 0, 0);
+  const gait = new PlayerGait(), hands = new Ak47Motion(), idle = new Ak47Motion();
+  const advance = (forward: number) => {
+    const { x, z } = player.getPosition();
+    player.step(1 / 60, { right: 1, forward, jumpPressed: false, crouchHeld: false }, 0);
+    const p = player.getPosition();
+    const interval = gait.update(p.x - x, p.z - z, 0, 1 / 60, player.getGrounded());
+    if (interval) hands.onFootstep(interval);
+    hands.update(1 / 60, gait.speedMps, true, 0, 0, gait.rightMps, gait.forwardMps);
+    idle.update(1 / 60, 0, true, 0, 0);
+    return interval;
+  };
+  assert.equal(advance(0), .45);
+  for (let frame = 0; frame < 120; frame++) assert.equal(advance(0), 0);
+  assert.equal(player.getMovementBlocked(), true);
+  assert.equal(player.getHorizontalSpeedMps(), 6, "gameplay speed is unchanged");
+  assert.equal(gait.speedMps, 0);
+  assert.ok(Math.abs(hands.pose.x - idle.pose.x) < 1e-6 && Math.abs(hands.pose.y - idle.pose.y) < 1e-6);
+  advance(1);
+  assert.ok(Math.abs(gait.rightMps) < 1e-6);
+  assert.ok(Math.abs(gait.forwardMps - 6 / Math.SQRT2) < 1e-6);
+});
+
+test("reversing a strafe shifts the carry smoothly and retreat differs from forward travel", () => {
+  for (const fps of [30, 60, 144]) {
+    const forward = new Ak47Motion(), side = new Ak47Motion(), retreat = new Ak47Motion();
+    for (let frame = 0; frame < fps; frame++) {
+      forward.update(1 / fps, 6, true, 0, 0, 0, 6);
+      side.update(1 / fps, 6, true, 0, 0, 6, 0);
+      retreat.update(1 / fps, 6, true, 0, 0, 0, -6);
+    }
+    assert.ok(retreat.pose.pitch > forward.pose.pitch + .005);
+    assert.ok(side.pose.x < forward.pose.x - .002 && side.pose.roll < forward.pose.roll - .006);
+    let previous = side.pose.x - forward.pose.x;
+    for (let frame = 0; frame < fps; frame++) {
+      forward.update(1 / fps, 6, true, 0, 0, 0, 6);
+      side.update(1 / fps, 6, true, 0, 0, -6, 0);
+      const offset = side.pose.x - forward.pose.x;
+      assert.ok(Math.abs(offset - previous) < .05 / fps, "no one-frame flip");
+      previous = offset;
+    }
+    assert.ok(side.pose.x > forward.pose.x + .002 && side.pose.roll > forward.pose.roll + .006);
+    side.reset();
+    forward.reset();
+    for (const motion of [side, forward]) motion.update(1 / fps, 0, true, 0, 0);
+    assert.deepEqual(side.pose, forward.pose);
+  }
+});
+
+test("short taps carry the stride forward and do not retrigger a footstep on every press", () => {
+  const gait = new PlayerGait(), motion = new Ak47Motion(noFigure8);
+  const sides: number[] = [];
+  for (let frame = 0; frame < 180; frame++) {
+    const dz = frame % 12 < 6 ? .1 : 0;
+    const interval = gait.update(0, dz, Math.PI, 1 / 60, true);
+    if (interval) motion.onFootstep(interval);
+    motion.update(1 / 60, gait.speedMps, true, 0, 0, gait.rightMps, gait.forwardMps);
+    if (interval) sides.push(Math.sign(motion.pose.x));
+  }
+  assert.deepEqual(sides, [1, -1, 1, -1]);
+  gait.reset();
+  assert.equal(gait.update(5, 0, 0, 1 / 60, true), 0, "teleport");
+  assert.equal(gait.update(.1, 0, 0, 1 / 60, false), 0, "airborne");
+  assert.equal(gait.update(.1, 0, 0, 0, true), 0, "paused");
+  assert.equal(gait.update(.1, 0, Math.PI / 2, 1 / 60, true), .45);
+  assert.ok(Math.abs(gait.rightMps) < 1e-6 && Math.abs(gait.forwardMps + 6) < 1e-6);
 });
 
 test("idle breathing traces a figure-8 that fades out while walking", () => {

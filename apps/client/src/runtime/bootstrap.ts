@@ -2,6 +2,7 @@ import { PointLight, Vector3 } from "three";
 import { RUNTIME_TEXT_API_VERSION } from "../shared/runtimeTextApi";
 import { Game } from "./game/Game";
 import { LocalRunStats } from "./game/LocalRunStats";
+import { PlayerGait } from "./game/PlayerGait";
 import { createViewModelLighting } from "./weapons/viewModelLighting";
 import { DEFAULT_FIRE_INTERVAL_S } from "./weapons/Ak47FireController";
 import { resolveEnemyHitDamage } from "./combat/enemyHitZone";
@@ -23,7 +24,7 @@ import {
   resolveQaAssetProfile,
   resolveQaAssetTimeoutMs,
 } from "./qa/assetReadiness";
-import { WeaponAudio } from "./audio/WeaponAudio";
+import { createShotEnclosureSampler, WeaponAudio } from "./audio/WeaponAudio";
 import { AmmoHud } from "./ui/AmmoHud";
 import { HealthHud } from "./ui/HealthHud";
 import { DeathScreen } from "./ui/DeathScreen";
@@ -356,6 +357,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let qaLastStateSerializationAt: number | null = null;
   let qaStateSerializationInProgress = false;
   const weaponAudio = own(new WeaponAudio());
+  const shotEnclosure = createShotEnclosureSampler(mapAssets.blockout);
   // Keep tooling silent. A person watching an LLM or a spec drive the game
   // should not get gunfire and ambience out of their speakers, and agent mode
   // is by definition nobody sitting at the keyboard. Real players match none of
@@ -537,7 +539,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     mountEl: runtimeRoot,
     onWeaponShot: (shot) => {
       viewModel?.triggerShotFx(shot);
-      weaponAudio.playAk47Shot();
+      const { x, z } = game.camera.position;
+      weaponAudio.playAk47Shot(runActiveTimeS - shot.lateS, shotEnclosure(x, z));
       game.reportPlayerGunshot();
       runStats.recordShotFired();
       sharedChampionRunLifecycle.recordShotFired();
@@ -827,7 +830,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       runActiveTimeS = 0;
       lastDamageCause = null;
       previousHealth = game.getPlayerHealth();
-      footstepTimerS = 0;
+      hearingTimerS = 0;
+      playerGait.reset();
       wasAlive = true;
       feedbackEpisodeId += 1;
       resetPublicFeedback();
@@ -1046,7 +1050,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let rafId = 0;
   let previousFrameTime = performance.now();
   let previousHealth = 100;
-  let footstepTimerS = 0;
+  let hearingTimerS = 0;
+  const playerGait = new PlayerGait();
   let pointerLockBannerGraceMs = 0;
   // Accumulated mouse delta for weapon sway (reset each frame after feeding to viewmodel)
   let swayMouseDeltaX = 0;
@@ -1612,6 +1617,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     } else {
       sharedChampionRunLifecycle.endActiveFrame();
     }
+    const beforeMove = game.getPlayerPosition();
     game.update(simDt);
     // Enemy shots and the player's killing shot can resolve in the same frame.
     // Apply earned sustain after incoming damage so healing is not silently
@@ -1689,24 +1695,31 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     previousHealth = currentHealth;
     hitVignette.setHealth(currentHealth);
 
-    // ── Footstep audio ───────────────────────────────────────────────────────
+    // AI hearing keeps the gameplay cadence. Local audio and the hands follow
+    // actual travel, including sliding along walls and coming to a full stop.
     const grounded = game.getGrounded();
     const speedMps = game.getSpeedMps();
     const playerCrouched = game.isPlayerCrouched();
+    const playerPosition = game.getPlayerPosition();
     if (simDt > 0) {
       if (grounded && speedMps > 0.5) {
-        footstepTimerS -= simDt;
-        if (footstepTimerS <= 0) {
-          footstepTimerS = speedMps > 4.5 ? 0.45 : 0.65;
-          viewModel?.onFootstep?.(footstepTimerS);
-          const footstepVolumeMultiplier = playerCrouched
-            ? gameplayTuning.enemy.perception.hearing.crouchRangeMultiplier
-            : 1;
-          weaponAudio.playFootstep(Math.min(1, speedMps / 6.0) * footstepVolumeMultiplier);
+        hearingTimerS -= simDt;
+        if (hearingTimerS <= 0) {
+          hearingTimerS = speedMps > 4.5 ? 0.45 : 0.65;
           game.reportPlayerFootstep(speedMps, playerCrouched);
         }
       } else {
-        footstepTimerS = 0; // reset so first step fires immediately on landing
+        hearingTimerS = 0;
+      }
+
+      const stepInterval = playerGait.update(
+        playerPosition.x - beforeMove.x, playerPosition.z - beforeMove.z,
+        game.getYawPitchDeg().yaw * Math.PI / 180, simDt, grounded,
+      );
+      if (stepInterval > 0) {
+        viewModel?.onFootstep?.(stepInterval);
+        const volume = playerCrouched ? gameplayTuning.enemy.perception.hearing.crouchRangeMultiplier : 1;
+        weaponAudio.playFootstep(Math.min(1, playerGait.speedMps / 6) * volume);
       }
     }
 
@@ -1786,7 +1799,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
     // ── Buff system per-frame update ──────────────────────────────────────────
     // simDt: buff durations are gameplay state and must not burn down while paused.
-    buffManager.update(simDt, game.getPlayerPosition());
+    buffManager.update(simDt, playerPosition);
     // Iron Skin lasts until broken: once damage empties the shield, end it.
     if (buffManager.isBuffActive("health_boost") && game.getOvershield() <= 0) {
       buffManager.consumeBuff("health_boost");
@@ -1828,7 +1841,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     bulletHoles?.update(dt);
 
     if (viewModel) {
-      viewModel.setFrameInput(speedMps, grounded, swayMouseDeltaX, swayMouseDeltaY);
+      viewModel.setFrameInput(playerGait.speedMps, grounded, swayMouseDeltaX, swayMouseDeltaY,
+        playerGait.rightMps, playerGait.forwardMps);
       viewModel.setAmmoState?.(game.getAmmoSnapshot());
       viewModel.setWorldLighting?.(game.sampleViewModelLighting(viewModelLighting));
       swayMouseDeltaX = 0;

@@ -1,9 +1,9 @@
 {
   "name": "AK47 Urban Breacher two-hand viewmodel",
   "source": "repo://assets/source/ak47/build.py",
-  "sourceMd5": "db3094fd84dd02eedd92731c19cfb0c1",
+  "sourceMd5": "52ac0c04aba8625c90141431730cb96b",
   "blendSource": "repo://assets/source/ak47/ak47.blend",
-  "blendMd5": "be08f8815d7276bc53b0b16d30fc6709",
+  "blendMd5": "246155d7ca634a580dabb6de103d3b9f",
   "maxEmbeddedTextureSize": 2048,
   "license": "Existing AK: CC-BY-NC-4.0; hand topology: CC0; new rig and finish: project-original",
   "dependencies": [
@@ -187,6 +187,28 @@
     "construction": "Decimated anatomical glove with continuous palm/thumb/fingertip reinforcement, double stitching, sewn closure and pull tab, rolled cuff binding, tailored ripstop sleeve, machined rifle edge radii; glove, trims and sleeve finished by glove_finish.py (below)",
     "runtimeLighting": "World-sampled sun key with shade detection, 2048px animated self-shadows, 16x anisotropic filtering"
   },
+  "tailoring": {
+    "scripts": [
+      {
+        "file": "assets/source/ak47/arm_tailoring.py",
+        "md5": "0d566f59d4a73038cfd709f7cb67b5d4"
+      },
+      {
+        "file": "assets/source/ak47/glove_sculpt.py",
+        "md5": "b53d6d62b19cecb42ec7ef7eb8e89aa8"
+      },
+      {
+        "file": "assets/source/ak47/finish_materials.py",
+        "md5": "979eafa993722a2ae137667d69ba010a"
+      }
+    ],
+    "construction": "Bias folds gather into rolled cuffs. Two palm joints and three skin correctives shape the thumb base, dorsal arch and wrist. The padded yoke takes the skin weights of the fabric underneath it. Mirrored fingertip caps and their trim are fitted in joint space.",
+    "materials": {
+      "finish": "Charcoal knit with a stitched thumb gusset, printed fingertip caps, slate ripstop, satin steel, separate graphite relief with inlaid claw motif and reprojected walnut",
+      "resolution": "2048 cloth atlas, 1664 by 768 cylindrical trim and fasteners, 2000 by 320 camera-facing relief with its own colour, roughness, metalness and normal maps. Refit the dorsal shadow and removed the old thumb tab shadow and dust. Retained the blue idle contact bake.",
+      "process": "Deterministic in-memory export pass over the retained scene. Right glove ambient contact baked to mesh colours. No external textures."
+    }
+  },
   "gloveFinish": {
     "source": "repo://assets/source/ak47/glove_finish.py",
     "sourceMd5": "c2fa1f97c06e6ede43161155feeeb8fa",
@@ -196,16 +218,15 @@
         "Index finger guard": 258,
         "Middle finger guard": 362,
         "Ring finger guard": 378,
-        "Little finger guard": 204,
-        "Thumb guard": 414
+        "Little finger guard": 204
       },
       "cuffEdgeMm": [
         35.56,
         55.21
       ],
       "sleeveTriangles": {
-        "L": 6861,
-        "R": 6872
+        "L": 8064,
+        "R": 8064
       },
       "hiddenIslandsShrunk": {
         "Palm heel suede overlay": 69,
@@ -240,9 +261,9 @@
         "coverage": 0.466,
         "texelMm": 0.2398
       },
-      "armTriangles": 121154
+      "armTriangles": 120067
     },
-    "construction": "Moulded TPR knuckle guards (four-segment MCP bridge, flex-grooved proximal and thumb guards) on both hands; compression folds displaced into the sleeve at the cuff; charcoal knit shell with side seams, stitch rows, PIP accordion flex ribs and joint creases; ribbed elastic cuff; wolf-grey synthetic suede palm with flexion creases, silicone fingertip grip print and contact abrasion; quilted graphite dorsal panel with a printed claw mark; coyote hook-and-loop strap and embossed rubber pull tab; charcoal knit binding; olive ripstop sleeve with fold creases, drape folds, fading and dust",
+    "construction": "Moulded TPR knuckle bridge and proximal finger guards, ribbed thumbs without hard tabs, reinforced suede palm with grip print, shortened arched dorsal panel, bound cuff and slate ripstop sleeves with a continuous hem and double topstitch",
     "bakes": "Cycles in the rest pose: per-texel surface position and normal, ambient occlusion with every arm part present, high-to-low tangent normals and curvature of the sculpted guards; idle-pose contact occlusion of the left glove (with over without the rifle). The sculpt layer is evaluated on the baked surface and converted to tangent normals and cavity",
     "atlases": "Glove (UVMap), trims and guards (BakeUV), sleeve (cylindrical BakeUV), each 2048 px colour, normal and ORM shared by both hands; ORM blue carries the left glove contact occlusion (metallic factor 0)",
     "materials": "KHR_materials_sheen on the knit shell, cuff, suede, binding, strap and sleeve; persistent glTF occlusion on every arm material; the runtime multiplies the contact term in and fades it while the hand is away"
@@ -278,7 +299,7 @@
     "sourceMd5": "4a4eda9fec83512f6e689ab1534483c4",
     "construction": "Accepted left glove and skeleton mirrored into a right hand with corrected face winding; guards lifted onto the right glove from the left patches; trims sample the left atlases through the mirror",
     "grip": "Right/rear palm support, three curled fingers on the pistol grip, opposed thumb, index pad resting against the trigger",
-    "animation": "Rigid pistol-grip contact throughout idle, firing and reload"
+    "animation": "Anchored wrist with delayed flexion across the thumb, middle joints and outside fingers"
   },
   "animations": [
     "Idle",
@@ -287,7 +308,7 @@
   ],
   "reload": {
     "source": "repo://assets/source/ak47/viewmodel_v2.py",
-    "sourceMd5": "fc871e38282d271baae17c86d409297f",
+    "sourceMd5": "db39cd318a8ee6c9a6f3f30444b31c7f",
     "clips": {
       "Reload": 1.7
     },
@@ -302,13 +323,13 @@
       "hook": 0.98,
       "latch": 1.1,
       "gripOpens": 1.16,
-      "handOnHandguard": 1.4,
+      "handOnHandguard": 1.5,
       "end": 1.7
     },
-    "sequence": "The support hand opens during the reach, closes around the magazine and carries it out of frame. The incoming magazine uses the same grasp. The thumb and fingers release the prop before the hand returns to its idle pose.",
+    "sequence": "The support hand opens during the reach, closes around the magazine and carries it out of frame. The incoming pose has its own wrist, thumb and four finger shapes. The thumb and fingers release the prop before the hand returns to its idle pose.",
     "magazines": "Magazine rocks about its front lug (0.008, 0, 0.055) in AK47_Rig space; MagazineSpare is the fresh magazine with a MagazineSpare_TopRound child; the two swap invisibly at the latch, co-located at the seat",
     "rifleMotion": "Tilt and presentation authored in the clip on AK47_Rig, pivoting about the pistol grip, with small damped reactions to the paddle push, the yank, the incoming magazine, the hook, the pre-seat anticipation and the seat tap; no runtime procedural tilt",
-    "handMotion": "Arm IK is baked onto the left skeleton. Forearm bones share the axial turn. The hand opens and closes using calibrated finger hinges. Both visible carries use a fixed magazine-relative wrist placement. The left cuff enters from the lower left, the dorsal knuckles face the player and the thumb pad opposes the four curled fingers.",
+    "handMotion": "Baked arm IK shares rotation across the forearm. The upright first hold contrasts with a lower wrist-led second entrance and an inward turn. Separate finger arcs and pressure shapes gather the outer pair on the return.",
     "grips": {
       "helper": {
         "file": "assets/source/ak47/hand_pose.py",
@@ -330,21 +351,21 @@
         },
         {
           "file": "assets/source/ak47/grips/reload-fit.json",
-          "md5": "37092d8af35d74a4f6de90a3c88df55d"
+          "md5": "f767eb0d7b1906b992f9532fc492aa87"
         },
         {
           "file": "assets/source/ak47/grips/remove.json",
           "md5": "5117b588d2a2e7564035d21783ad8302"
         }
       ],
-      "usage": "reload-fit defines the shared magazine grip and motion. The idle file defines the handguard grip. The remove, insert and reach files document earlier poses."
+      "usage": "reload-fit defines the two grip poses and their motion. The idle file defines the handguard grip. The remove, insert and reach files document earlier poses."
     },
-    "armTriangles": "121154 for both arms with the guards and sleeve folds (source 634k)"
+    "armTriangles": "120067 for both arms with the guards and sleeve folds (source 634k)"
   },
   "files": [
     {
       "file": "ak47.glb",
-      "md5": "5a789dd820c3188fd0d03908abbf000a"
+      "md5": "8577c4fd5bd576d95c134c12374b3331"
     }
   ]
 }

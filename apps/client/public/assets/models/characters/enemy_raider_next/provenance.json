@@ -2,7 +2,7 @@
   "name": "Skinned raider candidate",
   "status": "Awaiting user design approval",
   "source": "repo://assets/source/enemy-raider/build.py",
-  "sourceMd5": "c8f9c2a2ef31c6a89a8b910c0ab9fb6d",
+  "sourceMd5": "dcdf207a2e14e67b089b0d2a3da92cc1",
   "license": "Existing project Tripo character; rifle derivative CC-BY-NC-4.0; new rig and motion Project-Original",
   "dependencies": [
     {
@@ -24,8 +24,9 @@
     "Raider_High": 23610,
     "Raider_Rifle": 3800
   },
-  "bones": 11,
+  "bones": 19,
   "heightM": 1.8,
+  "motion": "Planted idle, staggered lateral contacts, torso counter-rotation and two-link arms with chest-relative wrist targets.",
   "coordinates": "Blender +X forward, +Z up; glTF +X forward, +Y up. Foot plane at 0.",
   "animations": [
     "Idle",
@@ -41,7 +42,7 @@
   "files": [
     {
       "file": "raider.glb",
-      "md5": "40cdbd1c563635848f4f85c2b1fddee7"
+      "md5": "b5380eff03db636e6496ad8ffbc9af0b"
     }
   ]
 }
