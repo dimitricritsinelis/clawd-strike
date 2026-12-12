@@ -332,9 +332,8 @@ export const INSERT_AUDIT_EVENT_SQL = `
   VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb);
 `;
 
-export const INSERT_RUN_SQL = `
-  INSERT INTO shared_champion_runs (
-    run_id,
+// Ordered to match getRunInsertValues in records.ts. Run history reads the same fields.
+export const RUN_COLUMNS_SQL = `run_id,
     player_name,
     player_name_key,
     control_mode,
@@ -360,101 +359,23 @@ export const INSERT_RUN_SQL = `
     build_id,
     client_ip_fingerprint,
     user_agent_fingerprint,
-    created_at
+    created_at`;
+
+const INSERT_RUN = `
+  INSERT INTO shared_champion_runs (
+    ${RUN_COLUMNS_SQL}
   )
   VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27
-  )
+  )`;
+
+export const INSERT_RUN_SQL = `${INSERT_RUN}
   RETURNING
-    run_id,
-    player_name,
-    player_name_key,
-    control_mode,
-    map_id,
-    ruleset,
-    balance_season,
-    profile_id,
-    tuning_revision,
-    board_key,
-    started_at,
-    ended_at,
-    elapsed_ms,
-    score,
-    kills,
-    headshots,
-    shots_fired,
-    shots_hit,
-    accuracy_pct,
-    waves_cleared,
-    wave_reached,
-    death_cause,
-    champion_updated,
-    build_id,
-    client_ip_fingerprint,
-    user_agent_fingerprint,
-    created_at;
+    ${RUN_COLUMNS_SQL};
 `;
 
-export const INSERT_RUN_IF_MISSING_SQL = `
-  INSERT INTO shared_champion_runs (
-    run_id,
-    player_name,
-    player_name_key,
-    control_mode,
-    map_id,
-    ruleset,
-    balance_season,
-    profile_id,
-    tuning_revision,
-    board_key,
-    started_at,
-    ended_at,
-    elapsed_ms,
-    score,
-    kills,
-    headshots,
-    shots_fired,
-    shots_hit,
-    accuracy_pct,
-    waves_cleared,
-    wave_reached,
-    death_cause,
-    champion_updated,
-    build_id,
-    client_ip_fingerprint,
-    user_agent_fingerprint,
-    created_at
-  )
-  VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27
-  )
+export const INSERT_RUN_IF_MISSING_SQL = `${INSERT_RUN}
   ON CONFLICT (run_id) DO NOTHING
   RETURNING
-    run_id,
-    player_name,
-    player_name_key,
-    control_mode,
-    map_id,
-    ruleset,
-    balance_season,
-    profile_id,
-    tuning_revision,
-    board_key,
-    started_at,
-    ended_at,
-    elapsed_ms,
-    score,
-    kills,
-    headshots,
-    shots_fired,
-    shots_hit,
-    accuracy_pct,
-    waves_cleared,
-    wave_reached,
-    death_cause,
-    champion_updated,
-    build_id,
-    client_ip_fingerprint,
-    user_agent_fingerprint,
-    created_at;
+    ${RUN_COLUMNS_SQL};
 `;

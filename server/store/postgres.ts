@@ -30,6 +30,7 @@ import {
 } from "../../apps/shared/highScore.js";
 import {
   SELECT_CHAMPION_SQL,
+  RUN_COLUMNS_SQL,
   RATE_LIMIT_CHECK_SQL,
   RATE_LIMIT_INSERT_SQL,
   RATE_LIMIT_CLEANUP_SQL,
@@ -315,34 +316,7 @@ export function createPostgresSharedChampionStore(): SharedChampionStore {
       const where = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
       const limitParam = push(filters.limit + 1);
       const query = `
-        SELECT
-          run_id,
-          player_name,
-          player_name_key,
-          control_mode,
-          map_id,
-          ruleset,
-          balance_season,
-          profile_id,
-          tuning_revision,
-          board_key,
-          started_at,
-          ended_at,
-          elapsed_ms,
-          score,
-          kills,
-          headshots,
-          shots_fired,
-          shots_hit,
-          accuracy_pct,
-          waves_cleared,
-          wave_reached,
-          death_cause,
-          champion_updated,
-          build_id,
-          client_ip_fingerprint,
-          user_agent_fingerprint,
-          created_at
+        SELECT ${RUN_COLUMNS_SQL}
         FROM shared_champion_runs runs
         ${where}
         ORDER BY runs.created_at DESC, runs.run_id DESC

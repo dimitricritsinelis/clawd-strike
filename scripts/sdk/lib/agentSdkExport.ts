@@ -1,5 +1,6 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { access, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +38,7 @@ type ManagedFileChecksum = {
 };
 
 type ExistingManifest = {
-  managedFiles?: Array<{ path?: unknown }>;
+  managedFiles?: ManagedFileChecksum[];
 };
 
 export type ExportAgentSdkOptions = {
@@ -184,18 +185,37 @@ async function getManagedFiles(repoRoot: string, templateRoot: string): Promise<
   ].sort((left, right) => left.path.localeCompare(right.path));
 }
 
-async function readExistingManagedFiles(targetRoot: string): Promise<string[]> {
+// A legacy snapshot may target a checkout that has since become an independent SDK.
+// Check every replacement and retirement before changing any files.
+async function planExport(targetRoot: string, files: ManagedFile[]): Promise<string[]> {
   const manifestPath = path.join(targetRoot, EXPORT_MANIFEST_PATH);
-  if (!(await pathExists(manifestPath))) {
-    return [];
+  if (lstatSync(manifestPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error("Refusing linked SDK manifest");
   }
-
-  const manifest = await readJsonFile<ExistingManifest>(manifestPath);
-  return Array.isArray(manifest.managedFiles)
-    ? manifest.managedFiles
-      .map((entry) => (typeof entry.path === "string" ? entry.path : null))
-      .filter((entry): entry is string => entry !== null)
+  const previous = await pathExists(manifestPath)
+    ? (await readJsonFile<ExistingManifest>(manifestPath)).managedFiles ?? []
     : [];
+  const hashes = new Map(previous.map(file => [file.path, file.sha256]));
+  const incoming = new Set(files.map(file => file.path));
+  const stale: string[] = [];
+  for (const name of new Set([...hashes.keys(), ...incoming])) {
+    const parts = name.split("/");
+    if (parts.some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git" || /[\\:]/.test(part))) {
+      throw new Error(`Invalid managed path: ${name}`);
+    }
+    let current = targetRoot;
+    for (const part of parts) {
+      current = path.join(current, part);
+      const entry = lstatSync(current, { throwIfNoEntry: false });
+      if (entry?.isSymbolicLink()) throw new Error(`Refusing linked SDK path: ${name}`);
+    }
+    if (!(await pathExists(current))) continue;
+    if (!hashes.has(name) || sha256(await readFile(current, "utf8")) !== hashes.get(name)) {
+      throw new Error(`Refusing to replace unmanaged or modified SDK file: ${name}`);
+    }
+    if (!incoming.has(name)) stale.push(current);
+  }
+  return stale;
 }
 
 async function readOriginUrl(targetRoot: string): Promise<string | null> {
@@ -245,7 +265,7 @@ async function validateTarget(targetRoot: string, expectOrigin?: string): Promis
     throw new Error("Agent SDK repo has no origin remote configured.");
   }
   if (normalizeRemoteUrl(originUrl) !== normalizeRemoteUrl(expectOrigin)) {
-    throw new Error(`Agent SDK repo origin mismatch: expected ${expectOrigin}, got ${originUrl}`);
+    throw new Error("Agent SDK repo origin mismatch.");
   }
 }
 
@@ -265,20 +285,10 @@ async function ensureTargetRepo(targetRoot: string): Promise<void> {
   await execFile("git", ["init", "--quiet", targetRoot]);
 }
 
-async function removeStaleManagedFiles(targetRoot: string, previousManagedFiles: string[], nextManagedFiles: string[]): Promise<void> {
-  const nextManagedFileSet = new Set(nextManagedFiles);
-  for (const relativePath of previousManagedFiles) {
-    if (nextManagedFileSet.has(relativePath)) {
-      continue;
-    }
-    await rm(path.join(targetRoot, relativePath), { force: true });
-  }
-}
-
 export async function exportAgentSdkRepo(options: ExportAgentSdkOptions = {}): Promise<ExportAgentSdkResult> {
   const repoRoot = path.resolve(options.repoRoot ?? DEFAULT_REPO_ROOT);
   const targetRoot = path.resolve(options.outDir ?? defaultTargetRoot(repoRoot));
-  const dryRun = options.dryRun === true;
+  const dryRun = options.dryRun === true || !options.outDir;
   const templateRoot = path.resolve(options.templateRoot ?? DEFAULT_TEMPLATE_ROOT);
 
   assertSafeTarget(repoRoot, targetRoot);
@@ -306,16 +316,12 @@ export async function exportAgentSdkRepo(options: ExportAgentSdkOptions = {}): P
     managedFiles,
   }, null, 2)}\n`;
 
-  const nextFiles = [
-    ...files,
-    { path: EXPORT_MANIFEST_PATH, content: manifest },
-  ];
-
   if (!dryRun) {
     await ensureTargetRepo(targetRoot);
-    const previousManagedFiles = await readExistingManagedFiles(targetRoot);
-    await writeManagedFiles(targetRoot, nextFiles);
-    await removeStaleManagedFiles(targetRoot, previousManagedFiles, nextFiles.map((file) => file.path));
+    const stale = await planExport(targetRoot, files);
+    await writeManagedFiles(targetRoot, files);
+    for (const file of stale) await rm(file);
+    await writeManagedFiles(targetRoot, [{ path: EXPORT_MANIFEST_PATH, content: manifest }]);
   }
 
   return {

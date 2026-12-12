@@ -1,20 +1,26 @@
 # Clawd Strike Agent SDK snapshot
 
-This export contains the game's legacy Playwright helpers and example policies. For the current real-time learning workflow, use the companion SDK and the game's [public agent guide]({{PUBLIC_AGENT_CANONICAL_SKILLS_URL}}). The guide is also mirrored as `skills.md` in the export.
+This legacy Playwright snapshot calls `advanceTime()`. For current real-time runs, use the [companion SDK]({{PUBLIC_AGENT_COMPANION_REPO_URL}}) and [public guide]({{PUBLIC_AGENT_CANONICAL_SKILLS_URL}}), mirrored here as [skills.md](skills.md). The current SDK provides `agent:run`, `agent:learn` and `contract:check`.
 
 ## Run the examples
 
-From the exported SDK directory, with the game running locally:
+Start the game locally. Run these commands from the exported directory and keep the game tab visible.
 
 ```sh
 pnpm install
 pnpm exec playwright install chromium
-BASE_URL=http://localhost:5174 pnpm smoke:no-context
-BASE_URL=http://localhost:5174 pnpm agent:baseline
+export BASE_URL=http://localhost:5174
+pnpm smoke:no-context
+pnpm agent:baseline
+MAX_BATCHES=1 pnpm agent:self-improve
 ```
 
-The smoke checks startup, public observations, death and retry. The baseline prints metrics for five completed attempts by default. The [playbook](docs/PLAYBOOK.md) covers the optional learning example and its output.
+Smoke checks startup, observations, death and retry. The baseline defaults to five completed attempts. Learning starts with a champion batch in a new state directory, then runs one candidate batch with the command above. Set a time limit. `MAX_BATCHES=0` runs indefinitely and `MAX_STEPS_PER_EPISODE` retries timed-out episodes until enough deaths are recorded.
 
-## Compatibility
+## Compare runs
 
-The examples call `advanceTime()` when available. The current workflow uses a visible page, real-time waits at about 8 Hz, and finite attempt and wall-clock budgets. The exported package supplies `agent:self-improve` but lacks the companion SDK's `agent:run`, `agent:learn` and `contract:check` commands. A legacy run can select a longer-surviving policy with zero hits or kills. Record the observed results when interpreting its output. [Tuning](docs/TUNING_GUIDE.md) · [Troubleshooting](docs/troubleshooting.md)
+The [policy](src/policies/adaptive-sweeper.mjs) defines movement, aim, cadence, damage response and crouch settings. Timing uses controller ticks (`STEP_MS=500` by default). Damage reactions require new `damage-taken` events. Seeds reproduce mutations, while game results can vary.
+
+The [optimizer](src/learn/optimizer.mjs) ranks kill-positive episodes, kills, best score, median score, mean score and survival time, then accuracy for comparable shot counts. Record the deciding metric. Survival can promote a policy with zero hits.
+
+`STATE_ROOT` defaults to `output/self-improving-runner/`. Compare `episodes.jsonl`, `champion-policy.json`, `candidate-summaries/`, `hall-of-fame.json`, `semantic-memory.json` and `latest-session-summary.json`. Reusing a candidate ID replaces its summary. `USER_DATA_DIR` selects the browser profile. Best scores last only for the browser session.
