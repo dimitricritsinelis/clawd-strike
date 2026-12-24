@@ -33,6 +33,26 @@ const world = new WorldColliders([
   { id: "floor", kind: "floor_slab", min: { x: -20, y: -1, z: -20 }, max: { x: 20, y: 0, z: 20 } },
 ], { x: -20, y: -20, w: 40, h: 40 });
 
+test("a held reload order cannot restart a completed reload or spend extra reserve", () => {
+  const order: EnemyDirective = { ...moveDirective(0, 0), state: "RELOAD" };
+  for (const hz of [30, 60, 120]) {
+    const bot = new EnemyController("guard", "guard", 0, 0, 1);
+    const full = bot.getMag(), reserve = bot.getReserve();
+    const tick = () => bot.step(1 / hz, order, [], world, [], () => {});
+    Object.assign(bot, { mag: 6 });
+    tick();
+    assert.equal(bot.isReloading(), true);
+    for (let i = 0; i < Math.ceil(order.tierProfile.reloadTimeS * hz) + 1; i++) tick();
+    assert.equal(bot.getMag(), full);
+    for (let i = 0; i < 4 * hz; i++) {
+      tick();
+      assert.equal(bot.isReloading(), false, `full magazine at ${hz} Hz, frame ${i}`);
+    }
+    assert.equal(bot.getReserve(), reserve - (full - 6));
+    assert.equal(bot.getReloadElapsedS(), 0);
+  }
+});
+
 test("only fresh animation contacts play a footstep, with independent cooldowns and live listener distances", () => {
   const manager = new EnemyManager(new Scene());
   const controllers = [4, 12].map((x, i) => new EnemyController(`enemy_${i}`, "runner", x, 0, i));

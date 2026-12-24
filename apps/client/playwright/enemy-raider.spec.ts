@@ -101,7 +101,7 @@ test("Blender raider plants feet and animates independent clones", async ({ page
         strafeLegClearance=Math.min(strafeLegClearance,legRight-legLeft);
       }
     };
-    const feet = () => first.animation.legs.map((leg: any) => ({
+    const feet = () => Array.from(first.animation.legs, (leg: any) => ({
       contactHeight: leg.contactHeight as number,
       planted: leg.planted as boolean,
       rollingPlant: leg.rollingPlant as boolean,
@@ -328,16 +328,23 @@ test("Blender raider plants feet and animates independent clones", async ({ page
       first.update(p.x, p.y, p.z, runner.getYaw(), true, 1 / 60, true);
     }
     const stop = runner.getPosition();
-    const boots = () => feet().map((foot: any, i: number) => {
+    const boots = (groundY = stop.y) => feet().map((foot, i) => {
       const rotation = new Quaternion().fromArray(foot.rotation);
       const ankle = new Vector3().fromArray(foot.position);
       const point = new Vector3();
+      const contact = new Vector3();
+      let pivot: ThreeVector3 | null = null;
       let gap = Infinity;
-      for (const sole of first.animation.legs[i].solePoints) {
-        gap = Math.min(gap, point.copy(sole).applyQuaternion(rotation).y + ankle.y - stop.y);
+      for (const sole of first.animation.legs[i].solePoints as ThreeVector3[]) {
+        point.copy(sole).applyQuaternion(rotation).add(ankle);
+        if (point.y - groundY < gap) {
+          gap = point.y - groundY;
+          pivot = sole;
+          contact.copy(point);
+        }
       }
       const knee = first.animation.legs[i].shin.getWorldPosition(new Vector3());
-      return { ankle, gap, rotation, knee };
+      return { ankle, gap, rotation, knee, pivot, contact };
     });
     let prior = boots();
     const settle = { drift: 0, kneeTravel: 0, unsupported: 0, turnSteps: 0, idleLift: 0, stopSteps: 0 };
@@ -359,6 +366,45 @@ test("Blender raider plants feet and animates independent clones", async ({ page
       }
       prior = current;
     }
+    // A dropped lock used to hide a 25 cm slide during a real peek. Follow
+    // the same rigid sole vertex for as long as it touches the ground,
+    // independently of the animation's own planted flag.
+    const peeks = [];
+    const player = { id: "player", team: "player", health: 100, aimHeightM: 1.5, position: { x: 0, y: 0, z: -10 } };
+    const anchor = { x: 0, z: 0 };
+    const peek = { ...directive, state: "PEEK", movePoint: anchor, holdPoint: anchor, focusPoint: player.position,
+      peekOffsetM: .8, hasDirectSight: true };
+    for (const hz of [30, 60, 120]) {
+      first.reset();
+      const actor = new EnemyController("runner", "runner", 0, 0, 1);
+      const contacts: (ReturnType<typeof boots>[number] | null)[] = [null, null];
+      let minX = Infinity, maxX = -Infinity, drift = 0, samples = 0;
+      for (let i = 0; i < 4 * hz; i++) {
+        actor.step(1 / hz, peek, [player], world, [], () => {});
+        const p = actor.getPosition();
+        first.update(p.x, p.y, p.z, actor.getYaw(), true, 1 / hz, true);
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+        boots(p.y).forEach((boot, leg) => {
+          const start = contacts[leg];
+          if (boot.gap > .001) contacts[leg] = null;
+          else if (!start || start.pivot !== boot.pivot) contacts[leg] = boot;
+          else {
+            samples++;
+            drift = Math.max(drift, Math.hypot(boot.contact.x - start.contact.x, boot.contact.z - start.contact.z));
+          }
+        });
+      }
+      peeks.push({ hz, travel: maxX - minX, drift, samples });
+    }
+    let unsupportedWalkFrames = 0;
+    for (const [vx, vz] of [[1.1, 0], [-1.1, 0], [0, -1.1], [0, 1.1]] as const) {
+      first.reset();
+      for (let i = 0; i < 360; i++) {
+        first.update(vx * i / 60, 0, vz * i / 60, 0, true, 1 / 60, true);
+        if (i >= 60 && boots(0).every(boot => boot.gap > .004)) unsupportedWalkFrames++;
+      }
+    }
     first.dispose(scene);
     second.update(3,0,-.1,0,true,1/60,true);
     const survivor = point(otherRoot.getObjectByName("Foot_R"));
@@ -370,12 +416,18 @@ test("Blender raider plants feet and animates independent clones", async ({ page
     pending.dispose(scene);
     await new Promise((resolve)=>setTimeout(resolve,0));
     const attachedAfterDispose=!!pendingRoot.getObjectByName("RaiderRig");
-    return {settle,forwardGaits,strides,legLengthWorst,torsoMotion,plantedSamples,rollingPlantSamples,plantedGroundError,plantedFrameDrift,transitionFrameTravel,frames,legLengths,standingHipHeight,bootSampleCount:bootSamples.length,bootDeformation,bootWorst,runLegLengthError,passingHipHeight,passingHipSamples,strafeBootClearance,strafeLegClearance,otherRest,otherAfter,frozen,paused,beforeFire,afterFire,torsoStart,torsoSettled,slopeRotations,farLod,reset,rampSamples,survivor,attachedAfterDispose,remaining:scene.children.length};
+    return {peeks,unsupportedWalkFrames,settle,forwardGaits,strides,legLengthWorst,torsoMotion,plantedSamples,rollingPlantSamples,plantedGroundError,plantedFrameDrift,transitionFrameTravel,frames,legLengths,standingHipHeight,bootSampleCount:bootSamples.length,bootDeformation,bootWorst,runLegLengthError,passingHipHeight,passingHipSamples,strafeBootClearance,strafeLegClearance,otherRest,otherAfter,frozen,paused,beforeFire,afterFire,torsoStart,torsoSettled,slopeRotations,farLod,reset,rampSamples,survivor,attachedAfterDispose,remaining:scene.children.length};
   });
+  for (const peek of result.peeks) {
+    expect(peek.travel, JSON.stringify(peek)).toBeGreaterThan(1.5);
+    expect(peek.samples, JSON.stringify(peek)).toBeGreaterThan(peek.hz);
+    expect(peek.drift, JSON.stringify(peek)).toBeLessThan(.005);
+  }
+  expect(result.unsupportedWalkFrames).toBe(0);
   expect(result.settle.drift).toBeLessThan(.003);
   expect(result.settle.kneeTravel).toBeLessThan(.08);
   expect(result.settle.unsupported).toBe(0);
-  expect(result.settle.stopSteps).toBeGreaterThanOrEqual(1);
+  expect(result.settle.stopSteps).toBe(1);
   expect(result.settle.turnSteps).toBeGreaterThanOrEqual(2);
   expect(result.settle.idleLift).toBeLessThan(.003);
   for(const gait of result.forwardGaits) {

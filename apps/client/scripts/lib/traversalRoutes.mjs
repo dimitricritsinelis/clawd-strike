@@ -33,6 +33,9 @@ const WEST_GROUND_SOUTH_TO_NORTH = Object.freeze([
 const EAST_SOUTH_TO_NORTH = Object.freeze([
   A,
   waypoint("LINK_SOUTH_EAST", 42.5, 10.5),
+  // Stay in Dyers Alley until the southern junction. The old diagonal
+  // slid along the west wall, which now opens onto Copper Passage.
+  waypoint("DYERS_ALLEY", 49.5, 12),
   waypoint("DYERS_ALLEY", 49.5, 21),
   waypoint("COVERED_SOUK", 47, 40),
   waypoint("DYERS_DOGLEG", 49.5, 55),
@@ -54,6 +57,41 @@ const TERRACE_SOUTH_TO_NORTH = Object.freeze([
   waypoint("RUG_GATE", 27.5, 71),
   B,
 ]);
+
+// Cross both side gates on each loop. Keep waypoints at the elbows so
+// traversal tests exercise the openings without trying to cut the corner.
+const GARDEN_WEST = [
+  A, waypoint("LINK_SOUTH_WEST", 13.5, 10.5), waypoint("SERVICE_SOUTH", 6.5, 12),
+  waypoint("SERVICE_SOUTH", 6.5, 24.5), waypoint("ORANGE_GATE", -1, 24.5),
+  waypoint("BATH_STEPS", -7.4, 24.5), waypoint("BATH_COURT", -7.4, 40.5),
+  waypoint("BATH_ENTRY", 0.5, 40.5), waypoint("CARAVAN_COURT", 6.5, 40.5),
+  waypoint("SERVICE_NORTH", 6.5, 53.5), waypoint("PALM_SOUTH", 1, 53.5),
+  waypoint("PALM_COURT", -5, 53.5), waypoint("PALM_COURT", -5, 72.5),
+  waypoint("PALM_NORTH", 1, 72.5), waypoint("SERVICE_NORTH", 6.5, 72.5),
+  waypoint("SERVICE_NORTH", 6.5, 78.4), waypoint("LINK_NORTH_WEST", 13.5, 78.5), B,
+];
+const GARDEN_EAST = [
+  A, waypoint("LINK_SOUTH_EAST", 42.5, 10.5), waypoint("DYERS_ALLEY", 49.5, 12),
+  waypoint("DYERS_ALLEY", 49.5, 24.5), waypoint("INDIGO_GATE", 56, 24.5),
+  waypoint("INDIGO_YARD", 66.6, 24.5), waypoint("INDIGO_YARD", 66.6, 35.5),
+  waypoint("SOUK_ARCH", 56, 35.5), waypoint("COVERED_SOUK", 48.5, 35.5),
+  waypoint("DYERS_DOGLEG", 48.5, 52.5), waypoint("INDIGO_TURN", 60, 52.5),
+  waypoint("LOOM_ARCH", 60, 57.5), waypoint("LOOM_HALL", 60, 68),
+  waypoint("LOOM_ENTRY", 55, 68), waypoint("NORTH_COURT", 49, 68),
+  waypoint("NORTH_COURT", 49, 78), waypoint("LINK_NORTH_EAST", 42.5, 78.5), B,
+];
+const GARDEN_CROSS = [
+  A, waypoint("SPICE_STREET", 28, 28), waypoint("COPPER_WEST", 35.5, 28),
+  waypoint("COPPER_ROW", 40, 28), waypoint("COPPER_ROW", 40, 18),
+  waypoint("COPPER_EAST", 44, 18), waypoint("DYERS_ALLEY", 49.5, 18),
+  ...GARDEN_EAST.slice(3, 7), waypoint("DRYING_HALL", 66, 52.5),
+  waypoint("INDIGO_TURN", 60, 52.5), waypoint("DYERS_DOGLEG", 48.5, 52.5),
+  waypoint("COVERED_SOUK", 48.5, 41.5), waypoint("LINK_EAST_MID", 38.5, 41.5),
+  waypoint("FOUNTAIN_COURT", 28, 41.5), waypoint("LINK_WEST_MID", 17.5, 38.5),
+  waypoint("CARAVAN_COURT", 7, 40.5), waypoint("BATH_ENTRY", 0.5, 40.5),
+  waypoint("BATH_COURT", -7.5, 40.5), waypoint("GARDEN_ARCH", -7.5, 48),
+  ...GARDEN_WEST.slice(10),
+];
 
 function route(id, label, spawn, waypoints) {
   const authoredDistanceM = waypoints.slice(1).reduce((sum, current, index) => {
@@ -96,10 +134,7 @@ export const TRAVERSAL_ROUTES = Object.freeze([
     waypoint("CARAVAN_COURT", 8, 39),
   ]),
   route("east-mid-east-to-main", "East middle cross-link", "A", [
-    A,
-    EAST_SOUTH_TO_NORTH[1],
-    EAST_SOUTH_TO_NORTH[2],
-    EAST_SOUTH_TO_NORTH[3],
+    ...EAST_SOUTH_TO_NORTH.slice(0, 5),
     waypoint("LINK_EAST_MID", 38.5, 41.5),
     waypoint("FOUNTAIN_COURT", 28, 40),
   ]),
@@ -115,10 +150,16 @@ export const TRAVERSAL_ROUTES = Object.freeze([
     waypoint("LINK_EAST_UPPER", 37.5, 69.5),
     waypoint("NORTH_COURT", 47, 70),
   ]),
+  route("garden-west", "Bath and palm courts", "A", GARDEN_WEST),
+  reverseRoute("garden-west-return", "Palm and bath courts", GARDEN_WEST),
+  route("garden-east", "Indigo and loom gates", "A", GARDEN_EAST),
+  reverseRoute("garden-east-return", "Loom and indigo gates", GARDEN_EAST),
+  route("garden-cross", "Copper, drying hall and garden arch", "A", GARDEN_CROSS),
+  reverseRoute("garden-cross-return", "Garden arch, drying hall and copper", GARDEN_CROSS),
 ]);
 
 const ROUTES_BY_ID = new Map(TRAVERSAL_ROUTES.map((candidate) => [candidate.id, candidate]));
-export const CANONICAL_TRAVERSAL_ROUTE_COUNT = 12;
+export const CANONICAL_TRAVERSAL_ROUTE_COUNT = 18;
 const TRAVERSAL_ROUTE_IDS = Object.freeze(TRAVERSAL_ROUTES.map((route) => route.id));
 export const COMPLETION_ROUTE_IDS = Object.freeze([
   "main-a-to-b",

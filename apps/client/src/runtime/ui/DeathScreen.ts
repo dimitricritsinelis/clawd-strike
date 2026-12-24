@@ -1,9 +1,4 @@
 import { SANS_FONT } from "../../shared/uiFonts";
-import {
-  formatSharedChampionMode,
-  formatSharedChampionScore,
-  type SharedChampionSnapshot,
-} from "../../../../shared/highScore";
 
 const FADE_IN_S = 0.5;
 
@@ -15,7 +10,6 @@ function normalizeScore(value: number): number {
 export type DeathScreenSummary = {
   playerName: string;
   finalScore: number;
-  bestScore: number;
   waveReached?: number;
   wavesCleared?: number;
   kills?: number;
@@ -35,10 +29,6 @@ export class DeathScreen {
   private readonly youDiedEl: HTMLDivElement;
   private readonly subtitleEl: HTMLDivElement;
   private readonly finalScoreEl: HTMLDivElement;
-  private readonly sessionBestEl: HTMLDivElement;
-  private readonly sharedChampionNameEl: HTMLDivElement;
-  private readonly sharedChampionScoreEl: HTMLDivElement;
-  private readonly sharedChampionModeEl: HTMLDivElement;
   private readonly playAgainBtn: HTMLButtonElement;
   private readonly countdownEl: HTMLDivElement;
   private readonly runStatsEl: HTMLDivElement;
@@ -48,10 +38,6 @@ export class DeathScreen {
   private visible = false;
   private fadeTimerS = 0;
   private respawnTimerS = 0;
-  private sharedChampionSnapshot: SharedChampionSnapshot = {
-    status: "loading",
-    champion: null,
-  };
 
   /** Called by bootstrap when the screen should restart the run. */
   onRespawn: (() => void) | null = null;
@@ -73,13 +59,15 @@ export class DeathScreen {
     this.root.style.flexDirection = "column";
     this.root.style.alignItems = "center";
     this.root.style.justifyContent = "center";
+    this.root.style.textAlign = "center";
+    this.root.style.paddingInline = "16px";
     this.root.style.pointerEvents = "none";
     this.root.style.opacity = "0";
     this.root.style.userSelect = "none";
 
     this.youDiedEl = document.createElement("div");
     this.youDiedEl.style.fontFamily = SANS_FONT;
-    this.youDiedEl.style.fontSize = "72px";
+    this.youDiedEl.style.fontSize = "clamp(38px, 14vw, 72px)";
     this.youDiedEl.style.fontWeight = "780";
     this.youDiedEl.style.letterSpacing = "0.08em";
     this.youDiedEl.style.color = "#cc2222";
@@ -107,21 +95,10 @@ export class DeathScreen {
     this.finalScoreEl.style.textTransform = "uppercase";
     this.finalScoreEl.textContent = "Final Score 0";
 
-    this.sessionBestEl = document.createElement("div");
-    this.sessionBestEl.style.fontFamily = SANS_FONT;
-    this.sessionBestEl.style.fontSize = "16px";
-    this.sessionBestEl.style.fontWeight = "600";
-    this.sessionBestEl.style.color = "rgba(190, 210, 236, 0.85)";
-    this.sessionBestEl.style.marginTop = "7px";
-    this.sessionBestEl.style.letterSpacing = "0.06em";
-    this.sessionBestEl.style.textTransform = "uppercase";
-    this.sessionBestEl.textContent = "Session Best 0";
-
     this.runStatsEl = document.createElement("div");
     Object.assign(this.runStatsEl.style, {
       marginTop: "14px",
       maxWidth: "560px",
-      textAlign: "center",
       fontFamily: SANS_FONT,
       fontSize: "14px",
       fontWeight: "600",
@@ -131,78 +108,6 @@ export class DeathScreen {
       color: "rgba(205, 220, 240, 0.78)",
     });
     this.runStatsEl.textContent = "";
-
-    const championBlock = document.createElement("div");
-    Object.assign(championBlock.style, {
-      display: "grid",
-      gap: "6px",
-      justifyItems: "center",
-      marginTop: "14px",
-      padding: "14px 18px 12px",
-      minWidth: "320px",
-      borderRadius: "16px",
-      border: "1px solid rgba(255, 214, 161, 0.18)",
-      background: "rgba(22, 13, 7, 0.52)",
-      boxSizing: "border-box",
-    });
-
-    const championKicker = document.createElement("div");
-    championKicker.textContent = "WORLD CHAMPION";
-    Object.assign(championKicker.style, {
-      fontFamily: SANS_FONT,
-      fontSize: "11px",
-      fontWeight: "700",
-      letterSpacing: "0.18em",
-      textTransform: "uppercase",
-      color: "rgba(227, 207, 179, 0.7)",
-    });
-
-    this.sharedChampionNameEl = document.createElement("div");
-    this.sharedChampionNameEl.dataset.testid = "death-world-champion-name";
-    Object.assign(this.sharedChampionNameEl.style, {
-      fontFamily: SANS_FONT,
-      fontSize: "24px",
-      fontWeight: "760",
-      letterSpacing: "0.08em",
-      textTransform: "uppercase",
-      color: "rgba(248, 243, 235, 0.96)",
-    });
-
-    const championMeta = document.createElement("div");
-    Object.assign(championMeta.style, {
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: "10px",
-    });
-
-    this.sharedChampionScoreEl = document.createElement("div");
-    this.sharedChampionScoreEl.dataset.testid = "death-world-champion-score";
-    Object.assign(this.sharedChampionScoreEl.style, {
-      fontFamily: SANS_FONT,
-      fontSize: "18px",
-      fontWeight: "700",
-      letterSpacing: "0.05em",
-      color: "#ffd38a",
-    });
-
-    this.sharedChampionModeEl = document.createElement("div");
-    this.sharedChampionModeEl.dataset.testid = "death-world-champion-mode";
-    Object.assign(this.sharedChampionModeEl.style, {
-      padding: "4px 10px",
-      borderRadius: "999px",
-      border: "1px solid rgba(255, 214, 161, 0.24)",
-      background: "rgba(255, 214, 161, 0.12)",
-      fontFamily: SANS_FONT,
-      fontSize: "10px",
-      fontWeight: "700",
-      letterSpacing: "0.16em",
-      textTransform: "uppercase",
-      color: "rgba(255, 232, 200, 0.92)",
-    });
-    championMeta.append(this.sharedChampionScoreEl, this.sharedChampionModeEl);
-
-    championBlock.append(championKicker, this.sharedChampionNameEl, championMeta);
 
     this.playAgainBtn = document.createElement("button");
     this.playAgainBtn.type = "button";
@@ -245,9 +150,7 @@ export class DeathScreen {
       this.youDiedEl,
       this.subtitleEl,
       this.finalScoreEl,
-      this.sessionBestEl,
       this.runStatsEl,
-      championBlock,
       this.playAgainBtn,
       this.countdownEl,
     );
@@ -258,13 +161,6 @@ export class DeathScreen {
       if (!this.visible || !this.restartOnBackdropClick) return;
       this.triggerRespawn();
     });
-
-    this.renderSharedChampion();
-  }
-
-  setSharedChampion(snapshot: SharedChampionSnapshot): void {
-    this.sharedChampionSnapshot = snapshot;
-    this.renderSharedChampion();
   }
 
   show(summary?: Partial<DeathScreenSummary>): void {
@@ -282,9 +178,7 @@ export class DeathScreen {
       ? `${summary.playerName.toUpperCase()} ELIMINATED`
       : "Run ended";
     const finalScore = normalizeScore(summary?.finalScore ?? 0);
-    const bestScore = normalizeScore(summary?.bestScore ?? 0);
     this.finalScoreEl.textContent = `Final Score ${this.formatScore(finalScore)}`;
-    this.sessionBestEl.textContent = `Session Best ${this.formatScore(bestScore)}`;
     const statParts: string[] = [];
     if (typeof summary?.waveReached === "number") statParts.push(`Wave ${Math.max(1, Math.floor(summary.waveReached))}`);
     if (typeof summary?.wavesCleared === "number") statParts.push(`${Math.max(0, Math.floor(summary.wavesCleared))} cleared`);
@@ -294,7 +188,6 @@ export class DeathScreen {
     if (typeof summary?.activeTimeS === "number") statParts.push(this.formatActiveTime(summary.activeTimeS));
     this.runStatsEl.textContent = statParts.join("  •  ");
     this.runStatsEl.style.display = statParts.length > 0 ? "block" : "none";
-    this.renderSharedChampion();
   }
 
   hide(): void {
@@ -327,36 +220,6 @@ export class DeathScreen {
 
   dispose(): void {
     this.root.remove();
-  }
-
-  private renderSharedChampion(): void {
-    const snapshot = this.sharedChampionSnapshot;
-    const champion = snapshot.champion;
-
-    if (snapshot.status === "unavailable") {
-      this.sharedChampionNameEl.textContent = "Champion unavailable";
-      this.sharedChampionScoreEl.textContent = "--";
-      this.sharedChampionModeEl.textContent = "OFFLINE";
-      return;
-    }
-
-    if (champion) {
-      this.sharedChampionNameEl.textContent = champion.holderName.toUpperCase();
-      this.sharedChampionScoreEl.textContent = formatSharedChampionScore(champion.score);
-      this.sharedChampionModeEl.textContent = formatSharedChampionMode(champion.controlMode);
-      return;
-    }
-
-    if (snapshot.status === "loading" || snapshot.status === "idle") {
-      this.sharedChampionNameEl.textContent = "Loading champion";
-      this.sharedChampionScoreEl.textContent = "--";
-      this.sharedChampionModeEl.textContent = "SYNC";
-      return;
-    }
-
-    this.sharedChampionNameEl.textContent = "No champion yet";
-    this.sharedChampionScoreEl.textContent = "--";
-    this.sharedChampionModeEl.textContent = "OPEN";
   }
 
   private triggerRespawn(): void {

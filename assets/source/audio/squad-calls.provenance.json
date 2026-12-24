@@ -1,0 +1,975 @@
+{
+  "file": "apps/client/public/assets/audio/squad/calls.mp3",
+  "sha256": "472969fb8531793e05e9a49bd04adba96fc248882cfe6044b021866865a8a244",
+  "bytes": 442080,
+  "model": "https://huggingface.co/mlx-community/VoxCPM2-4bit/tree/dc9e5c187858da5f4a13dc4c247e297339216381",
+  "licenseEvidence": "Apache-2.0 model per pinned Hugging Face model card. Only synthesized dialogue is shipped.",
+  "author": "Original Clawd Strike English squad dialogue. Both references are original synthetic voices. No performer or other game audio was used.",
+  "format": "MPEG Layer III, mono, 24 kHz",
+  "generation": "mlx-audio 0.6.12, VoxCPM2 on Apple Silicon. Scene IDs a1 through d6 are the approved audition cuts. A = Easygoing and G = Rough and Ready. Reference audio r, continuation p, b uses opposite reference with the assigned continuation. i adds a vocal direction, a adds an Arabic lead-in trimmed from output. 9 inference steps and CFG 2.15.",
+  "processing": "Resample 48 kHz takes to 24 kHz. Use listed windows, trimming 3.26 to 3.41 seconds inside b3. Edge fades, 120 to 8800 Hz bandpass, RMS normalization and soft saturation. Bake short damped reflections in mono. Pad each slot with 40 and 55 ms silence for MP3 alignment. Spatial filtering and direction in WeaponAudio.ts.",
+  "references": {
+    "A": {
+      "text": "يا هلا يا صاحبي! ... I’m with you, my friend. ... Stay close! ... COVER ME!",
+      "direction": "An adult Jordanian man speaking native Arabic. Early thirties, a friendly open mid-range voice, a little breath and grit, relaxed and natural, with a strong native Arabic accent in English. His voice lifts into a loud warm encouraging shout like he is cheering on a teammate.",
+      "seed": 222,
+      "sha256": "ccc79f27dbbd0f345660acafa5452d2d3594aab45b45158cf6ca37766d63eac1"
+    },
+    "G": {
+      "text": "يا هلا يا صاحبي! ... Hey, my friend! ... I’ve got you. ... Stay close! ... Cover me!",
+      "direction": "A Jordanian man speaking Arabic and accented English. Smooth young baritone with an easy smile. Warm and reassuring, he is speaking in a normal voice, light and informal. High quality studio audio.",
+      "seed": 955,
+      "sha256": "8f6264ec10480102bdb873d23dde13ed78a514a8d7d32789b9ae10858552a85b"
+    }
+  },
+  "takes": {
+    "j1": {
+      "actor": "G",
+      "text": "Get down! ... Not for long! ... NOW! NOW! NOW!",
+      "mode": "rpb",
+      "seed": 198
+    },
+    "j2": {
+      "actor": "A",
+      "text": "One at the gate! ... I’ll take left! ... Still with me?",
+      "mode": "rpb",
+      "seed": 199
+    },
+    "j3": {
+      "actor": "G",
+      "text": "He’s running! ... Right’s mine! ... Always, brother!",
+      "mode": "rpb",
+      "seed": 200
+    },
+    "k0": {
+      "actor": "A",
+      "text": "Taking fire! ... I’m pinned! ... Say when!",
+      "mode": "ria",
+      "seed": 115
+    },
+    "k1": {
+      "actor": "G",
+      "text": "Get down! ... Not for long! ... NOW! NOW! NOW!",
+      "mode": "ria",
+      "seed": 116
+    },
+    "k4": {
+      "actor": "A",
+      "text": "Enemy spotted! ... Moving up! ... I’ve got you!",
+      "mode": "ria",
+      "seed": 119
+    },
+    "t00": {
+      "actor": "A",
+      "text": "Open fire! ... Keep firing! ... Going around! ... Cut him off!",
+      "mode": "ria",
+      "seed": 1242
+    },
+    "t01": {
+      "actor": "G",
+      "text": "I see him! ... Move, move! ... Flanking! ... Reloading!",
+      "mode": "ria",
+      "seed": 1243
+    },
+    "t02": {
+      "actor": "A",
+      "text": "Reloading! ... Changing mag! ... No visual! ... Check the stalls!",
+      "mode": "ria",
+      "seed": 1244
+    },
+    "t03": {
+      "actor": "G",
+      "text": "Lost him! ... Where’d he go? ... I’m hit! ... Taking fire!",
+      "mode": "ria",
+      "seed": 1245
+    },
+    "t04": {
+      "actor": "A",
+      "text": "Man down! ... We lost one! ... Check the corners! ... Spread out!",
+      "mode": "ria",
+      "seed": 1246
+    },
+    "t05": {
+      "actor": "G",
+      "text": "Man down! ... We lost one! ... Check the corners! ... Spread out!",
+      "mode": "ria",
+      "seed": 1247
+    },
+    "t09": {
+      "actor": "A",
+      "text": "Right’s mine! ... Which side? ... Get down! ... Always, brother!",
+      "mode": "ria",
+      "seed": 1251
+    },
+    "u05": {
+      "actor": "G",
+      "text": "Man down! ... We lost one! ... Check the corners! ... Spread out!",
+      "mode": "rp",
+      "seed": 1548
+    },
+    "u06": {
+      "actor": "G",
+      "text": "At the fountain! ... Left arch! Left arch! ... One at the gate!",
+      "mode": "rp",
+      "seed": 1549
+    },
+    "u07": {
+      "actor": "A",
+      "text": "He’s running! ... Cover me! ... Stay close! ... I’ve got you!",
+      "mode": "rp",
+      "seed": 1550
+    },
+    "u08": {
+      "actor": "G",
+      "text": "Cover me! ... I’ve got you! ... Say when! ... Stay close!",
+      "mode": "rp",
+      "seed": 1551
+    },
+    "x0": {
+      "actor": "G",
+      "text": "Enemy spotted! ... Pin him down! ... I’m dry, cover me!",
+      "mode": "ria",
+      "seed": 1242
+    },
+    "x1": {
+      "actor": "A",
+      "text": "Eyes on! ... Moving up! ... I’ve got you!",
+      "mode": "ria",
+      "seed": 1243
+    },
+    "x2": {
+      "actor": "A",
+      "text": "At the fountain! ... Left arch! Left arch! ... Lost him!",
+      "mode": "ria",
+      "seed": 1244
+    },
+    "x3": {
+      "actor": "G",
+      "text": "Which side? ... Cut him off! ... Check the stalls!",
+      "mode": "ria",
+      "seed": 1245
+    },
+    "y0": {
+      "actor": "G",
+      "text": "Enemy spotted! ... Pin him down! ... I’m dry, cover me!",
+      "mode": "rp",
+      "seed": 1543
+    }
+  },
+  "clips": [
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "contact",
+      "line": "Enemy spotted!",
+      "offsetMs": 0,
+      "durationMs": 1157,
+      "take": "k4",
+      "sourceSha256": "cc95e9ae5496f3c0f188260736f07b596e9a3384dc6ba51609585f271c0b9fc4",
+      "window": [
+        1.26,
+        2.22
+      ]
+    },
+    {
+      "id": "a2",
+      "actor": "A",
+      "cue": "contact",
+      "line": "Eyes on!",
+      "offsetMs": 1157,
+      "durationMs": 943,
+      "take": "x1",
+      "sourceSha256": "c079c83094ff471f66a167c11bfd6432e86f2affd8afb510ad1bc2e50d97eba6",
+      "window": [
+        2.25,
+        3.0
+      ]
+    },
+    {
+      "id": "a1",
+      "actor": "G",
+      "cue": "contact",
+      "line": "Enemy spotted!",
+      "offsetMs": 2100,
+      "durationMs": 1311,
+      "take": "x0",
+      "sourceSha256": "d2826da1e9da5d64bdef044797ba01088c5e84707e72c454056fe98b7be9c401",
+      "window": [
+        1.29,
+        2.38
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "contact",
+      "line": "I see him!",
+      "offsetMs": 3411,
+      "durationMs": 1149,
+      "take": "t01",
+      "sourceSha256": "ff9506b911b65bddec2e32b9ede6a4bd16745954803e9dd7973044adc1d1e2cc",
+      "window": [
+        1.44,
+        2.38
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "fire",
+      "line": "Open fire!",
+      "offsetMs": 4560,
+      "durationMs": 1141,
+      "take": "t00",
+      "sourceSha256": "cce18ba4dbb862a2d32067c433aed426ba34dc06a53b656646759db98a5282c8",
+      "window": [
+        1.37,
+        2.32
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "fire",
+      "line": "Keep firing!",
+      "offsetMs": 5701,
+      "durationMs": 1043,
+      "take": "t00",
+      "sourceSha256": "cce18ba4dbb862a2d32067c433aed426ba34dc06a53b656646759db98a5282c8",
+      "window": [
+        2.4,
+        3.28
+      ]
+    },
+    {
+      "id": "a3",
+      "actor": "G",
+      "cue": "fire",
+      "line": "Pin him down!",
+      "offsetMs": 6744,
+      "durationMs": 1156,
+      "take": "x0",
+      "sourceSha256": "d2826da1e9da5d64bdef044797ba01088c5e84707e72c454056fe98b7be9c401",
+      "window": [
+        2.45,
+        3.39
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "fire",
+      "line": "Pin him down!",
+      "offsetMs": 7900,
+      "durationMs": 1048,
+      "take": "y0",
+      "sourceSha256": "962c4eac78307789fa0e31e738278fced1d942e5c1fe7e67e68b877727c19385",
+      "window": [
+        1.01,
+        1.84
+      ]
+    },
+    {
+      "id": "a4",
+      "actor": "A",
+      "cue": "push",
+      "line": "Moving up!",
+      "offsetMs": 8948,
+      "durationMs": 802,
+      "take": "k4",
+      "sourceSha256": "cc95e9ae5496f3c0f188260736f07b596e9a3384dc6ba51609585f271c0b9fc4",
+      "window": [
+        2.42,
+        3.01
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "push",
+      "line": "Stay close!",
+      "offsetMs": 9750,
+      "durationMs": 1176,
+      "take": "u07",
+      "sourceSha256": "9b0b5b4179b052da53b86f43cbcff361a07896957d88645fd43a19a70c68b954",
+      "window": [
+        2.92,
+        3.91
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "push",
+      "line": "Move, move!",
+      "offsetMs": 10926,
+      "durationMs": 1231,
+      "take": "t01",
+      "sourceSha256": "ff9506b911b65bddec2e32b9ede6a4bd16745954803e9dd7973044adc1d1e2cc",
+      "window": [
+        2.41,
+        3.46
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "push",
+      "line": "Stay close!",
+      "offsetMs": 12157,
+      "durationMs": 1171,
+      "take": "u08",
+      "sourceSha256": "d9c7f2a1962ef53a6e6db8ec94ec5caf30a3f06e44fe456657d35e30490018a7",
+      "window": [
+        2.84,
+        3.83
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "flank",
+      "line": "Going around!",
+      "offsetMs": 13328,
+      "durationMs": 1085,
+      "take": "t00",
+      "sourceSha256": "cce18ba4dbb862a2d32067c433aed426ba34dc06a53b656646759db98a5282c8",
+      "window": [
+        3.45,
+        4.36
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "flank",
+      "line": "Cut him off!",
+      "offsetMs": 14413,
+      "durationMs": 1183,
+      "take": "t00",
+      "sourceSha256": "cce18ba4dbb862a2d32067c433aed426ba34dc06a53b656646759db98a5282c8",
+      "window": [
+        4.37,
+        5.35
+      ]
+    },
+    {
+      "id": "b4",
+      "actor": "G",
+      "cue": "flank",
+      "line": "Cut him off!",
+      "offsetMs": 15596,
+      "durationMs": 1047,
+      "take": "x3",
+      "sourceSha256": "af05ac1986aefe78d609af81f9b8673f5d72fa5f5a5398c705c5c041d16a0411",
+      "window": [
+        2.28,
+        3.15
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "flank",
+      "line": "Flanking!",
+      "offsetMs": 16643,
+      "durationMs": 933,
+      "take": "t01",
+      "sourceSha256": "ff9506b911b65bddec2e32b9ede6a4bd16745954803e9dd7973044adc1d1e2cc",
+      "window": [
+        3.49,
+        4.24
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "reload",
+      "line": "Reloading!",
+      "offsetMs": 17576,
+      "durationMs": 992,
+      "take": "t02",
+      "sourceSha256": "5fc332822425de134eff050fcffcfe62ce52e8bc568359c56a77487600677b82",
+      "window": [
+        1.31,
+        2.14
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "reload",
+      "line": "Changing mag!",
+      "offsetMs": 18568,
+      "durationMs": 1093,
+      "take": "t02",
+      "sourceSha256": "5fc332822425de134eff050fcffcfe62ce52e8bc568359c56a77487600677b82",
+      "window": [
+        2.32,
+        3.23
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "reload",
+      "line": "Reloading!",
+      "offsetMs": 19661,
+      "durationMs": 1229,
+      "take": "t01",
+      "sourceSha256": "ff9506b911b65bddec2e32b9ede6a4bd16745954803e9dd7973044adc1d1e2cc",
+      "window": [
+        4.23,
+        5.27
+      ]
+    },
+    {
+      "id": "a5",
+      "actor": "G",
+      "cue": "dry",
+      "line": "I’m dry! Cover me!",
+      "offsetMs": 20890,
+      "durationMs": 1646,
+      "take": "x0",
+      "sourceSha256": "d2826da1e9da5d64bdef044797ba01088c5e84707e72c454056fe98b7be9c401",
+      "window": [
+        3.42,
+        4.86
+      ]
+    },
+    {
+      "id": "b5",
+      "actor": "A",
+      "cue": "lost",
+      "line": "Lost him!",
+      "offsetMs": 22536,
+      "durationMs": 1101,
+      "take": "x2",
+      "sourceSha256": "2d5a276060dd1cb48139e5079193a3d7b0aff2d82185b65465aa98821fa744b4",
+      "window": [
+        4.2,
+        5.08
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "lost",
+      "line": "No visual!",
+      "offsetMs": 23637,
+      "durationMs": 1034,
+      "take": "t02",
+      "sourceSha256": "5fc332822425de134eff050fcffcfe62ce52e8bc568359c56a77487600677b82",
+      "window": [
+        3.53,
+        4.36
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "lost",
+      "line": "Lost him!",
+      "offsetMs": 24671,
+      "durationMs": 1001,
+      "take": "t03",
+      "sourceSha256": "d8d0f161ec7d3e2af2d56cc10ebfba10eadaed45a8364ef1932953d20f9a102b",
+      "window": [
+        1.32,
+        2.12
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "lost",
+      "line": "Where’d he go?",
+      "offsetMs": 25672,
+      "durationMs": 1097,
+      "take": "t03",
+      "sourceSha256": "d8d0f161ec7d3e2af2d56cc10ebfba10eadaed45a8364ef1932953d20f9a102b",
+      "window": [
+        2.18,
+        3.08
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "down",
+      "line": "Man down!",
+      "offsetMs": 26769,
+      "durationMs": 1105,
+      "take": "t04",
+      "sourceSha256": "9b1647fe12588f91019dc9a77642a7d20d182797380fb23c9434cf747f679215",
+      "window": [
+        1.43,
+        2.38
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "down",
+      "line": "We lost one!",
+      "offsetMs": 27874,
+      "durationMs": 1160,
+      "take": "t04",
+      "sourceSha256": "9b1647fe12588f91019dc9a77642a7d20d182797380fb23c9434cf747f679215",
+      "window": [
+        2.52,
+        3.52
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "down",
+      "line": "Man down!",
+      "offsetMs": 29034,
+      "durationMs": 1015,
+      "take": "u05",
+      "sourceSha256": "f477015b05bfcd59e44db5a47c580a2fc5a9e9a849c1bc64e0a760222df86714",
+      "window": [
+        0.16,
+        0.99
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "down",
+      "line": "We lost one!",
+      "offsetMs": 30049,
+      "durationMs": 1058,
+      "take": "u05",
+      "sourceSha256": "f477015b05bfcd59e44db5a47c580a2fc5a9e9a849c1bc64e0a760222df86714",
+      "window": [
+        1.1,
+        1.96
+      ]
+    },
+    {
+      "id": "c1",
+      "actor": "A",
+      "cue": "pressure",
+      "line": "Taking fire!",
+      "offsetMs": 31107,
+      "durationMs": 1125,
+      "take": "k0",
+      "sourceSha256": "890960a7710df6ff3f980572748a1c1c1328586c4f4372a91e7c34ce21e8c8cd",
+      "window": [
+        1.38,
+        2.33
+      ]
+    },
+    {
+      "id": "c3",
+      "actor": "A",
+      "cue": "pressure",
+      "line": "I’m pinned!",
+      "offsetMs": 32232,
+      "durationMs": 974,
+      "take": "k0",
+      "sourceSha256": "890960a7710df6ff3f980572748a1c1c1328586c4f4372a91e7c34ce21e8c8cd",
+      "window": [
+        2.56,
+        3.38
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "pressure",
+      "line": "I’m hit!",
+      "offsetMs": 33206,
+      "durationMs": 1001,
+      "take": "t03",
+      "sourceSha256": "d8d0f161ec7d3e2af2d56cc10ebfba10eadaed45a8364ef1932953d20f9a102b",
+      "window": [
+        3.2,
+        4.0
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "pressure",
+      "line": "Taking fire!",
+      "offsetMs": 34207,
+      "durationMs": 1250,
+      "take": "t03",
+      "sourceSha256": "d8d0f161ec7d3e2af2d56cc10ebfba10eadaed45a8364ef1932953d20f9a102b",
+      "window": [
+        4.2,
+        5.26
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "search",
+      "line": "Check the corners!",
+      "offsetMs": 35457,
+      "durationMs": 1384,
+      "take": "t04",
+      "sourceSha256": "9b1647fe12588f91019dc9a77642a7d20d182797380fb23c9434cf747f679215",
+      "window": [
+        3.77,
+        4.97
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "search",
+      "line": "Spread out!",
+      "offsetMs": 36841,
+      "durationMs": 1055,
+      "take": "t04",
+      "sourceSha256": "9b1647fe12588f91019dc9a77642a7d20d182797380fb23c9434cf747f679215",
+      "window": [
+        5.06,
+        5.91
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "search",
+      "line": "Check the corners!",
+      "offsetMs": 37896,
+      "durationMs": 1527,
+      "take": "t05",
+      "sourceSha256": "8bd6ec11fbe5759b0f92121535d5b4f1d2aa46f758b97dffccb8f4e2fc11983e",
+      "window": [
+        3.75,
+        5.1
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "search",
+      "line": "Spread out!",
+      "offsetMs": 39423,
+      "durationMs": 1205,
+      "take": "t05",
+      "sourceSha256": "8bd6ec11fbe5759b0f92121535d5b4f1d2aa46f758b97dffccb8f4e2fc11983e",
+      "window": [
+        5.18,
+        6.22
+      ]
+    },
+    {
+      "id": "b1",
+      "actor": "A",
+      "cue": "fountain",
+      "line": "At the fountain!",
+      "offsetMs": 40628,
+      "durationMs": 1288,
+      "take": "x2",
+      "sourceSha256": "2d5a276060dd1cb48139e5079193a3d7b0aff2d82185b65465aa98821fa744b4",
+      "window": [
+        1.03,
+        2.09
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "fountain",
+      "line": "At the fountain!",
+      "offsetMs": 41916,
+      "durationMs": 1074,
+      "take": "u06",
+      "sourceSha256": "3fb608b808126b925c49592f59f6d5528ee22b9b17e15aec201993ddc7e35196",
+      "window": [
+        0.0,
+        0.85
+      ]
+    },
+    {
+      "id": "d1",
+      "actor": "A",
+      "cue": "gate",
+      "line": "One at the gate!",
+      "offsetMs": 42990,
+      "durationMs": 1193,
+      "take": "j2",
+      "sourceSha256": "adcd7a986c9f9b56113c73933b4fe5cf48ea913a70590849f1ea301fc5988321",
+      "window": [
+        0.34,
+        1.31
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "gate",
+      "line": "One at the gate!",
+      "offsetMs": 44183,
+      "durationMs": 1156,
+      "take": "u06",
+      "sourceSha256": "3fb608b808126b925c49592f59f6d5528ee22b9b17e15aec201993ddc7e35196",
+      "window": [
+        2.54,
+        3.51
+      ]
+    },
+    {
+      "id": "b3",
+      "actor": "A",
+      "cue": "leftArch",
+      "line": "Left arch! Left arch!",
+      "offsetMs": 45339,
+      "durationMs": 1832,
+      "take": "x2",
+      "sourceSha256": "2d5a276060dd1cb48139e5079193a3d7b0aff2d82185b65465aa98821fa744b4",
+      "window": [
+        2.38,
+        4.18
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "leftArch",
+      "line": "Left arch! Left arch!",
+      "offsetMs": 47171,
+      "durationMs": 1852,
+      "take": "u06",
+      "sourceSha256": "3fb608b808126b925c49592f59f6d5528ee22b9b17e15aec201993ddc7e35196",
+      "window": [
+        0.87,
+        2.53
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "stalls",
+      "line": "Check the stalls!",
+      "offsetMs": 49023,
+      "durationMs": 1247,
+      "take": "t02",
+      "sourceSha256": "5fc332822425de134eff050fcffcfe62ce52e8bc568359c56a77487600677b82",
+      "window": [
+        4.38,
+        5.43
+      ]
+    },
+    {
+      "id": "b6",
+      "actor": "G",
+      "cue": "stalls",
+      "line": "Check the stalls!",
+      "offsetMs": 50270,
+      "durationMs": 1287,
+      "take": "x3",
+      "sourceSha256": "af05ac1986aefe78d609af81f9b8673f5d72fa5f5a5398c705c5c041d16a0411",
+      "window": [
+        3.25,
+        4.31
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "running",
+      "line": "He’s running!",
+      "offsetMs": 51557,
+      "durationMs": 1067,
+      "take": "u07",
+      "sourceSha256": "9b0b5b4179b052da53b86f43cbcff361a07896957d88645fd43a19a70c68b954",
+      "window": [
+        0.49,
+        1.36
+      ]
+    },
+    {
+      "id": "d2",
+      "actor": "G",
+      "cue": "running",
+      "line": "He’s running!",
+      "offsetMs": 52624,
+      "durationMs": 1097,
+      "take": "j3",
+      "sourceSha256": "9315b0af40a8814d02e3608fd2d77a903d7b6e87b7e5ad6b1dcf8fea385578c9",
+      "window": [
+        0.11,
+        1.02
+      ]
+    },
+    {
+      "id": "a6",
+      "actor": "A",
+      "cue": "covering",
+      "line": "I’ve got you!",
+      "offsetMs": 53721,
+      "durationMs": 980,
+      "take": "x1",
+      "sourceSha256": "c079c83094ff471f66a167c11bfd6432e86f2affd8afb510ad1bc2e50d97eba6",
+      "window": [
+        4.48,
+        5.28
+      ]
+    },
+    {
+      "id": null,
+      "actor": "G",
+      "cue": "covering",
+      "line": "I’ve got you!",
+      "offsetMs": 54701,
+      "durationMs": 1074,
+      "take": "u08",
+      "sourceSha256": "d9c7f2a1962ef53a6e6db8ec94ec5caf30a3f06e44fe456657d35e30490018a7",
+      "window": [
+        1.09,
+        2.0
+      ]
+    },
+    {
+      "id": null,
+      "actor": "A",
+      "cue": "whichSide",
+      "line": "Which side?",
+      "offsetMs": 55775,
+      "durationMs": 948,
+      "take": "t09",
+      "sourceSha256": "e3a739a32b8397ba8135e1b7ed81b4d0d8e8e789e6dc908a1cfd90b61d9251ad",
+      "window": [
+        2.39,
+        3.14
+      ]
+    },
+    {
+      "id": "b2",
+      "actor": "G",
+      "cue": "whichSide",
+      "line": "Which side?",
+      "offsetMs": 56723,
+      "durationMs": 988,
+      "take": "x3",
+      "sourceSha256": "af05ac1986aefe78d609af81f9b8673f5d72fa5f5a5398c705c5c041d16a0411",
+      "window": [
+        1.34,
+        2.11
+      ]
+    },
+    {
+      "id": "d3",
+      "actor": "A",
+      "cue": "takeLeft",
+      "line": "I’ll take left!",
+      "offsetMs": 57711,
+      "durationMs": 1253,
+      "take": "j2",
+      "sourceSha256": "adcd7a986c9f9b56113c73933b4fe5cf48ea913a70590849f1ea301fc5988321",
+      "window": [
+        1.58,
+        2.65
+      ]
+    },
+    {
+      "id": "d4",
+      "actor": "G",
+      "cue": "rightMine",
+      "line": "Right’s mine!",
+      "offsetMs": 58964,
+      "durationMs": 1137,
+      "take": "j3",
+      "sourceSha256": "9315b0af40a8814d02e3608fd2d77a903d7b6e87b7e5ad6b1dcf8fea385578c9",
+      "window": [
+        1.1,
+        2.06
+      ]
+    },
+    {
+      "id": "d5",
+      "actor": "A",
+      "cue": "stillWithMe",
+      "line": "Still with me?",
+      "offsetMs": 60101,
+      "durationMs": 1120,
+      "take": "j2",
+      "sourceSha256": "adcd7a986c9f9b56113c73933b4fe5cf48ea913a70590849f1ea301fc5988321",
+      "window": [
+        3.2,
+        4.16
+      ]
+    },
+    {
+      "id": "d6",
+      "actor": "G",
+      "cue": "always",
+      "line": "Always, brother!",
+      "offsetMs": 61221,
+      "durationMs": 1421,
+      "take": "j3",
+      "sourceSha256": "9315b0af40a8814d02e3608fd2d77a903d7b6e87b7e5ad6b1dcf8fea385578c9",
+      "window": [
+        2.14,
+        3.36
+      ]
+    },
+    {
+      "id": "c5",
+      "actor": "A",
+      "cue": "sayWhen",
+      "line": "Say when!",
+      "offsetMs": 62642,
+      "durationMs": 945,
+      "take": "k0",
+      "sourceSha256": "890960a7710df6ff3f980572748a1c1c1328586c4f4372a91e7c34ce21e8c8cd",
+      "window": [
+        3.52,
+        4.32
+      ]
+    },
+    {
+      "id": "c6",
+      "actor": "G",
+      "cue": "now",
+      "line": "Now! Now! Now!",
+      "offsetMs": 63587,
+      "durationMs": 1613,
+      "take": "k1",
+      "sourceSha256": "9471e8321f712bf22cdd4c7e091c9673bb9c1ed3db7983c8361629910ea0415e",
+      "window": [
+        2.53,
+        3.96
+      ]
+    },
+    {
+      "id": "c2",
+      "actor": "G",
+      "cue": "getDown",
+      "line": "Get down!",
+      "offsetMs": 65200,
+      "durationMs": 935,
+      "take": "j1",
+      "sourceSha256": "ec8b114b116b5e7e0c9da0e1da8940b245509b2505cff32e753cd899896f3a6c",
+      "window": [
+        0.16,
+        0.91
+      ]
+    },
+    {
+      "id": "c4",
+      "actor": "G",
+      "cue": "notForLong",
+      "line": "Not for long!",
+      "offsetMs": 66135,
+      "durationMs": 1134,
+      "take": "j1",
+      "sourceSha256": "ec8b114b116b5e7e0c9da0e1da8940b245509b2505cff32e753cd899896f3a6c",
+      "window": [
+        0.93,
+        1.87
+      ]
+    }
+  ],
+  "direction": "A native Arabic speaker projecting strong, clipped English shouts with an unmistakable Arabic accent to his friend across the courtyard. Forceful energetic voice, rapid fire words. Every order is an urgent yell.",
+  "prefix": "يلا يا صاحبي! ... "
+}

@@ -1,6 +1,9 @@
+import { yieldForInput } from "../map/world/sceneBuild";
 import {
   DefaultLoadingManager,
-  type Material,
+  Frustum,
+  Matrix4,
+  type PerspectiveCamera,
   type Mesh,
   type Scene,
   type Texture,
@@ -71,62 +74,56 @@ export function waitForPendingAssetLoads(
  * environment/background. Render-target textures are excluded — they are
  * GPU-resident already and must not be re-initialised.
  */
-export function collectSceneTextures(scene: Scene): Texture[] {
-  const found = new Set<Texture>();
-  const visit = (value: unknown): void => {
+export function collectSceneTextures(scene: Scene, camera?: PerspectiveCamera): Texture[] {
+  const first = new Set<Texture>();
+  const rest = new Set<Texture>();
+  const frustum = camera
+    ? new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+    : null;
+  const visit = (value: unknown, batch: Set<Texture>): void => {
     const texture = value as Texture | null | undefined;
-    if (texture?.isTexture && !texture.isRenderTargetTexture) found.add(texture);
+    if (texture?.isTexture && !texture.isRenderTargetTexture) batch.add(texture);
   };
+  visit(scene.environment, first);
+  visit(scene.background, first);
   scene.traverse((object) => {
-    const material = (object as Mesh).material as Material | Material[] | undefined;
-    const materials = Array.isArray(material) ? material : material ? [material] : [];
-    for (const mat of materials) {
-      for (const value of Object.values(mat)) visit(value);
+    const mesh = object as Mesh;
+    const material = mesh.material;
+    if (!material) return;
+    // compileSceneAsync has updated the world and camera matrices. Only
+    // reorder uploads. Off-camera materials are still prepared at full quality.
+    const batch = frustum && mesh.isMesh && mesh.frustumCulled && !frustum.intersectsObject(mesh)
+      ? rest : first;
+    for (const mat of Array.isArray(material) ? material : [material]) {
+      for (const value of Object.values(mat)) visit(value, batch);
     }
   });
-  visit(scene.environment);
-  visit(scene.background);
-  return [...found];
+  for (const texture of rest) first.add(texture);
+  return [...first];
 }
 
-/**
- * Uploads textures to the GPU in small per-frame batches so a loading overlay
- * stays responsive while the whole set is initialised. Returns the number of
- * textures uploaded.
- */
+/** Small uploads share a task. Large uploads hand control back immediately.
+ * The finite deadline preserves startup on slow drivers and background tabs. */
 export async function uploadTexturesInBatches(
   renderer: WebGLRenderer,
   textures: readonly Texture[],
-  texturesPerFrame = 12,
-  budgetMs = 6_000,
+  signal?: AbortSignal,
 ): Promise<number> {
-  // Every other stage of the boot gate is deadline-bounded; without this one
-  // the click-to-play wait grows with the map's texture count and nothing stops
-  // it. Whatever is left over simply uploads lazily on the first frames, which
-  // is exactly the old behaviour rather than a new failure.
-  const startedAt = performance.now();
+  const start = performance.now();
+  let sliceStart = start;
   let uploaded = 0;
-  for (let index = 0; index < textures.length; index += texturesPerFrame) {
-    if (performance.now() - startedAt > budgetMs) break;
-    const batch = textures.slice(index, index + texturesPerFrame);
-    for (const texture of batch) {
-      try {
-        renderer.initTexture(texture);
-        uploaded += 1;
-      } catch {
-        // A single bad texture must not block the boot gate.
-      }
+  for (const [index, texture] of textures.entries()) {
+    signal?.throwIfAborted();
+    if (performance.now() - start > 6000) break;
+    try {
+      renderer.initTexture(texture);
+      uploaded++;
+    } catch {
+      // Let the renderer retry this individual texture on first use.
     }
-    if (index + texturesPerFrame < textures.length) {
-      // rAF keeps the overlay animating between batches, but it never fires in
-      // hidden tabs — race a timeout so a backgrounded boot cannot hang here.
-      await new Promise<void>((resolve) => {
-        const timeoutId = window.setTimeout(resolve, 100);
-        requestAnimationFrame(() => {
-          window.clearTimeout(timeoutId);
-          resolve();
-        });
-      });
+    if (index + 1 < textures.length && performance.now() - sliceStart >= 6) {
+      await yieldForInput();
+      sliceStart = performance.now();
     }
   }
   return uploaded;

@@ -45,7 +45,10 @@ const ORIGIN = "http://map-colliders.test/";
 // Just enough browser surface for the runtime loaders: fetch serves public/,
 // images "decode" to 1x1 and canvases draw nothing.
 const noop: any = new Proxy(function () {}, {
-  get: (_target, key) => (key === Symbol.toPrimitive ? undefined : noop),
+  get: (_target, key) => {
+    if (key === "measureText") return (name: string) => ({ width: name.length * 30 });
+    return key === Symbol.toPrimitive ? undefined : noop;
+  },
   apply: () => noop,
   set: () => true,
 });

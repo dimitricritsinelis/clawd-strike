@@ -1,3 +1,4 @@
+import { buildNow, type BuildSteps } from "../world/sceneBuild";
 import { atmosphereAppliesTo } from "../atmosphere/buildStreetAtmosphere";
 import { buildWallFootClutter } from "../atmosphere/buildWallFootClutter";
 import {
@@ -9,6 +10,7 @@ import {
   Float32BufferAttribute,
   Group,
   InstancedMesh,
+  LinearFilter,
   Matrix4,
   Mesh,
   MeshPhysicalMaterial,
@@ -36,19 +38,22 @@ import {
   FOUNTAIN_REFERENCE_DIAMETER_M,
   FOUNTAIN_STONE_MATERIAL_ID,
   FOUNTAIN_VISUAL_HEIGHT_M,
-  FOUNTAIN_WATER_MATERIAL_INPUTS,
   createFountainBronzeGeometry,
   createFountainCourtAccentGeometry,
   createFountainDetailGeometry,
-  createFountainRippleNormalTexture,
   createFountainWaterGeometry,
   createModularFountainStoneGeometry,
   createModularFountainTileGeometry,
 } from "./families/fountain";
 import {
-  BAZAAR_STRIPED_CLOTH_TEXTURE_URL,
-  createBatch,
+  createFountainWaterMaterial,
   createGlazedFountainTileTexture,
+  RIPPLE_SCROLL_PER_FRAME,
+} from "./families/fountainMaterials";
+import {
+  BAZAAR_STRIPED_CLOTH_TEXTURE_URL,
+  boxPart,
+  createBatch,
   loadTiledTexture,
   type InstanceBatch,
   type InstanceSpec,
@@ -59,6 +64,11 @@ import { createGroundRugGeometry } from "./families/textilesWallArt";
 const CLEAR_ZONE_EPSILON = 0.0001;
 const BOUNDS_EPSILON = 0.0001;
 const GAP_RULE_MIN_PASSAGE_M = 1.7;
+const CRATE_PINE = {
+  textureUrl: "/assets/textures/environment/bazaar/walls/bazaar_wall_textures_pack_v5/rough_pine_door/rough_pine_door_diff_1k.jpg",
+  textureRepeat: [1.6, 1.35],
+  albedoBoost: 1.58,
+} as const;
 
 function stablePlacementVariantSeed(value: string): number {
   let hash = 2166136261;
@@ -435,6 +445,7 @@ function createGroundContactTexture(): DataTexture {
   const texture = new DataTexture(data, size, size, RGBAFormat);
   texture.name = "prop-ground-contact-occlusion";
   texture.colorSpace = SRGBColorSpace;
+  texture.magFilter = texture.minFilter = LinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
@@ -445,10 +456,10 @@ function createGroundContactGeometry(): BufferGeometry {
   return geometry;
 }
 
-function buildCompiledDressing(
+function* buildCompiledDressing(
   options: BuildPropsOptions,
   placements: readonly RuntimeDressingPlacement[],
-): CompiledDressingBuild {
+): BuildSteps<CompiledDressingBuild> {
   const root = new Group();
   root.name = "map-props-v3-compiled";
   const renderedPlacements: RenderedPropPlacement[] = [];
@@ -483,21 +494,20 @@ function buildCompiledDressing(
       albedoBoost: 1.05,
       vertexColors: true,
     }),
+    packingWood: createBatch("v3-cover-packing-wood", 0xffffff, "filler", () => boxPart(1, 1, 1, 0, 0, 0), {
+      castShadow: true,
+      receiveShadow: true,
+      ...CRATE_PINE,
+    }),
     coverCrateHorizontal: createBatch("v3-cover-crate-horizontal-slat", 0xffffff, "filler", () => createCoverCrateGeometry(0), {
       castShadow: true,
       receiveShadow: true,
-      textureUrl: "/assets/textures/environment/bazaar/walls/bazaar_wall_textures_pack_v5/rough_pine_door/rough_pine_door_diff_1k.jpg",
+      ...CRATE_PINE,
       normalTextureUrl: "/assets/textures/environment/bazaar/walls/bazaar_wall_textures_pack_v5/rough_pine_door/rough_pine_door_nor_gl_1k.jpg",
       armTextureUrl: "/assets/textures/environment/bazaar/walls/bazaar_wall_textures_pack_v5/rough_pine_door/rough_pine_door_arm_1k.jpg",
-      textureRepeat: [1.6, 1.35],
       materialId: "ph_rough_pine_door",
       roughness: 0.9,
       normalScale: 0.34,
-      // Crate albedo was left at the source texture's dim interior exposure, so
-      // the bazaar's most repeated cover prop read as charcoal against sunlit
-      // limestone. Lifted to the honey softwood the reference shows; the
-      // texture, wear and normal response are unchanged.
-      albedoBoost: 1.58,
       vertexColors: true,
     }),
     coverCratePainted: createBatch("v3-cover-crate-painted-vertical-slat", 0xffffff, "filler", () => createCoverCrateGeometry(1), {
@@ -526,20 +536,20 @@ function buildCompiledDressing(
       albedoBoost: 2.3,
       vertexColors: true,
     }),
-    fountainStone: createBatch("v3-fountain-modular-stone", 0xd0bd9c, "fountainStone", createModularFountainStoneGeometry, {
+    fountainStone: createBatch("v3-fountain-modular-stone", 0xfff9ea, "fountainStone", createModularFountainStoneGeometry, {
       castShadow: true,
       receiveShadow: true,
       materialId: FOUNTAIN_STONE_MATERIAL_ID,
       textureUrl: "/assets/textures/environment/bazaar/walls/bazaar_wall_textures_pack_v5/white_sandstone_blocks_02/white_sandstone_blocks_02_diff_1k.jpg",
       normalTextureUrl: "/assets/textures/environment/bazaar/walls/bazaar_wall_textures_pack_v5/white_sandstone_blocks_02/white_sandstone_blocks_02_nor_gl_1k.jpg",
       armTextureUrl: "/assets/textures/environment/bazaar/walls/bazaar_wall_textures_pack_v5/white_sandstone_blocks_02/white_sandstone_blocks_02_arm_1k.jpg",
-      textureRepeat: [3.1, 2.7],
       roughness: 0.9,
       normalScale: 0.38,
-      albedoBoost: 0.82,
+      albedoBoost: 1.18,
       vertexColors: true,
     }),
-    fountainTile: createBatch("v3-fountain-glazed-tile-segments", 0xffead0, "fountainTile", createModularFountainTileGeometry, {
+    fountainTile: createBatch("v3-fountain-glazed-tile-segments", 0xffffff, "fountainTile", createModularFountainTileGeometry, {
+      castShadow: true,
       receiveShadow: true,
       textureGenerator: "glazed-fountain-tile",
       roughness: 0.24,
@@ -554,25 +564,18 @@ function buildCompiledDressing(
       metalness: 0,
       vertexColors: true,
     }),
-    fountainWater: createBatch("v3-fountain-shallow-water", 0x2f7476, "fountainWater", createFountainWaterGeometry, {
+    fountainWater: createBatch("v3-fountain-shallow-water", 0x529a98, "fountainWater", createFountainWaterGeometry, {
       receiveShadow: true,
       materialStyle: "water",
-      roughness: 0.12,
-      metalness: 0.02,
     }),
-    fountainBronze: createBatch("v3-fountain-bronze-spouts", 0x8f6332, "fountainTile", createFountainBronzeGeometry, {
+    fountainBronze: createBatch("v3-fountain-bronze-spouts", 0xb57936, "fountainTile", createFountainBronzeGeometry, {
       castShadow: true,
-      roughness: 0.34,
+      receiveShadow: true,
+      roughness: 0.32,
       metalness: 0.68,
+      vertexColors: true,
     }),
-    // The apron is the court floor immediately around the basin, wetted by the
-    // fountain — not a separate object set on top of it. It previously carried a
-    // wall-block texture whose horizontal courses read as plank grain, over a
-    // base tint darkened three times (base colour, then vertex tint, then
-    // albedo boost), which landed it on a red-brown that belongs to no other
-    // material in the court. It now uses the court's own paving at the court's
-    // own world scale, held in the same hue and dropped in value the way damp
-    // stone actually is.
+    // Fallback splash zone underneath the textured court's raised paving.
     fountainCourtAccent: createBatch("v3-fountain-court-tile-apron", 0xd6c5a4, "thresholdRug", createFountainCourtAccentGeometry, {
       receiveShadow: true,
       // Damp stone is glossier than the dry court around it. Dropping value
@@ -581,12 +584,6 @@ function buildCompiledDressing(
       textureUrl: "/assets/textures/environment/bazaar/floors/bazaar_floor_textures_pack_v4/court_flagstone_01/court_flagstone_01_diff_1k.jpg",
       normalTextureUrl: "/assets/textures/environment/bazaar/floors/bazaar_floor_textures_pack_v4/court_flagstone_01/court_flagstone_01_nor_gl_1k.jpg",
       armTextureUrl: "/assets/textures/environment/bazaar/floors/bazaar_floor_textures_pack_v4/court_flagstone_01/court_flagstone_01_arm_1k.jpg",
-      // The apron geometry is world-UV'd at 1.25 m, so this repeat resolves the
-      // 2.6 m coursed flagstone tile at the same size Fountain Court draws it.
-      // North Court deliberately keeps the broader 4.4 m limestone grid; using
-      // that scale here would collapse the two district floor identities again.
-      // Any other
-      // value makes the apron read as a different, smaller paving.
       textureRepeat: [0.4808, 0.4808],
       normalScale: 0.52,
       albedoBoost: 0.92,
@@ -683,6 +680,7 @@ function buildCompiledDressing(
   };
 
   for (const placement of placements) {
+    yield;
     const world = designToWorldVec3(placement.position);
     const yawRad = designYawDegToWorldYawRad(placement.yawDeg);
     const { width, depth, height } = placement.dimensionsM;
@@ -699,11 +697,6 @@ function buildCompiledDressing(
     // Ground-resting dressing gets a contact-occlusion footprint. Overhead and
     // wall-mounted placements are excluded: they have nothing to sit on.
     //
-    // The fountain keeps this even though it also authors its own wetted apron.
-    // Removing it was tried and reverted: the generic disc is what actually
-    // seats the basin, and without it the apron's own octagonal mesh edge
-    // becomes a hard dashed outline on the floor — a straight high-frequency
-    // artifact that, unlike an over-soft wash, does not fall off with distance.
     // A ground rug is already the contact plane: it receives the shadows from
     // the goods resting on it, while those goods retain their own compact
     // contact decals. Giving the low-profile textile another 1.55x footprint
@@ -713,14 +706,17 @@ function buildCompiledDressing(
     if (!centeredAtAnchor && anchorType !== "window_anchor" && placement.classification !== "overhead" && !isGroundRug) {
       const footprintM = Math.max(width, depth);
       if (footprintM >= 0.34) {
+        // The fountain already has a wet apron. Confine the contact shadow
+        // to the stone foot so it doesn't obscure the paving around it.
+        const scale = placement.runtime.id === "bazaar_fountain_octagonal" ? 1.15 : 1.55;
         batches.groundContact.instances.push({
           x: world.x,
           y: world.y + 0.012,
           z: world.z,
           yawRad,
-          sx: width * 1.55,
+          sx: width * scale,
           sy: 1,
-          sz: depth * 1.55,
+          sz: depth * scale,
         });
       }
     }
@@ -795,6 +791,23 @@ function buildCompiledDressing(
         }
       }
       const tarpSupport = crateSpecs[2]!;
+      // The upper crate sits 1 cm above the tall crate. A thin board
+      // bridges the two lower crates in the offset layout. Pack the short
+      // side up to the board without moving any of the four cover volumes.
+      const tall = crateSpecs[0]!, short = crateSpecs[1]!;
+      const offset = coverVariant === 2;
+      const shim = tarpSupport.y - tall.height;
+      pushLocalInstance(batches.packingWood, world, yawRad,
+        { x: offset ? width * 0.09 : tarpSupport.x, y: tall.height + shim / 2, z: -depth * 0.08, tintHex: 0xb29c83 },
+        { x: width * (offset ? 0.436 : 0.31), y: shim + 0.004, z: depth * 0.28 });
+      if (offset) {
+        const lift = tall.height - short.height;
+        for (const side of [-1, 1]) {
+          pushLocalInstance(batches.packingWood, world, yawRad,
+            { x: width * (0.22 + side * 0.053), y: short.height + lift / 2, z: -depth * 0.184, tintHex: 0xa08666 },
+            { x: width * 0.084, y: lift + 0.002, z: depth * 0.286 });
+        }
+      }
       const tarpScale = { x: width * 0.39, y: height * 0.32, z: depth * 0.55 };
       // The tarp surface is authored around local y=.18. Seat that datum on
       // the selected upper crate so its draped edges overlap a real support;
@@ -981,6 +994,7 @@ function buildCompiledDressing(
   const dummy = new Object3D();
   const geometryByBatch = new Map<InstanceBatch, BufferGeometry>();
   for (const batch of compiledBatches) {
+    yield;
     if (batch.instances.length === 0) continue;
     const geometry = ensureBatchVertexColors(batch.createGeometry(), batch.vertexColors);
     geometryByBatch.set(batch, geometry);
@@ -1003,28 +1017,7 @@ function buildCompiledDressing(
       if (!geometry.getAttribute("uv2")) geometry.setAttribute("uv2", uv.clone());
     }
     const material = batch.materialStyle === "water"
-      ? new MeshPhysicalMaterial({
-        color: FOUNTAIN_WATER_MATERIAL_INPUTS.color,
-        emissive: 0x000000,
-        emissiveIntensity: FOUNTAIN_WATER_MATERIAL_INPUTS.emissiveIntensity,
-        roughness: FOUNTAIN_WATER_MATERIAL_INPUTS.roughness,
-        metalness: FOUNTAIN_WATER_MATERIAL_INPUTS.metalness,
-        transmission: FOUNTAIN_WATER_MATERIAL_INPUTS.transmission,
-        transparent: FOUNTAIN_WATER_MATERIAL_INPUTS.transparent,
-        opacity: FOUNTAIN_WATER_MATERIAL_INPUTS.opacity,
-        depthWrite: false,
-        clearcoat: FOUNTAIN_WATER_MATERIAL_INPUTS.clearcoat,
-        clearcoatRoughness: FOUNTAIN_WATER_MATERIAL_INPUTS.clearcoatRoughness,
-        ior: FOUNTAIN_WATER_MATERIAL_INPUTS.ior,
-        reflectivity: FOUNTAIN_WATER_MATERIAL_INPUTS.reflectivity,
-        thickness: FOUNTAIN_WATER_MATERIAL_INPUTS.thickness,
-        attenuationColor: FOUNTAIN_WATER_MATERIAL_INPUTS.attenuationColor,
-        attenuationDistance: FOUNTAIN_WATER_MATERIAL_INPUTS.attenuationDistance,
-        envMapIntensity: FOUNTAIN_WATER_MATERIAL_INPUTS.envMapIntensity,
-        specularIntensity: FOUNTAIN_WATER_MATERIAL_INPUTS.specularIntensity,
-        specularColor: FOUNTAIN_WATER_MATERIAL_INPUTS.specularColor,
-        normalMap: createFountainRippleNormalTexture(),
-      })
+      ? createFountainWaterMaterial()
       : new MeshStandardMaterial({
         color: batch.color,
         map: textureMap,
@@ -1040,40 +1033,6 @@ function buildCompiledDressing(
       });
     if (material instanceof MeshStandardMaterial && normalMap) {
       material.normalScale.set(batch.normalScale, batch.normalScale);
-    }
-    if (batch.materialStyle === "water" && material instanceof MeshPhysicalMaterial) {
-      material.normalScale.set(
-        FOUNTAIN_WATER_MATERIAL_INPUTS.normalScale,
-        FOUNTAIN_WATER_MATERIAL_INPUTS.normalScale,
-      );
-      const baseOnBeforeCompile = material.onBeforeCompile;
-      material.onBeforeCompile = (shader, renderer) => {
-        baseOnBeforeCompile.call(material, shader, renderer);
-        shader.fragmentShader = shader.fragmentShader.replace(
-          "#include <opaque_fragment>",
-          `
-            float fountainFresnel = pow(
-              1.0 - clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0),
-              3.0
-            );
-            outgoingLight += vec3(0.38, 0.42, 0.40)
-              * fountainFresnel
-              * ${FOUNTAIN_WATER_MATERIAL_INPUTS.fresnelStrength.toFixed(2)};
-            diffuseColor.a = mix(
-              diffuseColor.a,
-              min(0.52, diffuseColor.a + 0.18),
-              fountainFresnel
-            );
-            #include <opaque_fragment>
-          `,
-        );
-      };
-      material.customProgramCacheKey = () => "fountain-water-fresnel-v1";
-      material.userData.fountainWaterShader = {
-        response: "view-dependent-fresnel",
-        fresnelStrength: FOUNTAIN_WATER_MATERIAL_INPUTS.fresnelStrength,
-        rippleNormal: "procedural-scrolling",
-      };
     }
     if (batch.textureGenerator === "prop-ground-contact" && material instanceof MeshStandardMaterial) {
       material.transparent = true;
@@ -1117,16 +1076,12 @@ function buildCompiledDressing(
       const rippleNormal = material.normalMap;
       mesh.onBeforeRender = () => {
         rippleFrame += 1;
-        rippleNormal.offset.x = (
-          rippleFrame * FOUNTAIN_WATER_MATERIAL_INPUTS.rippleScrollPerFrame.x
-        ) % 1;
-        rippleNormal.offset.y = (
-          rippleFrame * FOUNTAIN_WATER_MATERIAL_INPUTS.rippleScrollPerFrame.y
-        ) % 1;
+        rippleNormal.offset.x = (rippleFrame * RIPPLE_SCROLL_PER_FRAME.x) % 1;
+        rippleNormal.offset.y = (rippleFrame * RIPPLE_SCROLL_PER_FRAME.y) % 1;
       };
       mesh.userData.fountainWaterAnimation = {
         clock: "render-frame",
-        scrollPerFrame: FOUNTAIN_WATER_MATERIAL_INPUTS.rippleScrollPerFrame,
+        scrollPerFrame: RIPPLE_SCROLL_PER_FRAME,
       };
     }
     mesh.castShadow = batch.castShadow;
@@ -1151,6 +1106,7 @@ function buildCompiledDressing(
     root.add(mesh);
   }
 
+  yield;
   // Measure before shared-model instancing detaches the prefab objects.
   root.updateMatrixWorld(true);
   const colliders: RuntimeColliderAabb[] = [];
@@ -1186,6 +1142,10 @@ function buildCompiledDressing(
 }
 
 export function buildProps(options: BuildPropsOptions): PropsBuildResult {
+  return buildNow(buildPropsSteps(options));
+}
+
+export function* buildPropsSteps(options: BuildPropsOptions): BuildSteps<PropsBuildResult> {
   const root = new Group();
   root.name = "map-props";
   const authoredColliders = buildAuthoredPropColliders(options.blockout, options.anchors);
@@ -1268,7 +1228,7 @@ export function buildProps(options: BuildPropsOptions): PropsBuildResult {
   }
 
   const dressingPlacements = options.blockout.dressingPlacements ?? [];
-  const compiledDressing = buildCompiledDressing(options, dressingPlacements);
+  const compiledDressing = yield* buildCompiledDressing(options, dressingPlacements);
   root.add(compiledDressing.root);
   // Cover collides with its rendered pieces under the route and clearance
   // rules. A cluster is solid as a whole or not at all, so a lane never gets
@@ -1287,6 +1247,7 @@ export function buildProps(options: BuildPropsOptions): PropsBuildResult {
   stats.collidersPlaced = colliders.length;
   // R8 wall-foot goods (render-only; records from the frozen R8 atmosphere overlay).
   if (dressingPlacements.length > 0 && options.propModels && atmosphereAppliesTo(options.blockout.mapId)) {
+    yield;
     root.add(buildWallFootClutter(options.propModels));
   }
   const renderedPlacements = compiledDressing.renderedPlacements;

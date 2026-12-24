@@ -1,4 +1,9 @@
-"""R7 shared finishes and coordinated roof bundles, using the installed geometry tools."""
+"""R7 shared finishes and coordinated roof bundles, using the installed geometry tools.
+
+The installed Garden Circuit skyline uses this export and its original finishes.
+Run node assets/source/bz04-shared-environment/garden-circuit.mjs on the installed
+export before applying the unit-spawn-b-courtyard package for the wider plan.
+"""
 from pathlib import Path
 import argparse
 import copy

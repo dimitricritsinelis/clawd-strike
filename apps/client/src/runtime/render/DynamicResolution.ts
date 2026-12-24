@@ -22,7 +22,7 @@ export type DynamicResolutionOptions = {
 
 const WINDOW_MS = 1000;
 const WARMUP_MS = 3000;
-const HOLD_MS = 3000;
+const HOLD_MS = 6000;
 const MAX_BACKOFF_MS = 60_000;
 const IGNORED_INTERVAL_MS = 250;
 
@@ -61,25 +61,30 @@ export class DynamicResolution {
     this.samples.push(intervalMs);
     if (nowMs - this.windowStartMs < WINDOW_MS) return false;
     const sorted = this.samples.sort((a, b) => a - b);
-    const median = sorted[Math.floor(sorted.length / 2)]!;
+    // Vsync can leave the median at 16.7 ms even with frequent 33 ms
+    // frames. Discard a single stall (e.g. target allocation on resize),
+    // then count the cost of recurring missed refreshes as well.
+    if (sorted.length > 2) sorted.pop();
+    const mean = sorted.reduce((total, value) => total + value, 0) / sorted.length;
+    const cost = Math.max(mean, sorted[Math.floor(sorted.length / 2)]!);
     this.samples = [];
     this.windowStartMs = nowMs;
-    return this.decide(median, nowMs);
+    return this.decide(cost, nowMs);
   }
 
-  private decide(medianMs: number, nowMs: number): boolean {
-    const slow = medianMs > this.targetFrameMs * 1.12;
-    const holding = medianMs <= this.targetFrameMs * 1.03;
+  private decide(costMs: number, nowMs: number): boolean {
+    const slow = costMs > this.targetFrameMs * 1.12;
+    const holding = costMs <= this.targetFrameMs * 1.03;
 
     if (this.pending) {
       const { from, beforeMs, kind } = this.pending;
       this.pending = null;
-      if (kind === "down" && medianMs > beforeMs * 0.93) {
+      if (kind === "down" && costMs > beforeMs * 0.93) {
         // Fewer pixels did not help: the frame is CPU-bound. Undo and wait.
         this.cpuBoundUntilMs = nowMs + MAX_BACKOFF_MS / 2;
         return this.setLevel(from, nowMs);
       }
-      if (kind === "up" && slow) {
+      if (kind === "up" && !holding) {
         this.holdMs = Math.min(this.holdMs * 2, MAX_BACKOFF_MS);
         return this.setLevel(from, nowMs);
       }
@@ -88,11 +93,11 @@ export class DynamicResolution {
     }
 
     if (slow && this.level < this.levels.length - 1 && nowMs >= this.cpuBoundUntilMs) {
-      this.pending = { from: this.level, beforeMs: medianMs, kind: "down" };
+      this.pending = { from: this.level, beforeMs: costMs, kind: "down" };
       return this.setLevel(this.level + 1, nowMs);
     }
     if (holding && this.level > 0 && nowMs - this.lastChangeAtMs >= this.holdMs) {
-      this.pending = { from: this.level, beforeMs: medianMs, kind: "up" };
+      this.pending = { from: this.level, beforeMs: costMs, kind: "up" };
       return this.setLevel(this.level - 1, nowMs);
     }
     return false;

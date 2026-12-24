@@ -8,10 +8,11 @@ import {
   type EnemyManagerDebugSnapshot,
 } from "../enemies/EnemyManager";
 import type { WeaponAudio } from "../audio/WeaponAudio";
-import { buildBlockout } from "../map/world/buildBlockout";
-import { resolveCoplanarSurfaces } from "../map/world/resolveCoplanarSurfaces";
+import { buildNow, buildInSlices, type BuildSteps } from "../map/world/sceneBuild";
+import { buildBlockoutSteps } from "../map/world/buildBlockout";
+import { resolveCoplanarSurfacesSteps } from "../map/world/resolveCoplanarSurfaces";
 import {
-  buildProps,
+  buildPropsSteps,
   type PropsBuildStats,
   type RenderedPropPlacement,
 } from "../map/props/buildProps";
@@ -259,6 +260,7 @@ type GameOptions = {
   mapId: string;
   seedOverride: number | null;
   freezeInput?: boolean;
+  deferInputBindings?: boolean;
   spawn?: RuntimeSpawnId;
   debug?: boolean;
   floorMode: RuntimeFloorMode;
@@ -520,6 +522,11 @@ export class Game {
       this.hud = new Hud(mountEl);
     }
 
+    if (!options.deferInputBindings) this.attachInputBindings();
+  }
+
+  /** Speculative scene preparation must never consume lobby input. */
+  attachInputBindings(): void {
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("mousedown", this.onMouseDown);
@@ -590,10 +597,19 @@ export class Game {
 
   /** Assigns both map specs and builds the world once. */
   setMapSpecs(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec): void {
+    this.assignMapSpecs(blockout, anchors);
+    buildNow(this.rebuildWorld());
+  }
+
+  async prepareMapSpecs(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec, signal?: AbortSignal): Promise<void> {
+    this.assignMapSpecs(blockout, anchors);
+    await buildInSlices(this.rebuildWorld(), signal);
+  }
+
+  private assignMapSpecs(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec): void {
     this.blockoutSpec = blockout;
     this.applyMapLightingBounds(blockout);
     this.anchorsSpec = anchors;
-    this.rebuildWorld();
   }
 
   getColliderCount(): number {
@@ -1048,6 +1064,10 @@ export class Game {
     return this.enemyManager?.getDebugSnapshot() ?? null;
   }
 
+  layoutEnemyNameplates(viewportHeight: number): void {
+    this.enemyManager?.layoutNameplates(this.camera, viewportHeight);
+  }
+
   setEnemyNameplatesVisible(visible: boolean): void {
     this.enemyManager?.setNameplatesVisible(visible);
   }
@@ -1169,7 +1189,7 @@ export class Game {
         playerSpawnId: this.spawn,
       });
     } else if (this.blockoutSpec) {
-      this.rebuildWorld();
+      buildNow(this.rebuildWorld());
     }
 
     if (!this.restorePlayerToSpawn()) {
@@ -1178,121 +1198,23 @@ export class Game {
   }
 
   private setupLighting(): void {
-    // ── High desert daylight rig ───────────────────────────────────────
-    // R8 art direction: late-afternoon
-    // warm key from the south-south-west at ~34 degrees so it rakes down the
-    // north-south lanes, amber haze from 60 m, warm bounce fill. The luminance
-    // measurements quoted below were taken against the earlier midday rig.
-    // The key sits ~50 degrees above the authored map center. Near-field air
-    // stays clear; a pale linear fog only separates the far skyline.
-    const FOG_COLOR = 0xE2C9A2;
-    const FOG_NEAR_M = 60;
-    const FOG_FAR_M = 175;
-    // Fill-to-key balance is what produces desert daylight, not the absolute
-    // levels. At 1.16 combined fill against a 3.15 key the shaded east-facing
-    // frontages sat within 20 points of the sunlit paving, so every opening
-    // read as a shallow box pasted on the wall and the street read as one flat
-    // mid-tone. A sunlit scene carries most of its light in the key: the fill
-    // here is cut to ~0.45x and the key raised, which drops shaded interiors
-    // and lifts sunlit stone and paving into separate value bands. The sky
-    // dome already supplies image-based fill, so the ambient and hemisphere
-    // terms were partly double-counting it.
-    // Shade in a desert street is filled mostly by warm bounce off sunlit stone
-    // and paving, not by blue sky. Measured against the target the shade here is
-    // both lighter and COOLER than it should be — right pier (89,76,54) against
-    // a target of (73,56,40), red-to-blue 1.65 versus 1.83 — and both CS2
-    // references show shade that is dark but strongly warm. The ambient term was
-    // neutral and the hemisphere's ground half under-saturated, so nothing in the
-    // fill carried the bounce colour.
+    // One continuous light field across the map. Keep the playable court
+    // clear, then separate the distant skyline with pale, low-density haze.
+    const FOG_COLOR = 0xF0D9BD;
+    const FOG_NEAR_M = 22;
+    const FOG_FAR_M = 252;
+    // Cool skylight over warm reflected stone keeps shaded openings readable.
+    // The street visibility bake modulates indirect diffuse below overhangs.
     const AMBIENT_COLOR = 0xFFD29C;
     const AMBIENT_INTENSITY = 0.12;
-    // Warmed off pure sky-blue. At 0xDDEBF2 the sky half of the hemisphere has a
-    // red-to-blue ratio of 0.91, and since a vertical wall takes roughly half sky
-    // and half ground, that cold half was holding all shade at R/B ~1.5 where the
-    // target reads 2.10-2.30 and the warm CS2 reference reads 1.91. A desert
-    // street's shade is filled far more by bounce off sunlit stone than by sky.
-    const HEMI_SKY = 0xEAD4B6;
-    // Cooled from 0xE8B070 (red-to-blue 2.07) alongside SUN_COLOR below. Measured
-  // map-wide, this render was WARMER than its targets on 15 of the 19 area
-  // primary cameras, mean red-to-blue excess +0.178. The ground half of the
-  // hemisphere was the most saturated warm term in the rig.
-  const HEMI_GROUND = 0xD9A36C;
-    // Do not retune this to chase relative contrast on the Spawn-A camera. Both
-    // directions have now been measured to exhaustion and neither is the fix.
-    //
-    // Raising fill flattens the shadow end: the end is compressed, not the mean.
-    // At 0.52 the render's p5 luminance was 46 against the target's 23 and p1 24
-    // against 11, while the medians nearly matched. Going to 0.70/ambient 0.105,
-    // or further to 0.92, only made that worse.
-    //
-    // Cutting fill grades the frame instead of lighting it. Fill 0.32 with
-    // ambient 0.05 and exposure 1.58 -> 1.28 did land Spawn-A almost exactly on
-    // its target (relative contrast 0.484 -> 0.554 against 0.552, mean 122 -> 107
-    // against 101), but a blind A/B fitted a per-code-value LUT from the old
-    // render to the new one and got a residual under 0.8/255 on all three
-    // cameras with the SAME curve — proof it was a global tone curve with no
-    // spatial selectivity, not a change in light transport. It was reverted: it
-    // cost the Spice west elevation 2.1x on mean error and drove the sunlit
-    // stone pier's std/mean from 0.247 to 0.231 against a target of 0.496, the
-    // only measurement in the set that moved away from target. A sunlit surface
-    // stopped reading as sunlit.
-    //
-    // The actual deficit is an absent lit population, and it is visible on the
-    // primary camera, not just the elevation. On the west frontage the target is
-    // bimodal — direct sun on stone at median 106 / p95 176, punched through by
-    // cast shadow at p5 24, std/mean 0.507. This render is a single ambient-lit
-    // plane at median 50 / p95 109 with p5 only 15 levels under the median. That
-    // gap is roughly 3.2x the magnitude of the entire grade above, and no value
-    // of fill or exposure can synthesise a lit population that was never
-    // rendered. Fix the sun, then re-derive exposure against the new scene.
+    const HEMI_SKY = 0xDBE8FA;
+    const HEMI_GROUND = 0xD9A36C;
     const HEMI_INTENSITY = 0.72;
-    // Cooled from 0xFFF1D8 (red-to-blue 1.18). Together with HEMI_GROUND this
-    // takes the mean red-to-blue error against target from 0.351 to 0.255 across
-    // six representative cameras, every one improving and none overshooting,
-    // with mean luminance unchanged.
-    //
-    // This does NOT undo the warm-shade result an earlier blind A/B confirmed -
-    // it lands it. On the shaded band (luminance 40-110) that critic judged,
-    // red-minus-blue goes 45.6 -> 42.3 against a target of 42.5 on the Spawn-A
-    // camera and 47.0 -> 44.4 against 44.3 on the west elevation. The shade was
-    // slightly over-warm as well; it is now essentially exact.
-    const SUN_COLOR = 0xFFC585;
-    // Do not raise this to chase "lit surfaces falling short" on the Spawn-A
-    // approach. That reading comes from comparing the frame exposure-normalised
-    // against the target; in ABSOLUTE terms this render is already brighter
-    // than the target everywhere on that camera — plaza 178 vs 142, mid-street
-    // 121 vs 102, pier 85 vs 54, arch soffit 133 vs 105. Raising the key to 6.0
-    // was measured: it pushed the plaza to 190, further from target, and moved
-    // relative contrast by 0.001 (0.396 -> 0.397). The deficit is contrast, not
-    // brightness — the shadows sit too high relative to the lights, which reads
-    // as dim on an all-shade camera and washed on a sunlit one.
-    // Do not lower this to pull the over-bright sunlit paving toward target. An
-    // 18% cut (4.5 -> 3.7) moved paving only 176 -> 167 because ACES compresses
-    // the highlights, left shade unchanged at 56, and therefore made the
-    // shade-to-paving RATIO worse (0.318 -> 0.334 against a target of 0.244)
-    // while dimming the west elevation to mean 64 against its target of 77.
-    // Raising it was tested earlier and also rejected. The paving problem is not
-    // key intensity.
+    const SUN_COLOR = 0xFFD39F;
     const SUN_INTENSITY = 4.5;
-    // Do not mirror this in X to "put sun on the west frontage". It was measured
-    // and it is a regression on the binding camera. SUN_POS [88, 105, -22] makes
-    // the sun direction (+0.458, 0.763, -0.458), which does light the west
-    // frontage plane at x = 21 (outward normal +X) - and the Spice west
-    // ELEVATION improves for it, mean 50 -> 62 against a target of 77 and
-    // relative contrast 0.570 -> 0.619 against 0.641.
-    //
-    // But the Spawn-A approach looks up the street toward +Z, so the frontage
-    // filling the left of that frame is the EAST one, and it is the east
-    // frontage the current sun lights. Mirroring took that region from mean 65.7
-    // to 51.2 against a target of 105.0, its std/mean from 0.423 to 0.306 against
-    // 0.507, and its p95 from 127 to 78 against 176 - flatter and darker on every
-    // measure. Globally the frame went to mean 113 / median 120 against a target
-    // of 101 / 92.
-    //
-    // Opposing faces cannot both be lit, so this is a binary art-direction choice
-    // between the two areas, not a bug with a correct answer. The current azimuth
-    // favours the Spawn-A primary camera. Changing it is an owner decision.
-    const SUN_POS: [number, number, number] = [-8, 60, -40];
+    // Rake the hall and let a shaft of direct sun through the Spice Street
+    // opening to the water. The old southwest angle shaded the entire basin.
+    const SUN_POS: [number, number, number] = [49, 65, -32];
     const SUN_TARGET: [number, number, number] = [25, 0, 41];
     const SHADOW_MAP_SIZE = 4096;
     // Bias is NOT the lever for the wall-detail shadow problem. Tested at 0.06
@@ -1695,7 +1617,7 @@ export class Game {
     };
   }
 
-  private rebuildWorld(): void {
+  private *rebuildWorld(): BuildSteps<void> {
     const blockoutSpec = this.blockoutSpec;
     if (!blockoutSpec) {
       return;
@@ -1705,7 +1627,7 @@ export class Game {
     this.clearBlockout();
     this.clearProps();
 
-    const builtBlockout = buildBlockout(blockoutSpec, {
+    const builtBlockout = yield* buildBlockoutSteps(blockoutSpec, {
       seed: runtimeSeed,
       floorMode: this.floorMode,
       wallMode: this.wallMode,
@@ -1713,12 +1635,14 @@ export class Game {
       floorMaterials: this.floorMaterials,
       wallMaterials: this.wallMaterials,
       anchors: this.anchorsSpec,
+      sunOffset: this.sunLight?.position.clone().sub(this.sunLight.target.position),
       facadeModels: this.facadeModels,
     });
     this.wallDetailStats = builtBlockout.wallDetailStats;
     this.blockoutRoot = builtBlockout.root;
     applyStaticMaterialRenderBudget(builtBlockout.root);
     this.scene.add(builtBlockout.root);
+    yield;
 
     this.propColliders = [];
     this.renderedAnchorIds = [];
@@ -1733,7 +1657,7 @@ export class Game {
     };
 
     if (this.anchorsSpec) {
-      const builtProps = buildProps({
+      const builtProps = yield* buildPropsSteps({
         mapId: this.mapId,
         blockout: blockoutSpec,
         anchors: this.anchorsSpec,
@@ -1756,8 +1680,10 @@ export class Game {
     }
     // Independently authored sections, roofs, walls and props share some faces;
     // clip the hidden duplicates so coincident surfaces cannot z-fight.
-    resolveCoplanarSurfaces(this.propsRoot ? [builtBlockout.root, this.propsRoot] : [builtBlockout.root]);
+    yield;
+    yield* resolveCoplanarSurfacesSteps(this.propsRoot ? [builtBlockout.root, this.propsRoot] : [builtBlockout.root]);
 
+    yield;
     this.runtimeColliders = [...builtBlockout.colliders, ...this.propColliders].sort((a, b) => a.id.localeCompare(b.id));
     this.worldColliders = new WorldColliders(
       this.runtimeColliders,

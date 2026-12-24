@@ -10,7 +10,7 @@ import {
   resolveTraversalSelection,
 } from "./traversalRoutes.mjs";
 
-test("publishes one stable twelve-route waypoint manifest", () => {
+test("publishes one stable eighteen-route waypoint manifest", () => {
   assert.equal(TRAVERSAL_ROUTES.length, CANONICAL_TRAVERSAL_ROUTE_COUNT);
   assert.deepEqual(TRAVERSAL_ROUTES.map((route) => route.id), [
     "main-a-to-b",
@@ -25,6 +25,12 @@ test("publishes one stable twelve-route waypoint manifest", () => {
     "east-mid-east-to-main",
     "west-upper-main-to-west",
     "east-upper-main-to-east",
+    "garden-west",
+    "garden-west-return",
+    "garden-east",
+    "garden-east-return",
+    "garden-cross",
+    "garden-cross-return",
   ]);
   assert.deepEqual(
     TRAVERSAL_ROUTES[0].waypoints.map(({ zoneId, x, z }) => ({ zoneId, x, z })),
@@ -70,8 +76,8 @@ test("canonical traversal rejects ambient selectors and always asserts exact man
     /canonical validation rejects route selectors/,
   );
   assert.throws(
-    () => assertCanonicalTraversalRoutes(TRAVERSAL_ROUTES.slice(0, 11)),
-    /requires exactly 12 authored routes/,
+    () => assertCanonicalTraversalRoutes(TRAVERSAL_ROUTES.slice(0, 17)),
+    /requires exactly 18 authored routes/,
   );
 });
 

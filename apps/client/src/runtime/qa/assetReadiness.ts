@@ -7,7 +7,7 @@ import type { QaAssetProfile } from "../utils/UrlParams";
 export { resolveQaAssetProfile, resolveQaAssetTimeoutMs } from "../utils/UrlParams";
 
 /** CC0 children emitted by the retained procedural prefab layouts. */
-function compiledPrefabModelIds(runtimeId: string): readonly string[] {
+export function compiledPrefabModelIds(runtimeId: string): readonly string[] {
   if (runtimeId === "bazaar_spawn_cover") return ["ph_wooden_crate_01"];
   if (runtimeId === "bazaar_cover_goods") return ["cc0_spice_sack"];
   return [];

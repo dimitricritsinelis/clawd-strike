@@ -1,4 +1,6 @@
+import { BazaarAmbience, overlapWind, softenMarketCalls } from "./BazaarAmbience";
 import type { RuntimeBlockoutSpec } from "../map/spec/types";
+import { squadTake, type SquadCue } from "./squadTakes";
 import { clamp, clamp01, lerp } from "../utils/math";
 import {
   AK47_DSP_PEAK,
@@ -22,6 +24,9 @@ const AUDIO_EXTENSIONS = [".mp3", ".ogg", ".wav"] as const;
 const FALLBACK_NOISE_SECONDS = 0.22;
 const EVENT_NOISE_POOL_SIZE = 4;
 const KILL_DING_TRIM_START_S = 0.26;
+// A 12 dB trim here nets about 8 dB at the output as the compressor releases.
+const KILL_GAIN = 10 ** (-12 / 20);
+const EMPTY_GAIN = 10 ** (-6 / 20);
 
 const AK47_AUDIO_TUNING = {
   player: {
@@ -170,6 +175,7 @@ export function createShotEnclosureSampler(spec: Pick<RuntimeBlockoutSpec, "faca
 export type EnemyAk47ShotOptions = {
   sourceId: string;
   distanceM: number;
+  occluded?: boolean;
   /** dot(camera right, normalized direction to shooter), -1 (left) .. 1 (right). */
   pan?: number;
   /** 0 when the shooter is in front, 1 when directly behind the listener. */
@@ -298,6 +304,9 @@ export class WeaponAudio {
   private playerBurst: Ak47Burst = {};
   private lastPlayerEvent: { simulationS: number; audioS: number } | null = null;
   private enemyBursts = new Map<string, Ak47Burst>();
+  private voiceLoadPromise: Promise<void> | null = null;
+  private squadVoices: AudioBuffer | null = null;
+  private readonly previousCalls = new Map<SquadCue, number>();
   private lastPlayerVariant = -1;
   private readonly unusedPlayerTakes: number[] = [];
   private arcadeReturn: BiquadFilterNode | null = null;
@@ -325,9 +334,9 @@ export class WeaponAudio {
   private reloadRun: ReloadRun | null = null;
 
   // Ambient audio: low wind and distant marketplace chatter.
+  private ambience: BazaarAmbience | null = null;
   private ambientSource: AudioBufferSourceNode | null = null;
   private ambientGain: GainNode | null = null;
-  private ambientRunning = false;
   private marketplaceSource: AudioBufferSourceNode | null = null;
   private marketplaceGain: GainNode | null = null;
   private marketplaceDuck: GainNode | null = null;
@@ -476,10 +485,12 @@ export class WeaponAudio {
     const variant = variants[index]!;
 
     const now = ctx.currentTime;
-    const lowpassHz = lerp(tuning.nearLowpassHz, tuning.farLowpassHz, distanceNorm)
-      * lerp(1, tuning.behindLowpassScale, behind);
+    const lowpassHz = options.occluded ? 1500
+      : lerp(tuning.nearLowpassHz, tuning.farLowpassHz, distanceNorm) * lerp(1, tuning.behindLowpassScale, behind);
     const output = ctx.createGain();
-    output.gain.value = distanceGain * lerp(1, tuning.behindGain, behind);
+    // The enemy limiter saturates nearby shots. Leave enough headroom for
+    // a wall to attenuate the transient as well as darkening its spectrum.
+    output.gain.value = distanceGain * lerp(1, tuning.behindGain, behind) * (options.occluded ? .22 : 1);
     output.connect(this.enemyGunGain);
     const nodes: AudioNode[] = [output];
     const chain = (panValue: number): AudioNode => {
@@ -651,7 +662,7 @@ export class WeaponAudio {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.55, now + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.55 * KILL_GAIN, now + 0.002);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + DURATION_S);
 
     // High-shelf boost to make it bright and cut through
@@ -736,7 +747,7 @@ export class WeaponAudio {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.22, now + 0.001);
+    gain.gain.exponentialRampToValueAtTime(0.22 * EMPTY_GAIN, now + 0.001);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.016);
 
     source.connect(hp);
@@ -759,7 +770,7 @@ export class WeaponAudio {
 
     const oscGain = ctx.createGain();
     oscGain.gain.setValueAtTime(0.0001, now);
-    oscGain.gain.exponentialRampToValueAtTime(0.08, now + 0.002);
+    oscGain.gain.exponentialRampToValueAtTime(0.08 * EMPTY_GAIN, now + 0.002);
     oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
 
     osc.connect(oscGain);
@@ -983,8 +994,53 @@ export class WeaponAudio {
     return peak;
   }
 
+  /** Short mono cues share the rifle's listener coordinates. Web Audio releases
+   * the one-shot chain when its source finishes. */
+  private placeEnemyCue(ctx: AudioContext, source: AudioNode, options: EnemyAk47ShotOptions, level: number): void {
+    if (!this.compressor) return;
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = clamp(options.pan ?? 0, -1, 1);
+    const behind = clamp01(options.behind ?? 0);
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = options.occluded ? 1300 : lerp(9000, 3600, behind);
+    filter.Q.value = .7;
+    const gain = ctx.createGain();
+    gain.gain.value = level * (options.occluded ? .48 : 1) * lerp(1, .8, behind);
+    source.connect(filter).connect(gain).connect(pan).connect(this.compressor);
+  }
+
+  playEnemyCall(kind: SquadCue, options: EnemyAk47ShotOptions) {
+    const ctx = this.audioContext;
+    if (!ctx || ctx.state === "suspended" || !this.squadVoices) return;
+    const take = squadTake(kind, options.sourceId, this.previousCalls.get(kind));
+    if (!take || take.offset + take.duration > this.squadVoices.duration + .001) return;
+    this.previousCalls.set(kind, take.variant);
+    const source = ctx.createBufferSource();
+    source.buffer = this.squadVoices;
+    const distance = Math.max(0, options.distanceM - 3);
+    this.placeEnemyCue(ctx, source, options, .097 * Math.exp(-distance / 18));
+    source.start(ctx.currentTime, take.offset, take.duration);
+    return take;
+  }
+
+  playEnemyReload(options: EnemyAk47ShotOptions): void {
+    const ctx = this.audioContext;
+    if (!ctx || ctx.state === "suspended" || !this.reloadFoley || options.distanceM >= 20) return;
+    // Only the release and slide. Never imply that a distant reload completed.
+    const volume = .029 * clamp01(1 - options.distanceM / 20);
+    for (const id of ["magRelease", "slideOut"] as const) {
+      const clip = this.reloadFoley.get(id)?.buffers[0];
+      if (!clip) continue;
+      const source = ctx.createBufferSource();
+      source.buffer = clip;
+      this.placeEnemyCue(ctx, source, options, id === "magRelease" ? volume : volume * .7);
+      source.start(ctx.currentTime + (id === "magRelease" ? 0 : .045));
+    }
+  }
+
   /** A quieter, muffled footfall. The manager normalizes distance over 20 m. */
-  playEnemyFootstep(distanceNorm: number): void {
+  playEnemyFootstep(distanceNorm: number, spatial?: EnemyAk47ShotOptions): void {
     if (distanceNorm >= 1) return;
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.compressor) return;
@@ -1000,7 +1056,7 @@ export class WeaponAudio {
     // do not accumulate a constant bed of footsteps across the map.
     const gain = (0.03 + 0.12 * falloff) * Math.min(1, 4 * falloff) * this.randRange(0.8, 1.2);
     const pitch = this.randRange(0.78, 0.92);
-    this.playFootstepBurst(now, gain, pitch);
+    this.playFootstepBurst(now, gain, pitch, spatial);
   }
 
   /**
@@ -1008,11 +1064,11 @@ export class WeaponAudio {
    * Safe to call multiple times — only starts once.
    */
   startAmbient(): void {
-    if (this.ambientRunning) return;
+    if (this.ambience) return;
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.masterGain) return;
     // Schedule even while resume() is pending: the audio clock starts on unlock.
-    this.ambientRunning = true;
+    this.ambience = new BazaarAmbience(ctx, this.masterGain);
 
     // A longer bed with slow overlapping gusts avoids a static wind drone.
     const AMBIENT_DURATION_S = 12.0;
@@ -1020,10 +1076,11 @@ export class WeaponAudio {
     const frameCount = Math.floor(AMBIENT_DURATION_S * sampleRate);
     const buf = ctx.createBuffer(1, frameCount, sampleRate);
     const data = buf.getChannelData(0);
+    const overlap = new Float32Array(Math.floor(.35 * sampleRate));
 
     // Very slow, smooth noise (pink-ish: generated by 6 running sums for 1/f character)
     let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0;
-    for (let i = 0; i < frameCount; i++) {
+    for (let i = 0; i < frameCount + overlap.length; i++) {
       const white = Math.random() * 2 - 1;
       b0 = 0.99886 * b0 + white * 0.0555179;
       b1 = 0.99332 * b1 + white * 0.0750759;
@@ -1034,16 +1091,10 @@ export class WeaponAudio {
       const pink = (b0 + b1 + b2 + b3 + b4 + b5 + white * 0.5362) * 0.11;
       const phase = (i / frameCount) * Math.PI * 2;
       const gust = 0.8 + 0.38 * Math.sin(phase) + 0.16 * Math.sin(phase * 3 + 0.7);
-      data[i] = pink * gust;
+      if (i < frameCount) data[i] = pink * gust;
+      else overlap[i - frameCount] = pink * gust;
     }
-
-    // Smooth loop transition: fade first/last 0.1s
-    const fadeLen = Math.floor(0.1 * sampleRate);
-    for (let i = 0; i < fadeLen; i++) {
-      const t = i / fadeLen;
-      data[i]! *= t;
-      data[frameCount - 1 - i]! *= t;
-    }
+    overlapWind(data, overlap);
 
     const source = ctx.createBufferSource();
     source.buffer = buf;
@@ -1060,7 +1111,7 @@ export class WeaponAudio {
 
     source.connect(lp);
     lp.connect(gainNode);
-    gainNode.connect(this.masterGain);
+    gainNode.connect(this.ambience.wind);
 
     source.start();
     this.ambientSource = source;
@@ -1069,8 +1120,12 @@ export class WeaponAudio {
     // Fade in gently; the master bus applies a further 0.1 gain.
     const now = ctx.currentTime;
     gainNode.gain.setValueAtTime(0.0, now);
-    gainNode.gain.linearRampToValueAtTime(0.09, now + 3.0);
+    gainNode.gain.linearRampToValueAtTime(0.054, now + 3.0);
     this.marketplaceLoadPromise ??= this.startMarketplace(ctx);
+  }
+
+  updateAmbient(spec: RuntimeBlockoutSpec, x: number, z: number): void {
+    this.ambience?.update(spec, x, z);
   }
 
   private async startMarketplace(ctx: AudioContext): Promise<void> {
@@ -1079,7 +1134,10 @@ export class WeaponAudio {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
       // A late load must not revive ambience after mute, disposal, or restart.
-      if (this.audioContext !== ctx || !this.ambientRunning || !this.masterGain) return;
+      if (this.audioContext !== ctx || !this.ambience) return;
+      for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+        softenMarketCalls(buffer.getChannelData(ch), buffer.sampleRate);
+      }
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
@@ -1089,7 +1147,7 @@ export class WeaponAudio {
       // The asset is stored 100x louder; this and master 0.1 restore the approved level.
       gain.gain.linearRampToValueAtTime(0.1, ctx.currentTime + 3);
       const duck = ctx.createGain();
-      source.connect(gain).connect(duck).connect(this.masterGain);
+      source.connect(gain).connect(duck).connect(this.ambience.market);
       source.start();
       this.marketplaceSource = source;
       this.marketplaceGain = gain;
@@ -1122,7 +1180,8 @@ export class WeaponAudio {
       this.ambientGain.disconnect();
       this.ambientGain = null;
     }
-    this.ambientRunning = false;
+    this.ambience?.dispose();
+    this.ambience = null;
     this.loadPromise = null;
     this.stopReload();
     this.shotVariants = null;
@@ -1141,6 +1200,9 @@ export class WeaponAudio {
     this.playerBurst = {};
     this.lastPlayerEvent = null;
     this.enemyBursts.clear();
+    this.voiceLoadPromise = null;
+    this.squadVoices = null;
+    this.previousCalls.clear();
     this.lastPlayerVariant = -1;
     this.unusedPlayerTakes.length = 0;
     this.arcadeReturn?.disconnect();
@@ -1240,6 +1302,14 @@ export class WeaponAudio {
 
     const ctx = this.audioContext;
     if (!ctx) return;
+
+    // A delayed voice download must never hold up the first rifle shot.
+    this.voiceLoadPromise ??= this.loadLayerWithExtensions(ctx, "/assets/audio/squad/calls", [".mp3"])
+      .then(({ buffer }) => {
+        if (this.audioContext !== ctx) return;
+        this.squadVoices = buffer;
+        if (!buffer) console.warn("[WeaponAudio] squad calls unavailable");
+      });
 
     this.loadPromise = (async () => {
       const [closeLayer, tailLayer, reloadLayer, killDingLayer, reloadFoleyLayer, attacks] = await Promise.all([
@@ -1426,12 +1496,12 @@ export class WeaponAudio {
     highpass.connect(lowShelf);
     lowShelf.connect(highShelf);
     highShelf.connect(drive);
-    if (lowpass) {
-      drive.connect(lowpass);
-      lowpass.connect(destination);
-    } else {
-      drive.connect(destination);
-    }
+    // Keep the character of the saturated kill cue while trimming its output.
+    const trim = this.audioContext.createGain();
+    trim.gain.value = KILL_GAIN;
+    if (lowpass) drive.connect(lowpass).connect(trim);
+    else drive.connect(trim);
+    trim.connect(destination);
 
     const offsetSeconds = Math.max(0, options.offsetSeconds ?? 0);
     source.start(startTime, Math.min(offsetSeconds, Math.max(0, buffer.duration - 0.001)));
@@ -1443,6 +1513,7 @@ export class WeaponAudio {
       highShelf.disconnect();
       drive.disconnect();
       lowpass?.disconnect();
+      trim.disconnect();
       options.onEnded?.();
     };
   }
@@ -1569,7 +1640,7 @@ export class WeaponAudio {
     };
   }
 
-  private playFootstepBurst(startTime: number, gain: number, pitchShift: number): void {
+  private playFootstepBurst(startTime: number, gain: number, pitchShift: number, spatial?: EnemyAk47ShotOptions): void {
     if (!this.audioContext || !this.compressor || !this.footstepNoiseBuffer) return;
 
     const ctx = this.audioContext;
@@ -1606,7 +1677,8 @@ export class WeaponAudio {
     bandpass.connect(lowShelf);
     lowShelf.connect(gainNode);
     gainNode.connect(drive);
-    drive.connect(this.compressor);
+    if (spatial) this.placeEnemyCue(ctx, drive, spatial, 1);
+    else drive.connect(this.compressor);
 
     source.start(startTime);
     source.stop(startTime + DURATION_S + 0.01);

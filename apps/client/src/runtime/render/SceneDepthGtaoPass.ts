@@ -3,6 +3,7 @@ import {
   DepthTexture,
   NoBlending,
   PerspectiveCamera,
+  RedFormat,
   Scene,
   ShaderMaterial,
   Vector2,
@@ -48,6 +49,12 @@ export class SceneDepthGtaoPass extends GTAOPass {
 
   constructor(width: number, height: number) {
     super(new Scene(), new PerspectiveCamera(), width, height);
+    // Only the red channel carries visibility. Keep the same half-float
+    // precision and avoid storing three unused channels and private depth.
+    for (const target of [this.gtaoRenderTarget, this.pdRenderTarget]) {
+      target.texture.format = RedFormat;
+      target.depthBuffer = false;
+    }
     // The stock constructor allocated a full-size normal target for its own
     // G-buffer. Keep it (the base class dereferences it) but at one texel.
     (this as unknown as { normalRenderTarget: WebGLRenderTarget }).normalRenderTarget.setSize(1, 1);

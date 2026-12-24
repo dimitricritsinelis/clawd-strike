@@ -1,7 +1,7 @@
 import type { HealthHud } from "../ui/HealthHud";
 import type { AmmoHud } from "../ui/AmmoHud";
 import type { TimerHud } from "../ui/TimerHud";
-import type { KillFeed } from "../ui/KillFeed";
+import { HUD_FONT } from "../../shared/uiFonts";
 
 export function getAppRoot(): HTMLElement {
   const app = document.querySelector<HTMLElement>("#app");
@@ -12,6 +12,7 @@ export function getAppRoot(): HTMLElement {
 export function createRuntimeRoot(appRoot: HTMLElement): HTMLDivElement {
   const runtimeRoot = document.createElement("div");
   runtimeRoot.id = "runtime-root";
+  runtimeRoot.style.setProperty("--hud-font", HUD_FONT);
   runtimeRoot.style.position = "absolute";
   runtimeRoot.style.inset = "0";
   runtimeRoot.style.background = "#0b0b0b";
@@ -39,6 +40,7 @@ export function createOverlay(root: HTMLElement, style: Partial<CSSStyleDeclarat
 
 export function createCrosshair(root: HTMLElement): HTMLDivElement {
   const crosshair = document.createElement("div");
+  crosshair.className = "hud-crosshair";
   crosshair.style.position = "absolute";
   crosshair.style.left = "50%";
   crosshair.style.top = "50%";
@@ -76,15 +78,10 @@ export function configureMobileHud(
   healthHud: HealthHud,
   ammoHud: AmmoHud,
   timerHud: TimerHud,
-  killFeed: KillFeed,
 ): (dt: number, currentHealth: number, currentMag: number) => void {
-  // Compact status sits above the touch-action band in every aspect ratio.
-  // Reload reaches 118px above the safe-area edge; leave a 14px gap.
-  // Design: strip away panel chrome, use thin bars + floating text
-  // Auto-opacity: 0.6 base, flash to 1.0 on state change for 1.5s
-
-  const MOBILE_STATUS_BOTTOM = "calc(132px + env(safe-area-inset-bottom, 0px))";
-  const MOBILE_BASE_OPACITY = "0.6";
+  const hRoot = healthHud.root;
+  const aRoot = ammoHud.root;
+  const MOBILE_BASE_OPACITY = "0.85";
   const MOBILE_FLASH_OPACITY = "1";
   const MOBILE_FLASH_DURATION_S = 1.5;
   let mobileHealthFlashTimer = 0;
@@ -92,89 +89,8 @@ export function configureMobileHud(
   let mobilePrevHealth = 100;
   let mobilePrevMag = 30;
 
-  // ── Health: thin edge bar + small number, no panel ──────────
-  const hRoot = healthHud.root;
-  Object.assign(hRoot.style, {
-    bottom: MOBILE_STATUS_BOTTOM,
-    left: `calc(16px + env(safe-area-inset-left, 0px))`,
-    padding: "0",
-    background: "transparent",
-    border: "none",
-    borderRadius: "3px",
-    boxShadow: "none",
-    backdropFilter: "none",
-    transform: "none",
-    minWidth: "120px",
-    width: "120px",
-    opacity: MOBILE_BASE_OPACITY,
-    transition: "opacity 0.3s ease",
-  });
-  // Hide "HP" label (child 1), shrink numeric (child 2), widen bar (child 3)
-  const hChildren = Array.from(hRoot.children) as HTMLElement[];
-  if (hChildren[1]) hChildren[1].style.display = "none"; // "HP" label
-  if (hChildren[2]) {
-    Object.assign(hChildren[2].style, {
-      fontSize: "18px",
-      fontWeight: "700",
-      marginBottom: "3px",
-      minWidth: "0",
-      textShadow: "0 1px 4px rgba(0, 0, 0, 1), 0 0 8px rgba(0, 0, 0, 0.5)",
-    });
-  }
-  if (hChildren[3]) (hChildren[3] as HTMLElement).style.height = "6px";
-
-  // ── Ammo: floating text, no panel ───────────────────────────
-  const aRoot = ammoHud.root;
-  Object.assign(aRoot.style, {
-    bottom: MOBILE_STATUS_BOTTOM,
-    right: `calc(10px + env(safe-area-inset-right, 0px))`,
-    padding: "0",
-    background: "transparent",
-    border: "none",
-    borderRadius: "0",
-    boxShadow: "none",
-    backdropFilter: "none",
-    transform: "none",
-    textAlign: "right",
-    opacity: MOBILE_BASE_OPACITY,
-    transition: "opacity 0.3s ease",
-  });
-  // Shrink ammo font sizes
-  const aChildren = Array.from(aRoot.children) as HTMLElement[];
-  if (aChildren[0]) {
-    // Row containing magEl and reserveWrap
-    aChildren[0].style.gap = "2px";
-    const magEl = aChildren[0].children[0] as HTMLElement | undefined;
-    if (magEl) {
-      Object.assign(magEl.style, {
-        fontSize: "22px",
-        minWidth: "0",
-        textShadow: "0 1px 4px rgba(0, 0, 0, 1), 0 0 8px rgba(0, 0, 0, 0.5)",
-      });
-    }
-    const reserveWrap = aChildren[0].children[1] as HTMLElement | undefined;
-    if (reserveWrap) {
-      reserveWrap.style.fontSize = "11px";
-      const reserveSpan = reserveWrap.querySelector("span");
-      if (reserveSpan) (reserveSpan as HTMLElement).style.fontSize = "13px";
-    }
-  }
-
-  // ── Timer: more aggressive scale ────────────────────────────
-  timerHud.setBaseScale(0.45);
-  Object.assign(timerHud.root.style, {
-    top: `calc(4px + env(safe-area-inset-top, 0px))`,
-    padding: "2px 10px 3px",
-    minWidth: "80px",
-    background: "rgba(8, 16, 28, 0.35)",
-    borderRadius: "6px",
-    opacity: MOBILE_BASE_OPACITY,
-    transition: "opacity 0.3s ease",
-  });
-
-  // ── Kill feed: compact width ────────────────────────────────
-  killFeed.root.style.width = "220px";
-  killFeed.root.style.minWidth = "0";
+  for (const root of [hRoot, aRoot, timerHud.root]) root.classList.add("hud-touch");
+  hRoot.style.opacity = aRoot.style.opacity = MOBILE_BASE_OPACITY;
 
   // ── Auto-opacity flash helper (called in step loop) ─────────
   return (dt: number, currentHealth: number, currentMag: number): void => {

@@ -1,8 +1,15 @@
 {
-  "name": "Skinned raider candidate",
-  "status": "Awaiting user design approval",
+  "name": "Skinned raider",
+  "status": "Owner-approved HD Raider, optimized game export",
+  "surface": {
+    "clipFrames": 573,
+    "masterTriangles": 80400,
+    "retainedMidpoints": 8,
+    "fittedVertices": 8067
+  },
+  "maps": "8K cloth, leather, dedicated glove and mask panels filtered to 4096 color and tangent normal, 2048 surface response. Fixed 1K rifle with blue steel and oiled wood.",
   "source": "repo://assets/source/enemy-raider/build.py",
-  "sourceMd5": "dcdf207a2e14e67b089b0d2a3da92cc1",
+  "sourceMd5": "0aa2baf63dca453397d444efed756b32",
   "license": "Existing project Tripo character; rifle derivative CC-BY-NC-4.0; new rig and motion Project-Original",
   "dependencies": [
     {
@@ -20,13 +27,32 @@
     }
   ],
   "triangles": {
-    "Raider_Low": 4014,
-    "Raider_High": 23610,
+    "Raider_Low": 4129,
+    "Raider_High": 24198,
     "Raider_Rifle": 3800
   },
-  "bones": 19,
+  "peakWeaponTriangles": 3800,
+  "bones": 20,
   "heightM": 1.8,
-  "motion": "Planted idle, staggered lateral contacts, torso counter-rotation and two-link arms with chest-relative wrist targets.",
+  "motion": "Pivoting lead and follow sidesteps, heel recovery, calibrated rifle and hand contact, suspended pack and thigh-mounted holster.",
+  "detailSources": [
+    {
+      "file": "assets/source/enemy-raider/wardrobe.py",
+      "md5": "b6d57c79ca19a7b11133435423fd63e8"
+    },
+    {
+      "file": "assets/source/enemy-raider/grip.py",
+      "md5": "594ef6089b660c3ee9ccf6a52beae17e"
+    },
+    {
+      "file": "assets/source/enemy-raider/surface.py",
+      "md5": "a80e9d89d4717c2de3c2f7e3bd4029d9"
+    },
+    {
+      "file": "assets/source/enemy-raider/resample.cjs",
+      "md5": "013523519a159022a084d4e32e649fef"
+    }
+  ],
   "coordinates": "Blender +X forward, +Z up; glTF +X forward, +Y up. Foot plane at 0.",
   "animations": [
     "Idle",
@@ -42,7 +68,7 @@
   "files": [
     {
       "file": "raider.glb",
-      "md5": "b5380eff03db636e6496ad8ffbc9af0b"
+      "md5": "679dbdad57a0d2781dd0132a4b052cbd"
     }
   ]
 }

@@ -1,6 +1,7 @@
 import { PointLight, Vector3 } from "three";
 import { RUNTIME_TEXT_API_VERSION } from "../shared/runtimeTextApi";
 import { Game } from "./game/Game";
+import { yieldForInput } from "./map/world/sceneBuild";
 import { LocalRunStats } from "./game/LocalRunStats";
 import { PlayerGait } from "./game/PlayerGait";
 import { createViewModelLighting } from "./weapons/viewModelLighting";
@@ -32,7 +33,7 @@ import { HitVignette } from "./ui/HitVignette";
 import { KillFeed } from "./ui/KillFeed";
 import { HitMarker } from "./ui/HitMarker";
 import { ScoreHud } from "./ui/ScoreHud";
-import { MobileScoreStrip } from "./ui/MobileScoreStrip";
+import "./ui/combatHud.css";
 import { RoundEndScreen } from "./ui/RoundEndScreen";
 import { TimerHud } from "./ui/TimerHud";
 import { DamageNumbers } from "./ui/DamageNumbers";
@@ -49,7 +50,6 @@ import { MobileFullscreenHint } from "./ui/MobileFullscreenHint";
 import { BulletHoleManager } from "./effects/BulletHoleManager";
 import { BuffManager } from "./buffs/BuffManager";
 import { BUFF_TYPES, type BuffType } from "./buffs/BuffTypes";
-import { BuffHud } from "./ui/BuffHud";
 import { BuffTextHud } from "./ui/BuffTextHud";
 import { BuffVignette } from "./ui/BuffVignette";
 import { getGameplayTuning } from "./tuning/gameplayTuning";
@@ -94,6 +94,7 @@ import {
   makeScoreStorageKey,
   normalizeScoreValue,
   readBestScore,
+  readBestHolder,
   writeBestScore,
 } from "./bootstrap/scoreStorage";
 import { loadRuntimeMaterials } from "./bootstrap/assetLoading";
@@ -171,7 +172,7 @@ type DebugBuffOrbPayload = {
 
 type DebugBuffVignettePayload = {
   action?: "activate" | "deactivate" | "clear";
-  type?: BuffType | "rallying_cry";
+  type?: BuffType;
   exclusive?: boolean;
 };
 
@@ -213,6 +214,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     cleanup.push(() => resource.dispose());
     return resource;
   }
+  const { signal } = options;
+  cleanup.push(() => options.warmup?.models?.dispose());
   let viewModel: ViewModelInstance | null = options.warmup?.viewModel ?? null;
   cleanup.push(() => viewModel?.dispose());
   const parsedUrlParams = parseRuntimeUrlParams(window.location.search);
@@ -221,8 +224,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const qaTelemetryTargets = new Set(parsedUrlParams.qaTargets);
   const shadowsEnabled = parsedUrlParams.shadows;
   const controlMode = options.controlMode ?? parsedUrlParams.controlMode;
-  const playerName = options.playerName ?? parsedUrlParams.playerName;
-  if (!playerName) {
+  const playerName = options.playerName ?? parsedUrlParams.playerName ?? "";
+  if (!playerName && !options.player) {
     throw new Error("Runtime requires a validated player name.");
   }
   const runtimeParams = {
@@ -262,13 +265,14 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const effectiveUnlimitedHealth = isLocalHostRuntime && runtimeParams.unlimitedHealthExplicit === true;
   const warmupAssets = options.warmup ?? null;
   const warmupTimedOut = warmupAssets?.timedOut === true;
-  // A prefetch deadline measures network readiness, not desktop GPU capability.
-  const performanceSafeFallback = mobile && warmupTimedOut;
   const bootStartedAtMs = performance.now();
 
   // Without a map there is no playable runtime. Reject before mounting any UI.
   const mapAssets = warmupAssets?.mapAssets ?? await loadMap(runtimeParams.mapId);
+  signal?.throwIfAborted();
   const runtimeRoot = createRuntimeRoot(getAppRoot());
+  runtimeRoot.inert = true;
+  runtimeRoot.style.visibility = "hidden";
   cleanup.push(() => runtimeRoot.remove());
   const warningOverlay = createOverlay(runtimeRoot, {
     left: "16px",
@@ -284,22 +288,18 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
   const crosshair = createCrosshair(runtimeRoot);
   const perfHud = own(new PerfHud(runtimeRoot, runtimeParams.perf));
-  const ammoHud = own(new AmmoHud(runtimeRoot));
+  const ammoHud = own(new AmmoHud(runtimeRoot, gameplayTuning.player.economy.magazineCapacity));
   const healthHud = own(new HealthHud(runtimeRoot));
   healthHud.setGodModeEnabled(effectiveUnlimitedHealth);
   const hitVignette = own(new HitVignette(runtimeRoot));
   const deathScreen = own(new DeathScreen(runtimeRoot, gameplayTuning.flow.deathRestart));
   const hitMarker = own(new HitMarker(crosshair));
   let runStats = new LocalRunStats();
-  const desktopScoreHud = mobile ? null : own(new ScoreHud(runtimeRoot, runtimeParams.playerName));
-  const scoreHud = desktopScoreHud ?? own(new MobileScoreStrip(runtimeRoot));
-  const killFeed = own(new KillFeed(runtimeRoot, {
-    anchorEl: scoreHud.root,
-    gapPx: 8,
-  }));
-  const roundEndScreen = own(new RoundEndScreen(runtimeRoot));
+  const scoreHud = own(new ScoreHud(runtimeRoot, mobile));
+  const killFeed = own(new KillFeed(scoreHud.root));
+  const roundEndScreen = own(new RoundEndScreen(runtimeRoot, mobile));
   const timerHud = own(new TimerHud(runtimeRoot));
-  const headshotBanner = own(new HeadshotBanner(runtimeRoot));
+  const headshotBanner = own(new HeadshotBanner(runtimeRoot, mobile));
   const countdownHud = own(new CountdownHud(runtimeRoot));
   const damageNumbers = own(new DamageNumbers(runtimeRoot));
   const pauseMenu = own(new PauseMenu(runtimeRoot, gameplayTuning, mobile));
@@ -311,8 +311,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const effectiveFloorQuality = mobile ? "1k" : runtimeParams.floorQuality;
   const qaAssetPlan = qaAssetProfile
     ? createQaAssetPlan(mapAssets, qaAssetProfile, {
-        floorPbr: runtimeParams.floorMode === "pbr" && !performanceSafeFallback && !mobile,
-        wallPbr: runtimeParams.wallMode === "pbr" && !performanceSafeFallback && !mobile,
+        floorPbr: runtimeParams.floorMode === "pbr" && !mobile,
+        wallPbr: runtimeParams.wallMode === "pbr" && !mobile,
         textureTier: effectiveFloorQuality === "1k" ? "1k" : "2k",
       })
     : null;
@@ -338,14 +338,12 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     (resolvedShot?.cameraPose?.pos.y ?? 0) > OVERVIEW_VIEWMODEL_DISABLE_HEIGHT_M;
 
   setEnemyVisualModelStreamingEnabled(
-    !deterministicQa
-      && !performanceSafeFallback
-      && (warmupAssets?.enemyVisualsReady ?? true),
+    !deterministicQa && (warmupAssets?.enemyVisualsReady ?? true),
   );
 
   const renderer = own(new Renderer(runtimeRoot, {
-    ao: (performanceSafeFallback || mobile || overviewShotAtBoot) ? false : runtimeParams.ao,
-    post: !(performanceSafeFallback || mobile || overviewShotAtBoot),
+    ao: (mobile || overviewShotAtBoot) ? false : runtimeParams.ao,
+    post: !(mobile || overviewShotAtBoot),
     maxPixelRatio: mobile ? 1.0 : undefined,
     minPixelRatio: mobile ? 0.75 : undefined,
     disableShadows: mobile || overviewShotAtBoot || !shadowsEnabled,
@@ -373,8 +371,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   if (audioMuted) {
     console.info("[runtime:audio] muted (automated or agent-driven session)");
   }
-  weaponAudio.prewarmCombatFeedback();
-  const viewModelEnabled = runtimeParams.vm && !performanceSafeFallback && !deterministicQa;
+  const viewModelEnabled = runtimeParams.vm && !deterministicQa;
   let viewModelVisible = false;
 
   const appendWarning = (message: string): void => {
@@ -419,19 +416,18 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     },
   });
 
-  if (performanceSafeFallback) {
-    appendWarning("Runtime warmup timed out. Using performance-safe fallback before spawn.");
-  }
-  if (!deterministicQa && warmupAssets && !warmupTimedOut && !warmupAssets.enemyVisualsReady && !mobile) {
+  if (!deterministicQa && runtimeParams.controlMode !== "human" && warmupAssets && !warmupTimedOut && !warmupAssets.enemyVisualsReady) {
     appendWarning("Enemy model warmup failed. Using fallback enemy meshes to avoid late asset streaming.");
   }
 
   const { resolvedFloorMode, resolvedWallMode, floorMaterials, wallMaterials, propModels, facadeModels } =
     await loadRuntimeMaterials({
-      runtimeParams, performanceSafeFallback, mobile, warmupAssets, mapAssets,
+      runtimeParams, mobile, warmupAssets, mapAssets,
       qaAssetPlan, qaAssetTracker, effectiveFloorQuality, appendWarning,
+      ...(signal ? { signal } : {}),
     });
 
+  signal?.throwIfAborted();
   if (qaDirectTextureResult) {
     const directTextureError = await qaDirectTextureResult;
     if (directTextureError !== null) {
@@ -463,7 +459,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const bootTelemetry = {
     revealPhase: "warming" as RevealPhase,
     warmupTimedOut,
-    performanceSafeFallback,
+    // Preserve the boot telemetry field. Network delays no longer lower graphics quality.
+    performanceSafeFallback: false,
     enemyVisualsReady: warmupAssets?.enemyVisualsReady ?? false,
     viewModelPrewarmed: Boolean(warmupAssets?.viewModel),
     hiddenWarmupRenderDone: false,
@@ -521,6 +518,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let bulletHoles: BulletHoleManager | null = null;
 
   const game = new Game({
+    deferInputBindings: true,
     gameplayTuning,
     controlMode: runtimeParams.controlMode,
     mapId: runtimeParams.mapId,
@@ -600,7 +598,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     ...(runtimeParams.debug ? { onTogglePerfHud: () => perfHud.toggle() } : {}),
   });
   cleanup.push(() => game.teardown());
-  game.setEnemyNameplatesVisible(!shotActive);
+  let labelsVisible = !shotActive;
+  game.setEnemyNameplatesVisible(labelsVisible);
   game.setEnemyVisualsVisible(!shotActive);
   // The shot briefly lights nearby walls and floor. It stays in the scene at
   // zero so firing never changes the light count (and recompiles materials).
@@ -621,7 +620,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     seed: runtimeParams.seed ?? 1,
     tuning: gameplayTuning.buffs,
   }));
-  const buffHud = own(new BuffHud(runtimeRoot));
   const buffTextHud = own(new BuffTextHud(runtimeRoot, gameplayTuning));
   const buffVignette = own(new BuffVignette(runtimeRoot));
 
@@ -637,7 +635,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const clearAllBuffRuntimeState = (): void => {
     buffManager.clearAllBuffs();
     resetAllBuffModifiers();
-    buffHud.clear();
     buffTextHud.clear();
   };
 
@@ -733,7 +730,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
   let pendingKillHeal = 0;
   let pendingKillReserveAmmo = 0;
-  game.setEnemyKillCallback((name, isHeadshot, deathPos, enemyIndex, isWaveClosingKill) => {
+  game.setEnemyKillCallback((name, isHeadshot, deathPos, enemyIndex) => {
     enqueueCombatFeedback({
       type: "kill",
       enemyName: name,
@@ -742,10 +739,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     pushPublicFeedback({ type: "kill" });
     pendingKillHeal += gameplayTuning.player.economy.killHeal;
     pendingKillReserveAmmo += gameplayTuning.player.economy.killReserveAmmo;
-    buffManager.recordKill(isHeadshot);
-    buffManager.onEnemyDeath(enemyIndex, deathPos, {
-      waveClosing: isWaveClosingKill && gameplayTuning.buffs.waveCarry.bankWaveClosingDrop,
-    });
+    buffManager.onEnemyDeath(enemyIndex, deathPos);
   });
 
   // New wave → keep run score, but reset per-wave breakdowns and timing.
@@ -769,15 +763,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     }
     if (!waveCarry.droppedOrbs) {
       buffManager.clearOrbs();
-    }
-    if (waveCarry.bankWaveClosingDrop) {
-      buffManager.activateBankedWaveClosingBuff();
-    }
-    if (buffManager.checkRallyingCry()) {
-      // Previous wave was 10/10 headshots — defer activation so player
-      // sees the round-end screen disappear before buffs kick in
-      pendingRallyingCry = true;
-      rallyingCryDelayS = 0.5;
     }
   });
 
@@ -807,14 +792,10 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       game.restartRun();
       viewModel?.reset?.();
       clearAllBuffRuntimeState();
-      // Per-wave headshot progress is run-scoped: without this a 10/10 wave in
-      // the previous run grants a free Rallying Cry on the next run's wave 2.
       buffManager.resetWaveProgress();
       roundEndScreen.hide();
       roundEndShowing = false;
       roundEndElapsedS = 0;
-      pendingRallyingCry = false;
-      rallyingCryDelayS = 0;
       killFeed.clear();
       headshotBanner.clear();
       hitMarker.clear();
@@ -846,19 +827,17 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     });
   };
 
-  // Only precompile the entire scene for hardware desktop players. Automation
+  // Prime the actual human rendering profile before revealing the scene. Automation
   // can opt in with ?bootGate=1. Software GL has its own completion fence.
   const humanBootGateEligible =
     !deterministicQa
-    && !mobile
     && runtimeParams.controlMode === "human"
     && runtimeParams.shot === null
     && (navigator.webdriver !== true || runtimeParams.forceHumanBootGate)
     && !isLikelySoftwareGl(renderer);
 
   if (
-    humanBootGateEligible
-    && !performanceSafeFallback
+    !deterministicQa && runtimeParams.controlMode === "human"
     && !(warmupAssets?.enemyVisualsReady ?? false)
   ) {
     // Warmup did not finish the enemy model template (it may have failed
@@ -875,13 +854,19 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // disabled model streaming; a successful settle here supersedes it —
     // without this, the retry would resolve a template no enemy ever uses.
     setEnemyVisualModelStreamingEnabled(templateReady);
-    if (!templateReady && (!warmupAssets || warmupTimedOut)) {
-      // A completed but failed warmup already produced the fallback-mesh warning.
+    if (!templateReady) {
       appendWarning("Enemy model unavailable. Using fallback enemy meshes.");
     }
   }
 
-  game.setMapSpecs(mapAssets.blockout, mapAssets.anchors);
+  signal?.throwIfAborted();
+  if (runtimeParams.controlMode === "human" && !deterministicQa) {
+    await yieldForInput();
+    await game.prepareMapSpecs(mapAssets.blockout, mapAssets.anchors, signal);
+    signal?.throwIfAborted();
+  } else {
+    game.setMapSpecs(mapAssets.blockout, mapAssets.anchors);
+  }
   if (overviewShotAtBoot) {
     // At overview altitude sub-2.5 m meshes are only a few pixels wide, yet the
     // uncullable whole-map draw list makes the deterministic review camera take
@@ -925,6 +910,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     if (humanBootGateEligible || renderer.softwareRendering) {
       const software = renderer.softwareRendering;
       const assetSettle = await waitForPendingAssetLoads(MAP_ASSET_SETTLE_TIMEOUT_MS);
+      signal?.throwIfAborted();
       let compileTimeoutId = 0;
       try {
         bootTelemetry.precompiled = await Promise.race([
@@ -944,11 +930,15 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         throw new Error(`Software scene precompile exceeded ${MAP_SCENE_COMPILE_TIMEOUT_MS}ms`);
       }
       const webgl = renderer.getWebGLRenderer();
+      signal?.throwIfAborted();
       const uploaded = webgl ? await uploadTexturesInBatches(webgl, [
-        ...collectSceneTextures(game.scene),
         ...(viewModel?.viewModelScene ? collectSceneTextures(viewModel.viewModelScene) : []),
-      ]) : 0;
+        ...collectSceneTextures(game.scene, game.camera),
+      ], signal) : 0;
+      signal?.throwIfAborted();
       console.info(`[runtime:boot] map readiness (assets=${assetSettle}, compiled=${bootTelemetry.precompiled}, texturesUploaded=${uploaded})`);
+      await yieldForInput();
+      signal?.throwIfAborted();
       const started = performance.now();
       renderFrameNow();
       if (software) {
@@ -958,16 +948,24 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       bootTelemetry.hiddenWarmupRenderDone = true;
     }
   } catch (error) {
-    if (renderer.softwareRendering) throw error;
+    if (renderer.softwareRendering || signal?.aborted) throw error;
     appendWarning(`Map readiness gate failed. Revealing anyway.\n${error instanceof Error ? error.message : String(error)}`);
   } finally {
     disposeWarmupOrb();
   }
 
+  signal?.throwIfAborted();
   syncViewportIfChanged();
   markBootReady();
   bootTelemetry.revealPhase = "ready";
   console.info(`[runtime:boot] runtime marked ready at ${bootTelemetry.readyAtMs?.toFixed(1) ?? "n/a"}ms`);
+
+  // Park the prepared scene here. Do not install the game API, capture
+  // controls, start audio or open a scored session while the menu owns input.
+  if (options.player) runtimeParams.playerName = await options.player;
+  signal?.throwIfAborted();
+  if (!runtimeParams.playerName) throw new Error("Runtime requires a validated player name.");
+  weaponAudio.prewarmCombatFeedback();
 
   let touchInput: TouchInputManager | null = null;
   let mobileTouchHud: MobileTouchHud | null = null;
@@ -1006,7 +1004,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     };
     runtimeRoot.addEventListener("touchstart", unlockAudioOnTouch, { passive: true });
 
-    mobileFlashUpdate = configureMobileHud(healthHud, ammoHud, timerHud, killFeed);
+    mobileFlashUpdate = configureMobileHud(healthHud, ammoHud, timerHud);
 
     // Add touch-action: manipulation to root to prevent 300ms tap delay
     runtimeRoot.style.touchAction = "manipulation";
@@ -1061,8 +1059,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let roundEndShowing = false;  // true while round-end overlay is displayed
   let roundEndElapsedS = 0;     // active, unpaused time spent in intermission
   let startCountdownS = 0;      // pre-combat countdown after the loading screen; sim and wave timer wait on it
-  let pendingRallyingCry = false;  // true when rallying cry should fire after delay
-  let rallyingCryDelayS = 0;       // countdown before rallying cry activates
   roundEndScreen.onContinue = () => {
     const skipAfterS = gameplayTuning.flow.skipAvailableAfterS;
     if (
@@ -1114,7 +1110,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     deriveSharedChampionBoardKey(gameplayProfileIdentity),
   );
   let bestScore = readBestScore(scoreStorageKey);
-  desktopScoreHud?.setBestScore(bestScore);
+  pauseMenu.setSessionBest(bestScore, readBestHolder(scoreStorageKey));
   let sharedChampionSnapshot: SharedChampionSnapshot = getSharedChampionSnapshot(gameplayProfileIdentity);
   let sharedChampionFinalizedForCurrentRun = false;
   const applySharedChampionSnapshot = (snapshot: SharedChampionSnapshot): void => {
@@ -1125,8 +1121,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       status: nextChampion ? "ready" : snapshot.status,
       champion: nextChampion,
     };
-    desktopScoreHud?.setSharedChampion(sharedChampionSnapshot);
-    deathScreen.setSharedChampion(sharedChampionSnapshot);
+    pauseMenu.setSharedChampion(sharedChampionSnapshot);
   };
   applySharedChampionSnapshot(sharedChampionSnapshot);
   void loadSharedChampion({ profileIdentity: gameplayProfileIdentity }).then((snapshot) => {
@@ -1168,7 +1163,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let feedbackEpisodeId = 1;
   let feedbackEventId = 0;
   let recentPublicFeedbackEvents: PublicAgentFeedbackEvent[] = [];
-  beginSharedChampionRun();
   const pendingAgentActions: AgentAction[] = [];
   const isInternalDebugSurface = resolveInternalDebugSurface(import.meta.env.DEV, window.location.hostname);
   const resetPublicFeedback = (): void => {
@@ -1255,9 +1249,9 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         }
         case "kill": {
           const killStartedAtMs = performance.now();
-          killFeed.addKill(runtimeParams.playerName, event.enemyName, event.isHeadshot);
           weaponAudio.playKillDing();
           runStats.recordKill(event.isHeadshot);
+          killFeed.addKill(event.enemyName, event.isHeadshot);
           sharedChampionRunLifecycle.recordKill(event.isHeadshot);
           scoreHud.showKill(runStats, event.isHeadshot);
           killFeedbackMs += performance.now() - killStartedAtMs;
@@ -1540,6 +1534,12 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   }
 
   function renderFrameNow(): void {
+    const showLabels = !shotActive && !pauseMenu.isVisible();
+    if (showLabels !== labelsVisible) {
+      labelsVisible = showLabels;
+      game.setEnemyNameplatesVisible(showLabels);
+    }
+    game.layoutEnemyNameplates(renderer.getHeight());
     renderer.renderWithViewModel(
       game.scene,
       game.camera,
@@ -1668,8 +1668,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       };
       if (lastRunScore > bestScore) {
         bestScore = lastRunScore;
-        writeBestScore(scoreStorageKey, bestScore);
-        desktopScoreHud?.setBestScore(bestScore);
+        writeBestScore(scoreStorageKey, bestScore, runtimeParams.playerName);
+        pauseMenu.setSessionBest(bestScore, runtimeParams.playerName);
       }
       if (!sharedChampionFinalizedForCurrentRun) {
         sharedChampionFinalizedForCurrentRun = true;
@@ -1698,10 +1698,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // AI hearing keeps the gameplay cadence. Local audio and the hands follow
     // actual travel, including sliding along walls and coming to a full stop.
     const grounded = game.getGrounded();
-    const speedMps = game.getSpeedMps();
     const playerCrouched = game.isPlayerCrouched();
     const playerPosition = game.getPlayerPosition();
+    weaponAudio.updateAmbient(mapAssets.blockout, playerPosition.x, playerPosition.z);
     if (simDt > 0) {
+      // Pressing into a wall is silent. Use the same displacement as the
+      // local gait, while retaining the enemy hearing cadence.
+      const speedMps = Math.hypot(playerPosition.x - beforeMove.x, playerPosition.z - beforeMove.z) / simDt;
       if (grounded && speedMps > 0.5) {
         hearingTimerS -= simDt;
         if (hearingTimerS <= 0) {
@@ -1744,7 +1747,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       const countdown = game.getWaveCountdownS() ?? 0;
       const skipAfterS = gameplayTuning.flow.skipAvailableAfterS;
       roundEndScreen.update(
-        dt,
         countdown,
         skipAfterS !== null && roundEndElapsedS >= skipAfterS,
       );
@@ -1761,7 +1763,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       deathScreen.show({
         playerName: runtimeParams.playerName,
         finalScore: runStats.score,
-        bestScore,
         waveReached: game.getWaveNumber(),
         wavesCleared: Math.max(0, game.getWaveNumber() - 1),
         kills: lastRunSummary?.kills ?? runStats.kills,
@@ -1788,15 +1789,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       mobileFlashUpdate?.(dt, currentHealth, ammoSnap.mag);
     }
 
-    // ── Deferred Rallying Cry activation ──────────────────────────────────────
-    if (pendingRallyingCry && !roundEndShowing) {
-      rallyingCryDelayS -= simDt;
-      if (rallyingCryDelayS <= 0) {
-        pendingRallyingCry = false;
-        buffManager.activateRallyingCry();
-      }
-    }
-
     // ── Buff system per-frame update ──────────────────────────────────────────
     // simDt: buff durations are gameplay state and must not burn down while paused.
     buffManager.update(simDt, playerPosition);
@@ -1805,15 +1797,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       buffManager.consumeBuff("health_boost");
     }
     const activeBuffs = buffManager.getActiveBuffs();
-    const rcActive = buffManager.isRallyingCryActive();
-    buffHud.update({
-      buffs: activeBuffs,
-      rallyingCryActive: rcActive,
-      rallyingCryBuffType: buffManager.getRallyingCryBuffType(),
-      shield: { remaining: game.getOvershield(), capacity: gameplayTuning.buffs.shieldHealth },
-    }, dt);
-    buffTextHud.update(activeBuffs, rcActive);
-    buffVignette.setRallyingCry(rcActive);
+    buffTextHud.update(activeBuffs, game.getOvershield());
     buffVignette.update(dt);
 
     // ── Timer: pause while dead, round-end showing, or the game is paused ────
@@ -2098,7 +2082,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     if (disposed || runtimeActive) return;
     syncViewportIfChanged();
     runtimeActive = true;
+    runtimeRoot.inert = false;
+    runtimeRoot.style.visibility = "visible";
     runtimeRoot.style.pointerEvents = "auto";
+    game.attachInputBindings();
+    beginSharedChampionRun();
     bootTelemetry.revealPhase = "active";
     console.info("[runtime:boot] runtime active");
     attachRuntimeBindings();
@@ -2248,37 +2236,18 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       const action = payload.action ?? (payload.type ? "activate" : "clear");
       const exclusive = payload.exclusive !== false;
       const readState = () => {
-        buffVignette.setRallyingCry(buffManager.isRallyingCryActive());
         buffVignette.update(0);
         return {
           buffs: buffManager.getActiveBuffs().map((buff) => buff.type),
-          rallyingCryActive: buffManager.isRallyingCryActive(),
           visual: buffVignette.getDebugState(),
         };
       };
-      const clearDebugState = (): void => {
-        pendingRallyingCry = false;
-        rallyingCryDelayS = 0;
-        clearAllBuffRuntimeState();
-      };
-
       if (action === "clear") {
-        clearDebugState();
+        clearAllBuffRuntimeState();
         return readState();
       }
 
       const requestedType = payload.type;
-      if (requestedType === "rallying_cry") {
-        if (action === "deactivate") {
-          clearDebugState();
-          return readState();
-        }
-        if (exclusive) {
-          clearDebugState();
-        }
-        buffManager.activateRallyingCry();
-        return readState();
-      }
       if (!requestedType || !isDebugBuffType(requestedType)) {
         return readState();
       }
@@ -2289,7 +2258,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       }
 
       if (exclusive) {
-        clearDebugState();
+        clearAllBuffRuntimeState();
       }
       const result = buffManager.debugActivateBuff(requestedType);
       if (result === "refreshed") {

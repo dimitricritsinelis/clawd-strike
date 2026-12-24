@@ -5,7 +5,7 @@
     "version": "3.0",
     "units": "meters",
     "coordinateSystem": {
-      "origin": "southwest_corner_of_playable_boundary",
+      "origin": "original_market_southwest_corner_20m_east_of_playable_boundary",
       "axes": {
         "x": "east(+)",
         "y": "north(+)",
@@ -105,7 +105,7 @@
     "generatedFrom": {
       "schemaVersion": 1,
       "path": "apps/client/assets-src/maps/bazaar-map/shots.json",
-      "sha256": "6249542534dfe80e78716d99f9bdaea48aa8eaefad80d054aaea29cd71ebe54d",
+      "sha256": "c70d5a7be4616afd30ea725222e5fbf50a2bf99617542d8f9e6c3e1f5c0e1573",
       "generator": "apps/client/scripts/gen-map-runtime.mjs"
     }
   },

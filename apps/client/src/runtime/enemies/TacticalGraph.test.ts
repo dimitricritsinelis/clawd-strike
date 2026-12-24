@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parseAnchorsSpec, parseBlockoutSpec } from "../map/spec/parseMapSpec";
 import type { RuntimeBlockoutSpec } from "../map/spec/types";
+import { rayVsAabb } from "../sim/collision/rayVsAabb";
+import { ENEMY_HALF_WIDTH_M } from "./EnemyController";
+import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import {
   buildTacticalGraph,
   findTacticalPath,
@@ -160,4 +165,56 @@ test("places authored transition nodes on the declared transition surface", () =
     { x: terraceFromRamp?.x, y: terraceFromRamp?.y, z: terraceFromRamp?.z },
     { x: 16, y: 1.4, z: 4 },
   );
+});
+
+test("each Bazaar route clears the walls and solid cover, including the offset Garden Circuit gates", () => {
+  const source = JSON.parse(readFileSync(new URL("../../../public/maps/bazaar-map/map_spec.json", import.meta.url), "utf8"));
+  const anchors = parseAnchorsSpec(source);
+  const graph = buildTacticalGraph(parseBlockoutSpec(source), anchors);
+  type Point = [number, number, number];
+  const snapshot = new URL("../map/world/mapColliders.snapshot.json", import.meta.url);
+  const { colliders }: { colliders: { min: Point; max: Point; id: string }[] } = JSON.parse(readFileSync(snapshot, "utf8"));
+  // Expand the installed collision boxes by a raider's body dimensions.
+  // Test the full segment from the feet of each node to its neighbours.
+  const obstacles = colliders.map(({ min, max, id }) => ({
+    id,
+    minX: min[0] - ENEMY_HALF_WIDTH_M, maxX: max[0] + ENEMY_HALF_WIDTH_M,
+    minY: min[1] - ENEMY_HEIGHT_M, maxY: max[1],
+    minZ: min[2] - ENEMY_HALF_WIDTH_M, maxZ: max[2] + ENEMY_HALF_WIDTH_M,
+  }));
+  for (const anchor of anchors.anchors.filter(a => a.id.startsWith("NAV_"))) {
+    const key = anchor.id.slice(4);
+    const target = graph.nodeById.get("anchor:" + key) ?? graph.nodeById.get("zone:" + key);
+    assert.ok(target && target.tags.includes("garden-circuit"), anchor.id);
+    assert.equal(target.zoneId, anchor.zone);
+    assert.deepEqual([target.x, target.z], [anchor.pos.x, anchor.pos.y]);
+    assert.equal(graph.nodeById.has("anchor:" + anchor.id), false, "approach replaces a waypoint");
+  }
+  const visited = new Set(["zone:SPAWN_A_COURTYARD"]);
+  for (const id of visited) {
+    const a = graph.nodeById.get(id)!;
+    for (const other of a.adjacency) {
+      const b = graph.nodeById.get(other)!;
+      visited.add(other);
+      assert.ok(b.adjacency.includes(id), `${id} missing return from ${other}`);
+      if (other < id) continue;
+      for (const box of obstacles) {
+        const hit = rayVsAabb(a.x, a.y, a.z, b.x - a.x, b.y - a.y, b.z - a.z, 1, box);
+        assert.equal(hit, Infinity, `${id} to ${other} hits ${box.id}`);
+      }
+    }
+  }
+  assert.equal(visited.size, graph.nodes.length, "every waypoint reachable from spawn A");
+});
+
+test("the souk uses the nearby arch by default and can reach the drying hall flank from outside", () => {
+  const source = JSON.parse(readFileSync(new URL("../../../public/maps/bazaar-map/map_spec.json", import.meta.url), "utf8"));
+  const graph = buildTacticalGraph(parseBlockoutSpec(source), parseAnchorsSpec(source));
+  const direct = findTacticalPath(graph, "zone:COVERED_SOUK", "zone:INDIGO_YARD");
+  assert.ok(direct.includes("edge:INDIGO_YARD->SOUK_ARCH"), "taking the long detour through Dyers Alley");
+  const entrance = "edge:INDIGO_YARD->DRYING_HALL";
+  const flank = findTacticalPath(graph, "zone:COVERED_SOUK", entrance, true);
+  assert.equal(flank.at(-1), entrance);
+  assert.ok(flank.includes("zone:DRYING_HALL"));
+  assert.ok(flank.slice(0, -1).every(id => graph.nodeById.get(id)!.zoneId !== "INDIGO_YARD"));
 });

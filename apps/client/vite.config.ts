@@ -1,9 +1,10 @@
 import { defineConfig } from "vite";
 import { createSharedChampionDevPlugin } from "../../server/highScoreVitePlugin";
+import { sceneDelivery } from "./scripts/sceneDeliveryPlugin";
 import { mobileFacadeTextures } from "./scripts/mobileFacadeTextures";
 
 export default defineConfig({
-  plugins: [createSharedChampionDevPlugin(), mobileFacadeTextures()],
+  plugins: [createSharedChampionDevPlugin(), mobileFacadeTextures(), sceneDelivery()],
   server: {
     port: parseInt(process.env.PORT || "5174", 10),
     strictPort: true,

@@ -10,7 +10,6 @@ import {
   MAX_CONSECUTIVE_BUFF_NON_DROPS,
   ORB_LIFETIME_S,
   ORB_PICKUP_RADIUS_M,
-  RALLYING_CRY_DURATION_S,
 } from "./BuffTypes";
 import { rayVsAabb } from "../sim/collision/rayVsAabb";
 import { DeterministicRng } from "../utils/Rng";
@@ -35,11 +34,6 @@ export type BuffManagerOptions = {
   tuning?: GameplayTuning["buffs"];
 };
 
-export type EnemyDeathBuffOptions = {
-  /** Bank a successful final-kill drop instead of spawning an intermission orb. */
-  waveClosing?: boolean;
-};
-
 export type BuffDropResult =
   | {
       dropped: false;
@@ -48,7 +42,6 @@ export type BuffDropResult =
   | {
       dropped: true;
       type: BuffType;
-      disposition: "orb" | "banked";
       forcedByPity: boolean;
     };
 
@@ -76,7 +69,6 @@ export type BuffWaveCarryoverSnapshot = {
   activeBuffs: ActiveBuffSnapshot[];
   orbCount: number;
   pendingOrbCount: number;
-  bankedWaveClosingBuffs: BuffType[];
 };
 
 export class BuffManager {
@@ -89,14 +81,6 @@ export class BuffManager {
   private orbSpawnMs = 0;
   private orbUpdateMs = 0;
 
-  // Headshot tracking for Rallying Cry
-  private waveKills = 0;
-  private waveHeadshots = 0;
-  private previousWaveWasPerfectHeadshots = false;
-  private _rallyingCryActive = false;
-  private rallyingCryBuffType: BuffType | null = null;
-  private lastRallyingCryBuffType: BuffType | null = null;
-
   // Callbacks
   private onBuffActivated: ((type: BuffType, context: BuffActivationContext) => void) | null = null;
   private onBuffExpired: ((type: BuffType) => void) | null = null;
@@ -105,10 +89,8 @@ export class BuffManager {
   // Pseudo-random buff distribution: track recent drops to guarantee variety
   private recentDrops: BuffType[] = [];
   private consecutiveNonDrops = 0;
-  private readonly bankedWaveClosingBuffs: BuffType[] = [];
   private readonly dropRollRng: DeterministicRng;
   private readonly buffTypeRng: DeterministicRng;
-  private readonly rallyingCryRng: DeterministicRng;
   private readonly dropChancePerKill: number;
   private readonly pityMaxConsecutiveMisses: number | null;
   private readonly carryPityAcrossWaves: boolean;
@@ -116,8 +98,6 @@ export class BuffManager {
   private readonly carrySelectionAcrossWaves: boolean;
   private readonly standardDurationS: number;
   private readonly orbLifetimeS: number;
-  private readonly perfectWaveMode: "single-deterministic" | "all-four";
-  private readonly perfectWaveDurationS: number;
   private readonly persistentTypes: ReadonlySet<BuffType>;
 
   constructor(scene: Scene, options: BuffManagerOptions = {}) {
@@ -137,17 +117,13 @@ export class BuffManager {
     this.carrySelectionAcrossWaves = tuning?.selection.carryAcrossWaves ?? true;
     this.standardDurationS = tuning?.standardDurationS ?? 10;
     this.orbLifetimeS = tuning?.orbLifetimeS ?? ORB_LIFETIME_S;
-    this.perfectWaveMode = tuning?.perfectWave.mode ?? "all-four";
-    this.perfectWaveDurationS = tuning?.perfectWave.durationS ?? RALLYING_CRY_DURATION_S;
     this.persistentTypes = new Set<BuffType>(
       (tuning?.shieldPersistsUntilBroken ?? true) ? ["health_boost"] : [],
     );
     const rootRng = options.rng ?? new DeterministicRng(options.seed ?? 1);
-    // Independent streams keep a pity-forced drop from perturbing type or Rally
-    // selection. A given kill sequence therefore remains reproducible.
+    // Keep the drop roll and buff selection reproducible on independent streams.
     this.dropRollRng = rootRng.fork("buff-drop-roll");
     this.buffTypeRng = rootRng.fork("buff-drop-type");
-    this.rallyingCryRng = rootRng.fork("rallying-cry");
   }
 
   setOnBuffActivated(cb: (type: BuffType, context: BuffActivationContext) => void): void {
@@ -169,7 +145,6 @@ export class BuffManager {
   onEnemyDeath(
     _enemyIndex: number,
     deathPosition: { x: number; y: number; z: number },
-    options: EnemyDeathBuffOptions = {},
   ): BuffDropResult {
     const roll = this.dropRollRng.next();
     const rolledDrop = roll < this.dropChancePerKill;
@@ -183,16 +158,6 @@ export class BuffManager {
 
     this.consecutiveNonDrops = 0;
     const randomType = this.pickPseudoRandomBuff();
-    if (options.waveClosing === true) {
-      this.bankedWaveClosingBuffs.push(randomType);
-      return {
-        dropped: true,
-        type: randomType,
-        disposition: "banked",
-        forcedByPity,
-      };
-    }
-
     const def = BUFF_DEFINITIONS[randomType];
     // Defer orb creation to next update() to avoid frame spike during death processing
     this.pendingSpawns.push({
@@ -202,86 +167,21 @@ export class BuffManager {
     return {
       dropped: true,
       type: randomType,
-      disposition: "orb",
       forcedByPity,
     };
   }
 
-  /**
-   * Record a kill for headshot tracking.
-   */
-  recordKill(isHeadshot: boolean): void {
-    this.waveKills++;
-    if (isHeadshot) this.waveHeadshots++;
-  }
-
-  /**
-   * Check if previous wave had 10/10 headshots. Call at wave start.
-   */
-  checkRallyingCry(): boolean {
-    return this.previousWaveWasPerfectHeadshots;
-  }
-
-  /** Activates every buff; used by all-four Rallying Cry and debug tooling. */
-  activateAllBuffs(durationOverrideS?: number): void {
-    for (const type of BUFF_TYPES) {
-      this.activateBuff(type, durationOverrideS);
-    }
-  }
-
-  /**
-   * Activate Rallying Cry: all four buffs for the perfect-wave duration, or one
-   * deterministic buff in "single-deterministic" mode. Repeated calls while it
-   * is active refresh the same selection instead of accumulating effects.
-   */
-  activateRallyingCry(): BuffType | null {
-    if (this.perfectWaveMode === "all-four") {
-      this._rallyingCryActive = true;
-      this.rallyingCryBuffType = null;
-      this.activateAllBuffs(this.perfectWaveDurationS);
-      return null;
-    }
-    const selected = this.rallyingCryBuffType ?? this.pickRallyingCryBuff();
-    this._rallyingCryActive = true;
-    this.rallyingCryBuffType = selected;
-    this.activateBuff(selected, this.perfectWaveDurationS);
-    return selected;
-  }
-
-  /**
-   * Called at wave start. Finalize previous wave stats and reset.
-   */
   onNewWave(): void {
-    // Check if previous wave was 10/10 headshots
-    this.previousWaveWasPerfectHeadshots = this.waveKills >= 10 && this.waveHeadshots >= 10;
-    this.waveKills = 0;
-    this.waveHeadshots = 0;
     if (!this.carryPityAcrossWaves) this.consecutiveNonDrops = 0;
     if (!this.carrySelectionAcrossWaves) this.recentDrops.length = 0;
-    // Active buffs, physical orbs, pending spawns, pity progress and banked
-    // final-kill rewards deliberately carry across the boundary. The runtime
-    // pauses them by calling update(0) during intermission.
   }
 
-  /**
-   * Drops run-scoped headshot, pity, variety and banked-reward progress, then
-   * rewinds the seeded streams. Call when a run ends and a fresh one begins —
-   * otherwise the new run inherits reward progress it did not earn.
-   *
-   * Deliberately NOT part of clearAllBuffs(): the wave-boundary path clears
-   * buffs and then reads previousWaveWasPerfectHeadshots to grant the reward.
-   */
+  /** Restart the run's drop sequence without carrying pity or selection history. */
   resetWaveProgress(): void {
-    this.waveKills = 0;
-    this.waveHeadshots = 0;
-    this.previousWaveWasPerfectHeadshots = false;
     this.consecutiveNonDrops = 0;
     this.recentDrops.length = 0;
-    this.bankedWaveClosingBuffs.length = 0;
-    this.lastRallyingCryBuffType = null;
     this.dropRollRng.reset();
     this.buffTypeRng.reset();
-    this.rallyingCryRng.reset();
   }
 
   /**
@@ -295,20 +195,11 @@ export class BuffManager {
     }
   }
 
-  /** Activate the oldest final-kill reward once real gameplay resumes. */
-  activateBankedWaveClosingBuff(): BuffType | null {
-    const type = this.bankedWaveClosingBuffs.shift() ?? null;
-    if (!type) return null;
-    this.activateBuff(type);
-    return type;
-  }
-
   getWaveCarryoverSnapshot(): BuffWaveCarryoverSnapshot {
     return {
       activeBuffs: this.getActiveBuffs(),
       orbCount: this.droppedOrbs.length,
       pendingOrbCount: this.pendingSpawns.length,
-      bankedWaveClosingBuffs: [...this.bankedWaveClosingBuffs],
     };
   }
 
@@ -437,15 +328,6 @@ export class BuffManager {
     return result;
   }
 
-  /** Check if Rallying Cry is active (explicitly activated via activateRallyingCry) */
-  isRallyingCryActive(): boolean {
-    return this._rallyingCryActive;
-  }
-
-  getRallyingCryBuffType(): BuffType | null {
-    return this.rallyingCryBuffType;
-  }
-
   clearOrbs(): void {
     this.droppedOrbs.length = 0;
     this.pendingSpawns.length = 0;
@@ -459,14 +341,11 @@ export class BuffManager {
       this.onBuffExpired?.(type);
     }
     this.activeBuffs.clear();
-    this._rallyingCryActive = false;
-    this.rallyingCryBuffType = null;
     this.clearOrbs();
   }
 
   dispose(): void {
     this.clearAllBuffs();
-    this.bankedWaveClosingBuffs.length = 0;
     this.orbRenderer?.dispose();
     this.orbRenderer = null;
   }
@@ -536,19 +415,6 @@ export class BuffManager {
     if (!this.activeBuffs.has(type)) return;
     this.activeBuffs.delete(type);
     this.onBuffExpired?.(type);
-    if (this.rallyingCryBuffType === type) {
-      this._rallyingCryActive = false;
-      this.rallyingCryBuffType = null;
-    }
-    // All-four Rallying Cry lasts while any of its timed buffs remain; a
-    // persistent shield outliving it does not keep the badge up.
-    if (
-      this._rallyingCryActive
-      && this.perfectWaveMode === "all-four"
-      && ![...this.activeBuffs.values()].some((buff) => !buff.persistent)
-    ) {
-      this._rallyingCryActive = false;
-    }
   }
 
   /**
@@ -582,18 +448,9 @@ export class BuffManager {
     return picked;
   }
 
-  private pickRallyingCryBuff(): BuffType {
-    const candidates = this.lastRallyingCryBuffType === null
-      ? [...BUFF_TYPES]
-      : BUFF_TYPES.filter((type) => type !== this.lastRallyingCryBuffType);
-    const selected = candidates[this.rallyingCryRng.int(0, candidates.length)]!;
-    this.lastRallyingCryBuffType = selected;
-    return selected;
-  }
-
-  private activateBuff(type: BuffType, durationOverrideS?: number): BuffPickupResult {
+  private activateBuff(type: BuffType): BuffPickupResult {
     const persistent = this.persistentTypes.has(type);
-    const durationS = persistent ? 0 : Math.max(0, durationOverrideS ?? this.standardDurationS);
+    const durationS = persistent ? 0 : this.standardDurationS;
     const existing = this.activeBuffs.get(type);
     if (existing) {
       // Refresh timer, then re-apply the effect. Refreshing the clock alone is
@@ -601,8 +458,7 @@ export class BuffManager {
       // that has already been shot off is never restored, so the player pays
       // for a pickup that visibly does nothing. Every activation handler is an
       // idempotent setter, so re-invoking it is safe for the other buffs too.
-      existing.remainingS = Math.max(existing.remainingS, durationS);
-      existing.durationS = Math.max(existing.durationS, durationS);
+      existing.remainingS = durationS;
       this.onBuffActivated?.(type, "refreshed");
       return "refreshed";
     }

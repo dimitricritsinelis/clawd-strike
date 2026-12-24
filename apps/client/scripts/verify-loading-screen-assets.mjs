@@ -62,8 +62,6 @@ const FIRST_PAINT_REFERENCES = [
   "loading-mute-mobile.avif",
   "loading-info-desktop.avif",
   "loading-info-mobile.avif",
-  "loading-world-champion-badge-desktop.webp",
-  "loading-world-champion-badge-mobile.webp",
 ];
 
 function assert(condition, message) {

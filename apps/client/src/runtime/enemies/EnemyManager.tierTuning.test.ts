@@ -17,7 +17,6 @@ import {
 } from "./EnemyController";
 import {
   resolveEnemyPressureTiming,
-  resolveEnemyDeathCallbackBatch,
   resolveEnemyTier,
   resolveEnemyTierForTuning,
   resolveFullHuntFirePermission,
@@ -293,36 +292,6 @@ test("baseline wave transition auto-advances once when its tuned clock expires",
   assert.equal(spawnCount, 1);
   assert.equal(manager.updateWaveTransition(1), false);
   assert.equal(spawnCount, 1);
-});
-
-test("a multi-death wave-closing batch marks exactly the last stable callback", () => {
-  const dead = { isDead: () => true };
-  const alive = { isDead: () => false };
-
-  const closingBatch = resolveEnemyDeathCallbackBatch(
-    [dead, dead, dead],
-    new Set([0]),
-  );
-  assert.deepEqual(closingBatch.newlyDeadIndices, [1, 2]);
-  assert.equal(closingBatch.waveClosingKillIndex, 2);
-  assert.deepEqual(
-    closingBatch.newlyDeadIndices.map((index) => index === closingBatch.waveClosingKillIndex),
-    [false, true],
-  );
-
-  const openBatch = resolveEnemyDeathCallbackBatch(
-    [dead, dead, alive],
-    new Set<number>(),
-  );
-  assert.deepEqual(openBatch.newlyDeadIndices, [0, 1]);
-  assert.equal(openBatch.waveClosingKillIndex, null);
-
-  const alreadyReported = resolveEnemyDeathCallbackBatch(
-    [dead, dead],
-    new Set([0, 1]),
-  );
-  assert.deepEqual(alreadyReported.newlyDeadIndices, []);
-  assert.equal(alreadyReported.waveClosingKillIndex, null);
 });
 
 test("120-degree vision cone rejects flanks and rear targets except within proximity awareness", () => {

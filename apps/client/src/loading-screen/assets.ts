@@ -1,5 +1,4 @@
 const MOBILE_BREAKPOINT = "(max-width: 820px)";
-export const OVERLAY_PRELOAD_TIMEOUT_MS = 2500;
 
 export type LoadingScreenAssetPhase = "background";
 export type DeviceVariant = "mobile" | "desktop";
@@ -13,7 +12,6 @@ export type LoadingScreenImageAssetKey =
   | "buttonSkillMd"
   | "buttonEnterAgentMode"
   | "nameplate"
-  | "worldChampionBadge"
   | "infoScreen";
 
 export type LoadingScreenAudioSource = {
@@ -85,10 +83,6 @@ const IMAGE_ASSETS: Record<LoadingScreenImageAssetKey, ResponsiveAsset> = {
   nameplate: {
     mobile: buildCandidates("loading-nameplate-callsign-mobile", ["webp", "png"]),
     desktop: buildCandidates("loading-nameplate-callsign-desktop", ["webp", "png"]),
-  },
-  worldChampionBadge: {
-    mobile: buildCandidates("loading-world-champion-badge-mobile", ["webp", "png"]),
-    desktop: buildCandidates("loading-world-champion-badge-desktop", ["webp", "png"]),
   },
   infoScreen: {
     mobile: buildCandidates("info-screen-mobile", ["webp", "png"]),

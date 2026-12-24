@@ -23,7 +23,7 @@ import { DynamicResolution } from "./DynamicResolution";
 
 
 // ── Ambient-occlusion tuning constants ──────────────────────────────
-// The high south-west sun leaves the east-facing merchant frontages lit mostly
+// The sun leaves the shaded merchant frontages lit mostly
 // by sky and bounce, so occlusion is what separates a reveal from the wall
 // plane, a recess from its jamb and a stall's feet from the paving. GTAO
 // resolves it at architectural distances. The radius follows the deepest
@@ -129,6 +129,8 @@ const GOLDEN_POST_SHADER = {
       float edge = smoothstep(0.35, 1.35, dot(centered, centered));
       float vignette = 1.0 - edge * vignetteStrength;
       gl_FragColor = vec4((base + bloom) * vignette, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
     }
   `,
 };
@@ -292,23 +294,8 @@ export class Renderer {
     if (this.renderer) {
       this.renderer.outputColorSpace = SRGBColorSpace;
       this.renderer.toneMapping = ACESFilmicToneMapping;
-      // Sunlit paving does measure hot here — 176 against a target of 142, while
-      // shaded paving is already correct at 88 against 90 — but do not fix that
-      // by lowering this. Dropping to 1.28 alongside a fill cut put the Spawn-A
-      // camera almost exactly on its target (relative contrast 0.554 against
-      // 0.552, mean 107 against 101) and was still reverted, because a blind A/B
-      // fitted a single per-code-value LUT from the old render to the new one
-      // with a residual under 0.8/255 on all three cameras: it was a global tone
-      // curve, not a lighting change, and it cost both supporting cameras. See
-      // the fill note in Game.ts for the full measurements.
-      //
-      // 1.42 was measured too and is not a compromise, just a partial revert —
-      // every metric interpolates back toward the old values (paving 171, relC
-      // 0.492) while fixing nothing. Do not "split the difference" here.
-      //
-      // The paving reads hot relative to the target because the frame is missing
-      // its sunlit vertical surfaces, not because the curve is too high. Re-derive
-      // this only after the west frontage actually receives direct sun.
+      // Exposure is shared with the first-person pass. Balance the two
+      // sides of the street with sun direction and local fill in the world.
       this.renderer.toneMappingExposure = 1.58;
       this.renderer.shadowMap.enabled = !options.disableShadows;
       this.renderer.shadowMap.type = PCFSoftShadowMap;
@@ -364,10 +351,11 @@ export class Renderer {
           this.height * dpr,
         );
         this.composer.addPass(this.goldenPostPass);
+      } else {
+        // With grading enabled its shader already writes ACES/sRGB straight
+        // to the canvas, avoiding another full-resolution HDR round trip.
+        this.composer.addPass(new OutputPass());
       }
-
-      // OutputPass applies tone mapping + sRGB conversion (required since Three.js r154+)
-      this.composer.addPass(new OutputPass());
     }
     console.info(`[renderer] ${JSON.stringify({
       renderer: rendererName,
@@ -566,7 +554,18 @@ export class Renderer {
   ): Promise<void> {
     if (!this.renderer) return;
 
-    await this.renderer.compileAsync(worldScene, worldCamera);
+    // The composer renders the world to a linear offscreen target. Compiling
+    // it for the screen selects different color and tone-mapping shaders and
+    // leaves their real compilation blocking the first draw.
+    const previous = this.renderer.getRenderTarget();
+    let worldReady;
+    try {
+      if (this.composer) this.renderer.setRenderTarget(this.composer.readBuffer);
+      worldReady = this.renderer.compileAsync(worldScene, worldCamera);
+    } finally {
+      if (this.composer) this.renderer.setRenderTarget(previous);
+    }
+    await worldReady;
     if (renderViewModel && viewModelScene && viewModelCamera) {
       await this.renderer.compileAsync(viewModelScene, viewModelCamera);
     }

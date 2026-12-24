@@ -1,172 +1,163 @@
-import { SANS_FONT, SERIF_FONT } from "../../shared/uiFonts";
-import { BUFF_DEFINITIONS, BUFF_TYPES, RALLYING_CRY_ICON_PATH, RALLYING_CRY_NAME, RALLYING_CRY_VIGNETTE_COLOR } from "../buffs/BuffTypes";
+import { formatSharedChampionMode, formatSharedChampionScore, type SharedChampionSnapshot } from "../../../../shared/highScore";
+import { BUFF_DEFINITIONS, BUFF_TYPES } from "../buffs/BuffTypes";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 import { createBuffDisplayCopy } from "./BuffDisplayCopy";
-import "./pauseMenu.css";
-
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  el.className = className;
-  el.textContent = text;
-  return el;
-}
-
-function divider(): HTMLElement {
-  const line = element("div", "pause-divider");
-  line.append(element("span"));
-  return line;
-}
-
-function createIcon(path: string, color: string): HTMLElement {
-  const tile = element("span", "pause-icon");
-  tile.style.setProperty("--accent", color);
-  const image = element("img");
-  image.alt = ""; // The adjacent text names the buff.
-  image.draggable = false;
-  image.onerror = () => image.remove();
-  image.src = path;
-  tile.append(image);
-  return tile;
-}
+import { element, icon, menuButton, menuHeader } from "./menuElements";
 
 function addHowToPlay(panel: HTMLElement, tuning: GameplayTuning): void {
   const copy = createBuffDisplayCopy(tuning);
   const table = element("table");
   const headings = table.createTHead().insertRow();
-  for (const label of ["Name", "Duration", "Effect"]) {
+  for (const label of ["Buff", "Effect", "Duration"]) {
     const header = element("th", "", label);
     header.scope = "col";
     headings.append(header);
   }
   const body = table.createTBody();
   for (const type of BUFF_TYPES) {
-    const def = BUFF_DEFINITIONS[type];
     const row = body.insertRow();
-    const name = element("th");
+    const name = element("th", "", BUFF_DEFINITIONS[type].name);
     name.scope = "row";
-    name.append(createIcon(def.iconPath, def.vignetteColor), def.name);
     row.append(name);
-    row.insertCell().textContent = copy.durationLabels[type];
     row.insertCell().textContent = copy.detailedEffects[type];
+    row.insertCell().textContent = copy.durationLabels[type];
   }
-  const rally = element("div", "pause-rally");
-  const description = element("div");
-  description.append(element("strong", "", RALLYING_CRY_NAME), element("p", "", copy.perfectWaveDescription));
-  rally.append(createIcon(RALLYING_CRY_ICON_PATH, RALLYING_CRY_VIGNETTE_COLOR), description);
-
   panel.append(
-    element("h3", "", "Gameplay"),
-    element("p", "", `Survive waves of enemy combatants in the desert bazaar. Eliminate all ${tuning.waves.enemiesPerWave} enemies to advance.`),
-    element("p", "", `Your AK-47 holds ${tuning.player.economy.magazineCapacity} rounds. Headshot kills earn bonus points and count toward a perfect wave.`),
-    element("p", "", "Each run tracks your kills, headshots and score. Beat your Session Best or compete for World Champion."),
-    divider(),
+    element("p", "", `Eliminate all ${tuning.waves.enemiesPerWave} enemies to clear a wave. Headshot kills score double.`),
     element("h3", "", "Buffs"),
-    element("p", "", "Enemies can drop glowing orbs. Walk over an orb or shoot it to collect its buff."),
-    table, rally,
+    element("p", "", "Walk over a dropped orb or shoot it to collect the buff."),
+    table,
   );
 }
 
 function addControls(panel: HTMLElement, mobile: boolean): void {
   const bindings = mobile ? [
-    ["Move", "Drag on left"],
-    ["Look", "Drag on right"],
-    ["Fire", "FIRE"],
-    ["Reload", "R"],
-    ["Jump", "Up triangle"],
-    ["Crouch", "Down triangle"],
-    ["Pause", "Top left"],
+    ["Move", "Drag on the left"], ["Aim", "Drag on the right"], ["Fire", "Fire"],
+    ["Reload", "R"], ["Jump", "Up triangle"], ["Crouch", "Down triangle"], ["Pause", "Pause button"],
   ] as const : [
-    ["Move", "W", "A", "S", "D"],
-    ["Look", "Mouse"],
-    ["Fire", "Left", "Click"],
-    ["Reload", "R"],
-    ["Jump", "Space"],
-    ["Crouch", "Shift"],
-    ["Pause / Resume", "Esc"],
+    ["Move", "W", "A", "S", "D"], ["Aim", "Mouse"], ["Fire", "Left click"],
+    ["Reload", "R"], ["Jump", "Space"], ["Crouch", "Shift"], ["Pause / resume", "Esc"],
   ] as const;
   for (const [action, ...keys] of bindings) {
-    const row = element("div", "pause-binding");
-    row.append(...keys.map(key => element("kbd", "", key)), element("span", "", action));
+    const row = element("div", "arena-binding", action);
+    const group = element("span");
+    group.append(...keys.map(key => element("kbd", "", key)));
+    row.append(group);
     panel.append(row);
   }
-  panel.append(element("small", "", mobile ? "Tap × to close" : "Press Escape to close"));
+}
+
+function recordRow(title: string, testId: string) {
+  const row = element("div", "arena-record");
+  const name = element("strong");
+  const score = element("b");
+  const label = element("div");
+  name.dataset.testid = testId + "-name";
+  score.dataset.testid = testId + "-score";
+  label.append(element("small", "", title), name);
+  row.append(label, score);
+  return { row, name, score };
 }
 
 export class PauseMenu {
-  private readonly root = element("div", "pause-overlay");
-  private readonly menu = element("div", "pause-panel");
-  private detail: HTMLElement | null = null;
+  private readonly root = element("div", "arena-menu pause-overlay");
+  private readonly home = element("section", "arena-panel arena-home");
+  private readonly session = recordRow("Session best", "session-best");
+  private readonly world = recordRow("World champion", "world-champion");
+  private readonly status = element("p", "arena-status");
   private opener: HTMLButtonElement | null = null;
   onResume: (() => void) | null = null;
   onReturnToLobby: (() => void) | null = null;
 
   constructor(mountEl: HTMLElement, tuning: GameplayTuning, mobile: boolean) {
     this.root.hidden = true;
-    this.root.style.setProperty("--pause-serif", SERIF_FONT);
-    this.root.style.setProperty("--pause-sans", SANS_FONT);
-    const actions = element("div", "pause-actions");
-    const button = (label: string, action: (button: HTMLButtonElement) => void): void => {
-      const btn = element("button", "", label);
-      btn.type = "button";
-      btn.onclick = () => {
-        if (this.isVisible() && !this.detail) action(btn);
-      };
-      if (mobile) {
-        // iOS Safari can omit the synthesized click after a touch.
-        btn.addEventListener("touchend", event => {
-          event.preventDefault();
-          btn.click();
-        }, { passive: false });
-      }
-      actions.append(btn);
+    this.root.tabIndex = -1;
+    this.root.setAttribute("role", "dialog");
+    this.root.setAttribute("aria-modal", "true");
+    this.root.setAttribute("aria-label", "Paused");
+    const resume = menuButton("Resume", "arena-action", () => this.resume());
+    resume.prepend(icon("play"));
+    if (!mobile) resume.append(element("kbd", "", "Esc"));
+    const nav = element("nav");
+    nav.setAttribute("aria-label", "Pause menu");
+    const link = (label: string, glyph: "book" | "controls" | "trophy", kind: string, setup: (panel: HTMLElement) => void) => {
+      const button = menuButton(label, "", () => this.open(button, label, kind, setup));
+      button.prepend(icon(glyph));
+      button.append(icon("next"));
+      nav.append(button);
     };
-    button("How to Play", btn => this.openDetail(btn, panel => addHowToPlay(panel, tuning)));
-    button("Controls", btn => this.openDetail(btn, panel => addControls(panel, mobile)));
-    button("Return to Game", () => this.resume());
-    button("Return to Lobby", () => {
-      this.hide();
-      this.onReturnToLobby?.();
+    link("How to play", "book", "guide", panel => addHowToPlay(panel, tuning));
+    link("Controls", "controls", "controls", panel => addControls(panel, mobile));
+    link("Records", "trophy", "records", panel => {
+      this.status.setAttribute("role", "status");
+      panel.append(this.session.row, this.world.row, this.status);
     });
-    const hint = mobile ? "Tap Return to Game to resume" : "Press Escape to return to game";
-    this.menu.append(element("h2", "", "PAUSED"), divider(), element("small", "", hint), actions);
-    this.root.append(this.menu);
+    const leave = menuButton("Return to lobby", "arena-leave", () => {
+      this.open(leave, "Leave this run?", "leave", panel => {
+        panel.append(
+          element("p", "", "Returning to the lobby ends your current run."),
+          menuButton("Stay in game", "arena-action", () => this.closeDetail()),
+          menuButton("Return to lobby", "arena-leave", () => {
+            this.hide();
+            this.onReturnToLobby?.();
+          }),
+        );
+      });
+    });
+    leave.prepend(icon("exit"));
+    this.home.append(menuHeader(), element("h2", "", "Paused"), resume, nav, leave);
+    this.root.append(this.home);
     mountEl.append(this.root);
   }
 
-  // Build help only when opened. Its icons would otherwise download on every launch.
-  private openDetail(opener: HTMLButtonElement, populate: (panel: HTMLElement) => void): void {
-    const title = opener.textContent!;
-    const overlay = element("div", "pause-overlay pause-detail");
-    const panel = element("div", "pause-panel");
-    panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", title);
-    panel.setAttribute("aria-modal", "true");
-    const close = element("button", "pause-close", "×");
-    close.type = "button";
-    close.setAttribute("aria-label", `Close ${title}`);
-    close.onclick = () => this.closeDetail();
-    panel.append(close, element("h2", "", title.toUpperCase()), divider());
+  setSessionBest(value: number, holder: string | null): void {
+    this.session.name.textContent = holder ?? (value ? "This tab" : "No completed runs");
+    this.session.score.textContent = formatSharedChampionScore(value);
+  }
+
+  setSharedChampion(snapshot: SharedChampionSnapshot): void {
+    const { champion, status } = snapshot;
+    this.world.row.hidden = !champion;
+    this.status.hidden = !!champion;
+    if (champion) {
+      this.world.name.textContent = champion.holderName;
+      this.world.name.setAttribute("aria-label", `${champion.holderName}, ${formatSharedChampionMode(champion.controlMode)}`);
+      this.world.score.textContent = formatSharedChampionScore(champion.score);
+    } else {
+      this.status.textContent = status === "unavailable" ? "World record unavailable offline."
+        : status === "ready" ? "No world champion yet." : "Loading world record…";
+    }
+  }
+
+  private open(opener: HTMLButtonElement, title: string, kind: string, populate: (panel: HTMLElement) => void): void {
+    const panel = element("section", "arena-panel arena-" + kind);
+    const back = menuButton("Back", "arena-back", () => this.closeDetail());
+    back.prepend(icon("next"));
+    const header = menuHeader();
+    header.append(back);
+    panel.append(header, element("h2", "", title));
     populate(panel);
-    overlay.append(panel);
     this.opener = opener;
-    this.detail = overlay;
-    this.menu.inert = true;
-    this.root.append(overlay);
-    close.focus({ preventScroll: true });
+    this.root.classList.toggle("arena-mosaic", kind === "records");
+    this.root.setAttribute("aria-label", title);
+    this.root.replaceChildren(panel);
+    back.focus({ preventScroll: true });
   }
 
   closeDetail(): boolean {
-    if (!this.detail) return false;
-    this.detail.remove();
-    this.detail = null;
-    this.menu.inert = false;
-    if (this.isVisible()) this.opener?.focus({ preventScroll: true });
+    if (!this.opener) return false;
+    this.root.classList.remove("arena-mosaic");
+    this.root.setAttribute("aria-label", "Paused");
+    this.root.replaceChildren(this.home);
+    if (this.isVisible()) this.opener.focus({ preventScroll: true });
     this.opener = null;
     return true;
   }
 
   show(): void {
+    if (this.isVisible()) return;
     this.root.hidden = false;
+    this.root.focus({ preventScroll: true });
   }
 
   hide(): void {

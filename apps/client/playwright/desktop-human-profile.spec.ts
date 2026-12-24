@@ -50,18 +50,20 @@ test("desktop-human profile freezes its five-second intermission and continues o
       && url.searchParams.get("balanceSeason") === DESKTOP_HUMAN_IDENTITY.balanceSeason;
   })).toBe(true);
 
+  await advanceRuntime(page, 6000);
   const eliminated = await page.evaluate(() => window.__debug_eliminate_all_bots?.() ?? 0);
   expect(eliminated).toBe(10);
   // One frame is enough to detect the all-dead boundary. Keep it short so the
   // same advance call does not also consume a meaningful part of intermission.
   await advanceRuntime(page, 17);
 
-  const roundComplete = page.getByText("ROUND COMPLETE", { exact: true });
-  const roundOverlay = roundComplete.locator("..");
+  const roundOverlay = page.getByRole("dialog", { name: "Wave summary" });
+  const roundComplete = page.getByRole("heading", { name: "Wave 1 cleared" });
   const continueButton = page.getByTestId("continue-next-wave");
   await expect(roundComplete).toBeVisible();
-  await expect(roundOverlay.getByText("Wave 1 cleared", { exact: true })).toBeVisible();
-  await expect(roundOverlay.getByText("5", { exact: true })).toBeVisible();
+  await expect(roundOverlay.getByText("5s", { exact: true })).toBeVisible();
+  await expect(roundOverlay.locator(".arena-results b")).toHaveText([/^00:/, "100", "10 / 10", "10 · 100%", "0", "—"]);
+  await expect(page.getByTestId("score-hud")).toBeHidden();
   await expect(continueButton).toBeHidden();
 
   const frozenAtStart = await readRuntimeState(page);
@@ -77,15 +79,16 @@ test("desktop-human profile freezes its five-second intermission and continues o
 
   await page.keyboard.press("Escape");
   await advanceRuntime(page, 50);
-  await expect(page.getByText("PAUSED", { exact: true })).toBeVisible();
+  await expect(page.getByText("Paused", { exact: true })).toBeVisible();
   await page.keyboard.press("Enter");
   await advanceRuntime(page, 50);
   const blockedByPause = await readRuntimeState(page);
   expect(blockedByPause.bots.waveNumber).toBe(1);
-  await expect(roundComplete).toBeVisible();
+  await expect(roundComplete).toBeHidden();
 
   await page.keyboard.press("Escape");
-  await expect(page.getByText("PAUSED", { exact: true })).toBeHidden();
+  await expect(roundComplete).toBeVisible();
+  await expect(page.getByText("Paused", { exact: true })).toBeHidden();
   await page.keyboard.press("Enter");
 
   await expect(roundComplete).toBeHidden();

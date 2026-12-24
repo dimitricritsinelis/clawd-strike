@@ -16,7 +16,7 @@ test("local scoring matches leaderboard rules through full and partial waves", (
   assert.equal(run.score, 168);
   assert.equal(run.kills, 23);
   assert.equal(run.headshots, 3);
-  assert.deepEqual(run.wave, { kills: 3, headshots: 1, shotsFired: 0, shotsHit: 0 });
+  assert.deepEqual(run.wave, { score: 36, kills: 3, headshots: 1, shotsFired: 0, shotsHit: 0 });
 });
 
 test("wave changes retain local totals and accuracy, while a new run starts empty", () => {
@@ -29,10 +29,10 @@ test("wave changes retain local totals and accuracy, while a new run starts empt
   run.recordShotFired();
   assert.equal(run.score, 10);
   assert.equal(run.accuracy, 33.3);
-  assert.deepEqual(run.wave, { kills: 0, headshots: 0, shotsFired: 1, shotsHit: 0 });
+  assert.deepEqual(run.wave, { score: 0, kills: 0, headshots: 0, shotsFired: 1, shotsHit: 0 });
 
   const restart = new LocalRunStats();
   assert.equal(restart.accuracy, 0);
   assert.equal(restart.score, 0);
-  assert.deepEqual(restart.wave, { kills: 0, headshots: 0, shotsFired: 0, shotsHit: 0 });
+  assert.deepEqual(restart.wave, { score: 0, kills: 0, headshots: 0, shotsFired: 0, shotsHit: 0 });
 });

@@ -8,6 +8,7 @@ import type {
 } from "../map/spec/types";
 import { designYawDegToWorldYawRad } from "../map/world/coordinateTransforms";
 import { TraversalSurfaceResolver } from "../sim/TraversalSurfaceResolver";
+import { ENEMY_HALF_WIDTH_M } from "./EnemyController";
 
 export type TacticalLane = "west" | "main" | "east";
 
@@ -89,6 +90,28 @@ function laneFromZone(zone: RuntimeBlockoutZone): TacticalLane {
   if (zone.id.includes("_W") || zone.id.startsWith("SH_W")) return "west";
   if (zone.id.includes("_E") || zone.id.startsWith("SH_E")) return "east";
   return laneFromRect(zone.rect);
+}
+
+function isGardenCircuit(zone: RuntimeBlockoutZone): boolean {
+  return zone.districtId === "DISTRICT_GARDEN" || zone.districtId === "DISTRICT_INDIGO"
+    || zone.id.startsWith("COPPER_");
+}
+
+// Two adjoining rooms can have a door far from the line between their
+// centres. At the threshold, the swept enemy box must clear both jambs.
+function clearsOpening(a: RuntimeBlockoutZone, b: RuntimeBlockoutZone): boolean {
+  const ra = a.rect, rb = b.rect;
+  const left = Math.max(ra.x, rb.x), right = Math.min(ra.x + ra.w, rb.x + rb.w);
+  const bottom = Math.max(ra.y, rb.y), top = Math.min(ra.y + ra.h, rb.y + rb.h);
+  if (right > left && top > bottom) return true;
+  const start = zoneCenter(a), end = zoneCenter(b);
+  const vertical = right <= left;
+  const across = vertical ? end.x - start.x : end.z - start.z;
+  if (across === 0) return false;
+  const slope = (vertical ? end.z - start.z : end.x - start.x) / across;
+  const atDoor = vertical ? start.z + (left - start.x) * slope : start.x + (bottom - start.z) * slope;
+  const pad = ENEMY_HALF_WIDTH_M * (1 + Math.abs(slope));
+  return atDoor - pad >= (vertical ? bottom : left) && atDoor + pad <= (vertical ? top : right);
 }
 
 function overlaps(aMin: number, aMax: number, bMin: number, bMax: number): boolean {
@@ -398,6 +421,15 @@ export function buildTacticalGraph(
   };
   const explicitEdges = blockout.explicitConnectivity ?? [];
 
+  // The planters and worktables are wider than the normal 1.2 m standoff.
+  // NAV_<zone or cover id> locates the existing node on the clear side,
+  // preserving its role and links rather than creating a duplicate target.
+  const approaches = new Map<string, { x: number; z: number }>();
+  for (const anchor of anchorsSpec?.anchors ?? []) {
+    if (anchor.type !== "open_node" || !anchor.id.startsWith("NAV_")) continue;
+    approaches.set(anchor.id.slice(4), { x: anchor.pos.x, z: anchor.pos.y });
+  }
+
   for (const zone of blockout.zones) {
     if (!ZONE_TYPES.has(zone.type)) continue;
     const neighbors = new Set<string>();
@@ -423,7 +455,7 @@ export function buildTacticalGraph(
 
   for (const zone of blockout.zones) {
     if (!ZONE_TYPES.has(zone.type)) continue;
-    const center = zoneCenter(zone);
+    const center = approaches.get(zone.id) ?? zoneCenter(zone);
     const scores = scoreZoneCenter(zone);
     const node = createNode({
       id: `zone:${zone.id}`,
@@ -444,13 +476,13 @@ export function buildTacticalGraph(
   }
 
   for (const anchor of anchorsSpec?.anchors ?? []) {
-    if (!ANCHOR_TYPES.has(anchor.type)) continue;
+    if (!ANCHOR_TYPES.has(anchor.type) || (anchor.type === "open_node" && anchor.id.startsWith("NAV_"))) continue;
     const zone = zoneById.get(anchor.zone);
     if (!zone || !ZONE_TYPES.has(zone.type)) continue;
     const nodeType = anchorToNodeType(anchor);
     if (!nodeType) continue;
     const scores = scoreAnchor(anchor);
-    const anchorPoint = resolveAnchorStandPoint(zone, anchor);
+    const anchorPoint = approaches.get(anchor.id) ?? resolveAnchorStandPoint(zone, anchor);
     const node = createNode({
       id: `anchor:${anchor.id}`,
       zoneId: zone.id,
@@ -526,6 +558,9 @@ export function buildTacticalGraph(
 
       zoneNode.adjacency.add(neighborNode.id);
       neighborNode.adjacency.add(zoneNode.id);
+      // A new gate also adds a waypoint on the original street.
+      if (isGardenCircuit(zone)) neighborNode.tags.push("garden-circuit");
+      if (isGardenCircuit(neighbor)) zoneNode.tags.push("garden-circuit");
       nodes.push(zoneNode, neighborNode);
       zoneNodes.get(zone.id)?.push(zoneNode);
       zoneNodes.get(neighbor.id)?.push(neighborNode);
@@ -535,7 +570,9 @@ export function buildTacticalGraph(
   for (const [zoneId, entries] of zoneNodes.entries()) {
     const centerId = zoneCenterNodeIds.get(zoneId);
     if (!centerId) continue;
+    const circuit = isGardenCircuit(zoneById.get(zoneId)!);
     for (const entry of entries) {
+      if (circuit && !entry.tags.includes("garden-circuit")) entry.tags.push("garden-circuit");
       if (entry.id === centerId) continue;
       entry.adjacency.add(centerId);
       const centerNode = entries.find((candidate) => candidate.id === centerId);
@@ -550,6 +587,10 @@ export function buildTacticalGraph(
     if (!zoneCenterNode) continue;
 
     for (const neighborId of neighborIds) {
+      // A shortcut between the centres would cross solid wall at the
+      // offset garden gates. Take the paired threshold nodes instead.
+      const zone = zoneById.get(zoneId)!, neighbor = zoneById.get(neighborId)!;
+      if (isGardenCircuit(zone) || isGardenCircuit(neighbor) || !clearsOpening(zone, neighbor)) continue;
       const neighborCenterId = zoneCenterNodeIds.get(neighborId);
       if (!neighborCenterId) continue;
       zoneCenterNode.adjacency.add(neighborCenterId);
@@ -577,10 +618,11 @@ export function buildTacticalGraph(
       const authoredCost = node.zoneId === neighbor.zoneId
         ? null
         : explicitZoneCosts.get(nodeEdgeKey(node.zoneId, neighbor.zoneId)) ?? null;
-      edgeCosts.set(
-        nodeEdgeKey(node.id, neighbor.id),
-        authoredCost ?? Math.max(0.01, Math.hypot(node.x - neighbor.x, node.y - neighbor.y, node.z - neighbor.z)),
-      );
+      // Compare every edge in metres. A normal link has weight 1, even
+      // when the two room centres are twenty metres apart. Treating this
+      // as a flat distance made long detours cheaper than a nearby gate.
+      const length = Math.hypot(node.x - neighbor.x, node.y - neighbor.y, node.z - neighbor.z);
+      edgeCosts.set(nodeEdgeKey(node.id, neighbor.id), Math.max(0.01, length) * (authoredCost ?? 1));
     }
   }
   const finalizedZoneNodes = new Map<string, TacticalNode[]>();
@@ -665,10 +707,14 @@ export function findTacticalPath(
   graph: TacticalGraph | null,
   startNodeId: string | null,
   goalNodeId: string | null,
+  enterThroughGoal = false,
 ): string[] {
   if (!graph || !startNodeId || !goalNodeId) return [];
   if (startNodeId === goalNodeId) return [startNodeId];
 
+  // Reaching the far door by cutting through the occupied room defeats
+  // a flank. Only the selected doorway is reachable inside that zone.
+  const excludedZone = enterThroughGoal ? graph.nodeById.get(goalNodeId)?.zoneId : undefined;
   const unvisited = new Set<string>(graph.nodes.map((node) => node.id));
   const distance = new Map<string, number>([[startNodeId, 0]]);
   const prev = new Map<string, string | null>([[startNodeId, null]]);
@@ -691,6 +737,7 @@ export function findTacticalPath(
 
     for (const neighborId of current.adjacency) {
       if (!unvisited.has(neighborId)) continue;
+      if (excludedZone && neighborId !== goalNodeId && graph.nodeById.get(neighborId)?.zoneId === excludedZone) continue;
       const candidateDistance = currentDistance
         + (graph.edgeCosts.get(nodeEdgeKey(currentId, neighborId)) ?? 1);
       if (candidateDistance < (distance.get(neighborId) ?? Number.POSITIVE_INFINITY)) {

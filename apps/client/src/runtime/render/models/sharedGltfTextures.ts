@@ -43,21 +43,26 @@ function decodeSource(url: string): Promise<Source<unknown>> {
   });
 }
 
-function loadSource(requestedUrl: string): Promise<Source<unknown>> {
+function loadSource(requestedUrl: string, images: ReadonlyMap<string, string>): Promise<Source<unknown>> {
   // Each GLB references the same texture relative to a different area folder.
-  const original = typeof location === "undefined" ? requestedUrl : new URL(requestedUrl, location.href).href;
-  const existing = sourcesByUrl.get(original);
+  const parsed = typeof location === "undefined" ? null : new URL(requestedUrl, location.href);
+  const original = parsed?.href ?? requestedUrl;
+  const alternate = parsed && images.get(parsed.pathname);
+  const key = alternate ? new URL(alternate, original).href : original;
+  const existing = sourcesByUrl.get(key);
   if (existing) return existing;
 
   const prefix = typeof location === "undefined" ? "" : location.origin + FACADE_TEXTURES;
   const name = prefix && original.startsWith(prefix) ? original.slice(prefix.length) : "";
-  // Share both the mobile request and its fallback. A missing or undecodable
+  // Share both the optimized request and its fallback. A missing or undecodable
   // derivative must not leave every model using this finish untextured.
-  const pending = FACADE_TEXTURE_NAME.test(name) && isMobileDevice()
-    ? decodeSource(`${MOBILE_FACADE_TEXTURES}${name}.webp`).catch(() => decodeSource(original))
+  const preferred = FACADE_TEXTURE_NAME.test(name) && isMobileDevice()
+    ? `${MOBILE_FACADE_TEXTURES}${name}.webp` : key;
+  const pending = preferred !== original
+    ? decodeSource(preferred).catch(() => decodeSource(original))
     : decodeSource(original);
-  pending.catch(() => sourcesByUrl.delete(original));
-  sourcesByUrl.set(original, pending);
+  pending.catch(() => sourcesByUrl.delete(key));
+  sourcesByUrl.set(key, pending);
   return pending;
 }
 
@@ -68,6 +73,7 @@ function loadSource(requestedUrl: string): Promise<Source<unknown>> {
  */
 class SharedImageTextureLoader {
   readonly isImageBitmapLoader = false;
+  constructor(private readonly images: ReadonlyMap<string, string>) {}
 
   load(
     url: string,
@@ -75,7 +81,7 @@ class SharedImageTextureLoader {
     _onProgress?: unknown,
     onError?: (error: unknown) => void,
   ): void {
-    loadSource(url).then((source) => {
+    loadSource(url, this.images).then((source) => {
       const texture = new Texture();
       texture.source = source;
       // Mark this texture for upload without re-uploading the shared source.
@@ -85,18 +91,16 @@ class SharedImageTextureLoader {
   }
 }
 
-const sharedImageLoader = new SharedImageTextureLoader();
-
 /**
  * Loading manager for GLTFLoader: routes glTF image URIs through the shared
  * cache and reports every item to the default manager, which the boot gate
  * watches.
  */
-export function createSharedTextureLoadingManager(): LoadingManager {
+export function createSharedTextureLoadingManager(images: ReadonlyMap<string, string>): LoadingManager {
   const manager = new LoadingManager();
   manager.itemStart = (url) => DefaultLoadingManager.itemStart(url);
   manager.itemEnd = (url) => DefaultLoadingManager.itemEnd(url);
   manager.itemError = (url) => DefaultLoadingManager.itemError(url);
-  manager.addHandler(IMAGE_URI, sharedImageLoader as unknown as TextureLoader);
+  manager.addHandler(IMAGE_URI, new SharedImageTextureLoader(images) as unknown as TextureLoader);
   return manager;
 }

@@ -1,120 +1,56 @@
-import { SANS_FONT } from "../../shared/uiFonts";
-/**
- * BuffTextHud — displays active buff effects as colored text lines
- * above the ammo HUD in the bottom-right corner.
- *
- * Each active buff shows its effect description (e.g. "+20% Speed")
- * colored by the buff's vignette color. Buffs stack vertically, bottom-up.
- */
-
-import {
-  type BuffType,
-  BUFF_DEFINITIONS,
-  BUFF_TYPES,
-} from "../buffs/BuffTypes";
+import { BUFF_DEFINITIONS, BUFF_TYPES, type BuffType } from "../buffs/BuffTypes";
 import type { ActiveBuffSnapshot } from "../buffs/BuffManager";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 import { createBuffDisplayCopy } from "./BuffDisplayCopy";
 
+export function getDisplayedBuffTypes(buffs: readonly ActiveBuffSnapshot[]): BuffType[] {
+  return BUFF_TYPES.filter(type => buffs.some(buff => buff.type === type));
+}
 
-/** Canonical display order (top → bottom) */
-const DISPLAY_ORDER: readonly BuffType[] = BUFF_TYPES;
-
-type TextEntry = {
-  el: HTMLDivElement;
-  type: BuffType;
-};
-
-/**
- * Rallying Cry is a presentation state, not a synthetic stack of effects.
- * The active snapshots remain the authority for which effect text is shown.
- */
-export function getDisplayedBuffTypes(
-  buffs: readonly ActiveBuffSnapshot[],
-): BuffType[] {
-  const activeTypes = new Set(buffs.map((buff) => buff.type));
-  return DISPLAY_ORDER.filter((type) => activeTypes.has(type));
+export function buffCaption(effect: string, buff: ActiveBuffSnapshot, shield: number): string {
+  if (buff.persistent) {
+    return buff.type === "health_boost" ? `+${Math.max(0, Math.ceil(shield))} HP` : effect;
+  }
+  return `${effect}  ${Math.max(0, Math.ceil(buff.remainingS))}s`;
 }
 
 export class BuffTextHud {
-  private readonly root: HTMLDivElement;
-  private readonly effectText: Readonly<Record<BuffType, string>>;
-  private readonly entries = new Map<BuffType, TextEntry>();
-  private visible = true;
+  private readonly root = document.createElement("div");
+  private readonly effects: Readonly<Record<BuffType, string>>;
+  private readonly entries = new Map<BuffType, HTMLDivElement>();
 
   constructor(mountEl: HTMLElement, tuning: GameplayTuning) {
-    this.effectText = createBuffDisplayCopy(tuning).compactEffects;
-    this.root = document.createElement("div");
-    Object.assign(this.root.style, {
-      position: "absolute",
-      bottom: "90px",
-      right: "22px",
-      zIndex: "22",
-      display: "flex",
-      flexDirection: "column",
-      alignItems: "flex-end",
-      gap: "3px",
-      pointerEvents: "none",
-      maxWidth: "150px",
-    } satisfies Partial<CSSStyleDeclaration>);
+    this.effects = createBuffDisplayCopy(tuning).compactEffects;
+    this.root.className = "hud-buff-captions";
     mountEl.append(this.root);
   }
 
-  setVisible(visible: boolean): void {
-    if (visible === this.visible) return;
-    this.visible = visible;
-    this.root.style.display = visible ? "flex" : "none";
-  }
-
-  update(buffs: ActiveBuffSnapshot[], _rallyingCryActive: boolean): void {
-    // Rallying Cry empowers one of the real active snapshots. Never fabricate
-    // the other three effects merely because its presentation state is active.
-    const activeTypes = new Set(getDisplayedBuffTypes(buffs));
-
-    // Add entries for newly active buffs (in canonical order)
-    for (const type of DISPLAY_ORDER) {
-      if (!activeTypes.has(type)) continue;
-      if (this.entries.has(type)) continue;
-
-      const def = BUFF_DEFINITIONS[type];
-      const el = document.createElement("div");
-      Object.assign(el.style, {
-        fontFamily: SANS_FONT,
-        fontSize: "18px",
-        fontWeight: "700",
-        letterSpacing: "0.03em",
-        color: `rgb(${def.vignetteColor})`,
-        textShadow: `0 1px 6px rgba(0, 0, 0, 0.9), 0 0 10px rgba(${def.vignetteColor}, 0.4)`,
-        textAlign: "right",
-        whiteSpace: "nowrap",
-        lineHeight: "1.3",
-      } satisfies Partial<CSSStyleDeclaration>);
-      el.textContent = this.effectText[type];
-
-      this.entries.set(type, { el, type });
-    }
-
-    // Remove entries for expired buffs
-    for (const [type, entry] of this.entries) {
-      if (!activeTypes.has(type)) {
-        entry.el.remove();
+  update(buffs: readonly ActiveBuffSnapshot[], shield: number): void {
+    if (!buffs.length && !this.entries.size) return;
+    const types = getDisplayedBuffTypes(buffs);
+    for (const [type, el] of this.entries) {
+      if (!types.includes(type)) {
+        el.remove();
         this.entries.delete(type);
       }
     }
-
-    // Rebuild DOM order to match canonical display order
-    for (const type of DISPLAY_ORDER) {
-      const entry = this.entries.get(type);
-      if (entry) {
-        this.root.append(entry.el);
+    for (const type of types) {
+      const buff = buffs.find(item => item.type === type)!;
+      let el = this.entries.get(type);
+      if (!el) {
+        el = document.createElement("div");
+        el.style.color = `rgb(${BUFF_DEFINITIONS[type].vignetteColor})`;
+        el.style.order = String(BUFF_TYPES.indexOf(type));
+        this.root.append(el);
+        this.entries.set(type, el);
       }
+      const caption = buffCaption(this.effects[type], buff, shield);
+      if (el.textContent !== caption) el.textContent = caption;
     }
   }
 
   clear(): void {
-    for (const [, entry] of this.entries) {
-      entry.el.remove();
-    }
+    this.root.replaceChildren();
     this.entries.clear();
   }
 

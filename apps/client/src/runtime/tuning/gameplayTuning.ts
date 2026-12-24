@@ -70,6 +70,7 @@ export type GameplayTuning = DeepReadonly<{
     movement: {
       /** Lateral offset from the cover anchor a bot strafes to while engaged. */
       strafeAmplitudeMByTier: TierTuple<number>;
+      formationSpacingM: number;
       strafeSpeedMpsByTier: TierTuple<number>;
       /** Mean seconds between strafe direction flips; jittered +-25% per flip. */
       strafeFlipIntervalSByTier: TierTuple<number>;
@@ -128,7 +129,6 @@ export type GameplayTuning = DeepReadonly<{
     waveCarry: {
       activeBuffs: boolean;
       droppedOrbs: boolean;
-      bankWaveClosingDrop: boolean;
     };
     standardDurationS: number;
     orbLifetimeS: number;
@@ -140,10 +140,6 @@ export type GameplayTuning = DeepReadonly<{
     shieldHealth: number;
     /** Iron Skin: the shield stays until damage breaks it instead of expiring on a timer. */
     shieldPersistsUntilBroken: boolean;
-    perfectWave: {
-      mode: "single-deterministic" | "all-four";
-      durationS: number;
-    };
   };
   flow: {
     intermissionDurationS: number;
@@ -311,6 +307,7 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
   if (perception.hearing.crouchRangeMultiplier > 1) errors.push("enemy.perception.hearing.crouchRangeMultiplier must not amplify crouched footsteps");
 
   const movement = enemy.movement;
+  if (!isFiniteNumber(movement.formationSpacingM) || movement.formationSpacingM <= 0) errors.push("enemy.movement.formationSpacingM must be positive");
   validateTierNumbers(errors, "enemy.movement.strafeAmplitudeMByTier", movement.strafeAmplitudeMByTier, 0);
   validateTierNumbers(errors, "enemy.movement.strafeSpeedMpsByTier", movement.strafeSpeedMpsByTier, 0, false);
   validateTierNumbers(errors, "enemy.movement.strafeFlipIntervalSByTier", movement.strafeFlipIntervalSByTier, 0, false);
@@ -349,7 +346,6 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
   for (const [field, value] of Object.entries(buffs)) {
     if (typeof value === "number" && (!isFiniteNumber(value) || value <= 0) && field !== "dropChancePerKill") errors.push(`buffs.${field} must be positive`);
   }
-  if (!isFiniteNumber(buffs.perfectWave.durationS) || buffs.perfectWave.durationS <= 0) errors.push("buffs.perfectWave.durationS must be positive");
   for (const [field, value] of Object.entries(buffs.waveCarry)) {
     if (typeof value !== "boolean") errors.push(`buffs.waveCarry.${field} must be boolean`);
   }
@@ -404,10 +400,10 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
     pressure: {
       basis: "wave-elapsed",
       waveBands: [
-        { minWave: 1, maxWaveInclusive: 2, searchStartS: 20, fullPressureS: 55 },
-        { minWave: 3, maxWaveInclusive: 4, searchStartS: 17, fullPressureS: 45 },
-        { minWave: 5, maxWaveInclusive: 6, searchStartS: 14, fullPressureS: 38 },
-        { minWave: 7, maxWaveInclusive: null, searchStartS: 12, fullPressureS: 32 },
+        { minWave: 1, maxWaveInclusive: 2, searchStartS: 9, fullPressureS: 55 },
+        { minWave: 3, maxWaveInclusive: 4, searchStartS: 8, fullPressureS: 45 },
+        { minWave: 5, maxWaveInclusive: 6, searchStartS: 8, fullPressureS: 38 },
+        { minWave: 7, maxWaveInclusive: null, searchStartS: 8, fullPressureS: 32 },
       ],
     },
     simultaneousAttackerLimitByTier: [2, 2, 3, 3, 4, 5],
@@ -447,6 +443,7 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
       postMovementSettleSByTier: [0.3, 0.25, 0.2, 0, 0, 0],
     },
     movement: {
+      formationSpacingM: 1.45,
       strafeAmplitudeMByTier: [0.5, 0.65, 0.8, 0.95, 1.1, 1.25],
       strafeSpeedMpsByTier: [1.2, 1.5, 1.9, 2.3, 2.7, 3.0],
       strafeFlipIntervalSByTier: [1.8, 1.5, 1.2, 1.0, 0.85, 0.7],
@@ -498,7 +495,6 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
     waveCarry: {
       activeBuffs: true,
       droppedOrbs: true,
-      bankWaveClosingDrop: true,
     },
     standardDurationS: 10,
     orbLifetimeS: 15,
@@ -508,7 +504,6 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
     freeReloads: true,
     shieldHealth: 30,
     shieldPersistsUntilBroken: true,
-    perfectWave: { mode: "all-four", durationS: 15 },
   },
   flow: {
     intermissionDurationS: 5,

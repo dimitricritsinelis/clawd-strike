@@ -7,7 +7,7 @@ import {
 export type RunScore = Readonly<Pick<LocalRunStats, "kills" | "headshots" | "score">>;
 
 function emptyWave() {
-  return { kills: 0, headshots: 0, shotsFired: 0, shotsHit: 0 };
+  return { score: 0, kills: 0, headshots: 0, shotsFired: 0, shotsHit: 0 };
 }
 
 /** Counts the whole local run, including play before a leaderboard session is ready. */
@@ -41,7 +41,9 @@ export class LocalRunStats {
       this.wave.headshots++;
     }
     const waveNumber = Math.ceil(this.kills / SHARED_CHAMPION_WAVE_ENEMY_COUNT);
-    this.score += getWaveKillValue(waveNumber) * (isHeadshot ? 2 : 1);
+    const points = getWaveKillValue(waveNumber) * (isHeadshot ? 2 : 1);
+    this.score += points;
+    this.wave.score += points;
   }
 
   get accuracy(): number {

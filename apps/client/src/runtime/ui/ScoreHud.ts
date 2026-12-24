@@ -1,313 +1,53 @@
-import { SANS_FONT } from "../../shared/uiFonts";
-import {
-  formatSharedChampionMode,
-  formatSharedChampionScore,
-  type SharedChampionSnapshot,
-} from "../../../../shared/highScore";
 import type { RunScore } from "../game/LocalRunStats";
 
 export class ScoreHud {
-  readonly root: HTMLDivElement;
-  private readonly killsEl: HTMLSpanElement;
-  private readonly headshotsEl: HTMLSpanElement;
-  private readonly scoreEl: HTMLSpanElement;
-  private readonly bestScoreEl: HTMLSpanElement;
-  private readonly sharedChampionNameEl: HTMLSpanElement;
-  private readonly sharedChampionModeEl: HTMLSpanElement;
-  private readonly sharedChampionScoreEl: HTMLSpanElement;
-
+  readonly root = document.createElement("div");
+  private readonly killsEl = document.createElement("span");
+  private readonly headshotsEl = document.createElement("span");
+  private readonly scoreEl = document.createElement("span");
   private flashTimerS = 0;
-  private flashHeadshotActive = false;
-  private readonly FLASH_DURATION_S = 0.3;
 
-  constructor(mountEl: HTMLElement, playerName: string) {
-    this.root = document.createElement("div");
+  constructor(mountEl: HTMLElement, private readonly mobile: boolean) {
     this.root.dataset.testid = "score-hud";
-    Object.assign(this.root.style, {
-      position: "absolute",
-      top: "20px",
-      right: "22px",
-      zIndex: "22",
-      display: "flex",
-      flexDirection: "column",
-      alignItems: "center",
-      gap: "4px",
-      background: "rgba(8, 16, 28, 0.68)",
-      border: "1px solid rgba(255,255,255,0.08)",
-      borderRadius: "6px",
-      padding: "8px 12px 10px",
-      pointerEvents: "none",
-      userSelect: "none",
-      width: "332px",
-      minWidth: "332px",
-      boxSizing: "border-box",
-    });
+    this.root.className = "combat-hud hud-score";
+    if (mobile) this.root.classList.add("hud-touch");
 
-    const nameEl = document.createElement("div");
-    Object.assign(nameEl.style, {
-      width: "100%",
-      fontFamily: SANS_FONT,
-      fontSize: "18px",
-      fontWeight: "800",
-      lineHeight: "1.05",
-      letterSpacing: "0.1em",
-      textTransform: "uppercase",
-      color: "rgba(228, 238, 252, 0.92)",
-      textAlign: "center",
-      textShadow: "0 1px 2px rgba(0, 0, 0, 0.9)",
-      marginBottom: "3px",
-    });
-    nameEl.textContent = playerName;
-
-    const labels = document.createElement("div");
-    Object.assign(labels.style, {
-      display: "grid",
-      gridTemplateColumns: "1fr 1fr 1fr",
-      width: "100%",
-      columnGap: "10px",
-      fontFamily: SANS_FONT,
-      fontSize: "10px",
-      fontWeight: "600",
-      letterSpacing: "0.12em",
-      textTransform: "uppercase",
-      color: "rgba(180, 200, 230, 0.6)",
-      textAlign: "center",
-    });
-
-    const killsLabel = document.createElement("div");
-    killsLabel.textContent = "Kills";
-    const hsLabel = document.createElement("div");
-    hsLabel.textContent = "Headshots";
-    const scoreLabel = document.createElement("div");
-    scoreLabel.textContent = "Score";
-    labels.append(killsLabel, hsLabel, scoreLabel);
-
-    const row = document.createElement("div");
-    Object.assign(row.style, {
-      display: "grid",
-      gridTemplateColumns: "1fr 1fr 1fr",
-      alignItems: "center",
-      width: "100%",
-      columnGap: "10px",
-      fontFamily: SANS_FONT,
-      fontVariantNumeric: "tabular-nums",
-    });
-
-    this.killsEl = document.createElement("span");
-    Object.assign(this.killsEl.style, {
-      fontSize: "30px",
-      fontWeight: "700",
-      color: "#e8f0ff",
-      lineHeight: "1",
-      textAlign: "center",
-    });
-    this.killsEl.textContent = "0";
-
-    this.headshotsEl = document.createElement("span");
-    Object.assign(this.headshotsEl.style, {
-      fontSize: "30px",
-      fontWeight: "700",
-      color: "#e8f0ff",
-      lineHeight: "1",
-      textAlign: "center",
-    });
-    this.headshotsEl.textContent = "0";
-
-    this.scoreEl = document.createElement("span");
+    const points = document.createElement("div");
+    points.className = "hud-points";
     this.scoreEl.dataset.testid = "score";
-    Object.assign(this.scoreEl.style, {
-      fontSize: "30px",
-      fontWeight: "700",
-      color: "#e8f0ff",
-      lineHeight: "1",
-      textAlign: "center",
-    });
-    this.scoreEl.textContent = this.formatScore(0);
-    row.append(this.killsEl, this.headshotsEl, this.scoreEl);
+    points.append(this.scoreEl, " Score");
 
-    const sessionRow = document.createElement("div");
-    Object.assign(sessionRow.style, {
-      display: "flex",
-      width: "100%",
-      justifyContent: "space-between",
-      alignItems: "baseline",
-      marginTop: "6px",
-      paddingTop: "6px",
-      borderTop: "1px solid rgba(255,255,255,0.08)",
-      fontFamily: SANS_FONT,
-    });
+    const counts = document.createElement("div");
+    counts.className = "hud-counts";
+    this.headshotsEl.setAttribute("aria-label", "Headshots");
+    counts.append(this.killsEl, " Kills  ·  ", this.headshotsEl, " HS");
+    this.root.append(points, counts);
+    this.reset();
 
-    const sessionLabel = document.createElement("span");
-    Object.assign(sessionLabel.style, {
-      fontSize: "11px",
-      fontWeight: "600",
-      letterSpacing: "0.12em",
-      textTransform: "uppercase",
-      color: "rgba(180, 200, 230, 0.6)",
-    });
-    sessionLabel.textContent = "Session Best";
-
-    this.bestScoreEl = document.createElement("span");
-    this.bestScoreEl.dataset.testid = "best-score";
-    Object.assign(this.bestScoreEl.style, {
-      fontSize: "17px",
-      fontWeight: "700",
-      fontVariantNumeric: "tabular-nums",
-      letterSpacing: "0.04em",
-      color: "rgba(228, 238, 252, 0.95)",
-    });
-    this.bestScoreEl.textContent = this.formatScore(0);
-    sessionRow.append(sessionLabel, this.bestScoreEl);
-
-    const championBlock = document.createElement("div");
-    Object.assign(championBlock.style, {
-      display: "grid",
-      gap: "5px",
-      width: "100%",
-      marginTop: "4px",
-      paddingTop: "7px",
-      borderTop: "1px solid rgba(255,255,255,0.08)",
-      fontFamily: SANS_FONT,
-    });
-
-    const championHeader = document.createElement("div");
-    Object.assign(championHeader.style, {
-      display: "flex",
-      justifyContent: "space-between",
-      alignItems: "baseline",
-      gap: "10px",
-    });
-
-    const championLabel = document.createElement("span");
-    Object.assign(championLabel.style, {
-      fontSize: "11px",
-      fontWeight: "600",
-      letterSpacing: "0.12em",
-      textTransform: "uppercase",
-      color: "rgba(180, 200, 230, 0.6)",
-    });
-    championLabel.textContent = "World Champion";
-
-    this.sharedChampionScoreEl = document.createElement("span");
-    this.sharedChampionScoreEl.dataset.testid = "hud-world-champion-score";
-    Object.assign(this.sharedChampionScoreEl.style, {
-      fontSize: "17px",
-      fontWeight: "700",
-      fontVariantNumeric: "tabular-nums",
-      letterSpacing: "0.04em",
-      color: "#ffdca0",
-    });
-    championHeader.append(championLabel, this.sharedChampionScoreEl);
-
-    const championBody = document.createElement("div");
-    Object.assign(championBody.style, {
-      display: "flex",
-      justifyContent: "space-between",
-      alignItems: "center",
-      gap: "10px",
-    });
-
-    this.sharedChampionNameEl = document.createElement("span");
-    this.sharedChampionNameEl.dataset.testid = "hud-world-champion-name";
-    Object.assign(this.sharedChampionNameEl.style, {
-      minWidth: "0",
-      flex: "1 1 auto",
-      fontSize: "16px",
-      fontWeight: "700",
-      letterSpacing: "0.06em",
-      textTransform: "uppercase",
-      color: "rgba(244, 248, 255, 0.95)",
-      overflow: "hidden",
-      textOverflow: "ellipsis",
-      whiteSpace: "nowrap",
-    });
-
-    this.sharedChampionModeEl = document.createElement("span");
-    this.sharedChampionModeEl.dataset.testid = "hud-world-champion-mode";
-    Object.assign(this.sharedChampionModeEl.style, {
-      flex: "0 0 auto",
-      borderRadius: "999px",
-      border: "1px solid rgba(255, 220, 172, 0.24)",
-      background: "rgba(255, 220, 172, 0.12)",
-      padding: "3px 9px 4px",
-      fontSize: "10px",
-      fontWeight: "700",
-      letterSpacing: "0.16em",
-      textTransform: "uppercase",
-      color: "rgba(255, 231, 198, 0.9)",
-    });
-    championBody.append(this.sharedChampionNameEl, this.sharedChampionModeEl);
-
-    championBlock.append(championHeader, championBody);
-    this.root.append(nameEl, labels, row, sessionRow, championBlock);
     mountEl.append(this.root);
-
-    this.setSharedChampion({ status: "loading", champion: null });
   }
 
   showKill(stats: RunScore, isHeadshot: boolean): void {
     this.killsEl.textContent = String(stats.kills);
     this.headshotsEl.textContent = String(stats.headshots);
     this.scoreEl.textContent = this.formatScore(stats.score);
-    this.killsEl.style.color = "#ffd700";
-    this.scoreEl.style.color = "#ffd700";
-    this.headshotsEl.style.color = isHeadshot ? "#ffd700" : "#e8f0ff";
-    this.flashTimerS = this.FLASH_DURATION_S;
-    this.flashHeadshotActive = isHeadshot;
+    this.root.classList.add("scored");
+    this.root.classList.toggle("headshot", isHeadshot);
+    this.flashTimerS = this.mobile ? 1.5 : 0.3;
   }
 
   reset(): void {
     this.flashTimerS = 0;
-    this.flashHeadshotActive = false;
     this.killsEl.textContent = "0";
     this.headshotsEl.textContent = "0";
-    this.scoreEl.textContent = this.formatScore(0);
-    this.killsEl.style.color = "#e8f0ff";
-    this.headshotsEl.style.color = "#e8f0ff";
-    this.scoreEl.style.color = "#e8f0ff";
+    this.scoreEl.textContent = "0";
+    this.root.classList.remove("scored", "headshot");
   }
 
   update(deltaSeconds: number): void {
     if (this.flashTimerS <= 0) return;
     this.flashTimerS = Math.max(0, this.flashTimerS - deltaSeconds);
-    if (this.flashTimerS > 0) return;
-
-    this.killsEl.style.color = "#e8f0ff";
-    this.headshotsEl.style.color = this.flashHeadshotActive ? "#e8f0ff" : this.headshotsEl.style.color;
-    this.scoreEl.style.color = "#e8f0ff";
-    this.flashHeadshotActive = false;
-  }
-
-  setBestScore(value: number): void {
-    this.bestScoreEl.textContent = this.formatScore(value);
-  }
-
-  setSharedChampion(snapshot: SharedChampionSnapshot): void {
-    const champion = snapshot.champion;
-    if (snapshot.status === "unavailable") {
-      this.sharedChampionNameEl.textContent = "Unavailable";
-      this.sharedChampionModeEl.textContent = "OFFLINE";
-      this.sharedChampionScoreEl.textContent = "--";
-      return;
-    }
-
-    if (champion) {
-      this.sharedChampionNameEl.textContent = champion.holderName.toUpperCase();
-      this.sharedChampionModeEl.textContent = formatSharedChampionMode(champion.controlMode);
-      this.sharedChampionScoreEl.textContent = formatSharedChampionScore(champion.score);
-      return;
-    }
-
-    if (snapshot.status === "loading" || snapshot.status === "idle") {
-      this.sharedChampionNameEl.textContent = "Loading";
-      this.sharedChampionModeEl.textContent = "SYNC";
-      this.sharedChampionScoreEl.textContent = "--";
-      return;
-    }
-
-    this.sharedChampionNameEl.textContent = "No champion yet";
-    this.sharedChampionModeEl.textContent = "OPEN";
-    this.sharedChampionScoreEl.textContent = "--";
+    if (!this.flashTimerS) this.root.classList.remove("scored", "headshot");
   }
 
   dispose(): void {

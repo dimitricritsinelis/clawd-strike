@@ -1,3 +1,4 @@
+import { buildNow, type BuildSteps } from "./sceneBuild";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -586,6 +587,10 @@ class CellTable {
  * once the world is assembled; it rewrites only the losing meshes' geometry.
  */
 export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarResolveStats {
+  return buildNow(resolveCoplanarSurfacesSteps(roots));
+}
+
+export function* resolveCoplanarSurfacesSteps(roots: readonly Object3D[]): BuildSteps<CoplanarResolveStats> {
   const startedAt = performance.now();
   const stats: CoplanarResolveStats = {
     surfaces: 0,
@@ -609,8 +614,8 @@ export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarRes
   const positionCache = new Map<Mesh, Float32Array[]>();
 
   type Visit = (surface: number, owner: number, instance: number, slot: number, key: number, v: Float64Array, d: number, area: number, axis: 0 | 1 | 2) => void;
-  const scan = (visit: Visit): void => {
-    surfaces.forEach((surface, s) => {
+  const scan = function* (visit: Visit): BuildSteps<void> {
+    for (const [s, surface] of surfaces.entries()) {
       forEachWorldTriangle(surface, worldPositions(surface.mesh, positionCache), (slot, instance, v) => {
         const ux = v[3]! - v[0]!, uy = v[4]! - v[1]!, uz = v[5]! - v[2]!;
         const wx = v[6]! - v[0]!, wy = v[7]! - v[1]!, wz = v[8]! - v[2]!;
@@ -631,7 +636,8 @@ export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarRes
         const axis: 0 | 1 | 2 = qx >= qy && qx >= qz ? 0 : qy >= qz ? 1 : 2;
         visit(s, surface.ownerBase + instance, instance, slot, normalKey * PLANE_BIN_SPAN + Math.round(d / PLANE_BIN_M) + PLANE_BIN_OFFSET, v, d, length * 0.5, axis);
       });
-    });
+      yield;
+    }
   };
 
   // Pass 1: mark coarse plane cells shared by more than one surface. A
@@ -652,7 +658,7 @@ export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarRes
   const cells = new CellTable(1 << 20);
   const triangleSlots: number[] = [];
   let validSlotsFrom = 0;
-  scan((_surface, owner, _instance, _slot, key, v, _d, _area, axis) => {
+  yield* scan((_surface, owner, _instance, _slot, key, v, _d, _area, axis) => {
     let cellsTouched = 0;
     forEachCoarseCell(v, axis, (u, w) => {
       if (cells.add(coarseKey(key, u, w), owner)) validSlotsFrom = stats.trianglesScanned;
@@ -665,6 +671,7 @@ export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarRes
   const planeStride = COARSE_SPAN * COARSE_SPAN;
   let contestedCount = 0;
   for (let slot = 0; slot < cells.keys.length; slot += 1) {
+    if (slot % 65536 === 0) yield;
     const cell = cells.keys[slot]!;
     if (cell === -1) continue;
     const owner = cells.owners[slot]!;
@@ -698,7 +705,7 @@ export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarRes
   // Pass 2: gather contested triangles per plane bin.
   const buckets = new Map<number, Bucket>();
   if (contestedCount > 0) {
-    scan((surface, owner, instance, slot, key, v, d, area, axis) => {
+    yield* scan((surface, owner, instance, slot, key, v, d, area, axis) => {
       if (!isContested(key, v, axis)) return;
       const tri = projectTriangle(surface, owner, instance, slot, v, axis, d, area);
       const bucket = buckets.get(key);
@@ -761,6 +768,7 @@ export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarRes
   const flushPairs = new Map<number, FlushPair>();
   const flushConflicts: [Tri, Tri, number][] = [];
   for (const [key, bucket] of buckets) {
+    yield;
     const grid = bucketGrid(bucket);
     for (let step = 0; step <= PLANE_NEIGHBOUR_BINS; step += 1) {
       const other = step === 0 ? bucket : buckets.get(key + step);
@@ -789,6 +797,7 @@ export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarRes
   }
   const shadows: ShadowTriangles = new Map();
   for (const [mesh, byInstance] of losers) {
+    yield;
     if (!(mesh as InstancedMesh).isInstancedMesh) {
       rebuildGeometry(mesh, [...(byInstance.get(0) ?? new Map<number, LoserEntry>()).values()], stats, shadows);
       continue;

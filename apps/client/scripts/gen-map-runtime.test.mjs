@@ -561,6 +561,32 @@ test("resolves stable frontage-relative anchors without persisting segment ordin
   assert.equal(anchor?.yawDeg, 180);
 });
 
+test("Garden Circuit connects the two loops and the copper crossing through traversable openings", () => {
+  const { zones, explicitConnectivity } = authoritativeGeneratedMap;
+  const rects = new Map(zones.map(zone => [zone.id, zone.rect]));
+  const newZones = zones.filter(zone => zone.districtId === "DISTRICT_GARDEN"
+    || zone.districtId === "DISTRICT_INDIGO" || zone.id.startsWith("COPPER_"));
+  assert.equal(newZones.length, 19);
+  assert.equal(newZones.reduce((sum, { rect }) => sum + rect.w * rect.h, 0), 1562.5);
+  for (const { id, rect } of newZones) {
+    const linked = explicitConnectivity
+      .filter(edge => [edge.fromZoneId, edge.toZoneId].includes(id))
+      .map(edge => edge.fromZoneId === id ? edge.toZoneId : edge.fromZoneId);
+    assert.ok(linked.length >= 2, `${id} has a dead end`);
+    const openings = [];
+    for (const [otherId, other] of rects) {
+      if (otherId === id) continue;
+      const x = Math.min(rect.x + rect.w, other.x + other.w) - Math.max(rect.x, other.x);
+      const y = Math.min(rect.y + rect.h, other.y + other.h) - Math.max(rect.y, other.y);
+      if (Math.min(x, y) < 0 || Math.max(x, y) === 0) continue;
+      assert.equal(Math.min(x, y), 0, `${id} overlaps ${otherId}`);
+      assert.ok(Math.max(x, y) >= 4, `${id} has a narrow opening into ${otherId}`);
+      openings.push(otherId);
+    }
+    assert.deepEqual(linked.sort(), openings.sort(), `${id} route graph disagrees with the floor plan`);
+  }
+});
+
 test("keeps authoritative v3 massing and frontage anchors out of authored connector gaps", async () => {
   const source = JSON.parse(
     await readFile(MAP_SOURCE_ABS.spec, "utf8"),
@@ -579,6 +605,12 @@ test("keeps authoritative v3 massing and frontage anchors out of authored connec
     { zoneId: "NORTH_COURT", face: "west", startM: 76, endM: 80 },
     { zoneId: "RUG_GATE", face: "east", startM: 67, endM: 72 },
     { zoneId: "RUG_GATE", face: "west", startM: 72, endM: 76 },
+    { zoneId: "CARAVAN_COURT", face: "west", startM: 38, endM: 43 },
+    { zoneId: "COVERED_SOUK", face: "east", startM: 33, endM: 38 },
+    { zoneId: "DYERS_ALLEY", face: "east", startM: 22, endM: 27 },
+    { zoneId: "DYERS_ALLEY", face: "west", startM: 16, endM: 20 },
+    { zoneId: "NORTH_COURT", face: "east", startM: 66, endM: 70 },
+    { zoneId: "SPICE_STREET", face: "east", startM: 26, endM: 30 },
   ];
   const zonesById = new Map(source.zones.map((zone) => [zone.id, zone]));
   const frontagesById = new Map(source.frontages.map((frontage) => [frontage.id, frontage]));
@@ -622,8 +654,7 @@ test("keeps authoritative v3 massing and frontage anchors out of authored connec
     assert.equal(frontage.zoneId, anchor.zone, `${anchor.id} ${label} must stay in its authored zone`);
     const interval = worldInterval(frontage);
     const positionM = interval.startM + (interval.endM - interval.startM) * along;
-    const gap = gaps.find((entry) => entry.zoneId === frontage.zoneId && entry.face === frontage.face);
-    if (gap) {
+    for (const gap of gaps.filter((entry) => entry.zoneId === frontage.zoneId && entry.face === frontage.face)) {
       assert.ok(
         positionM <= gap.startM + epsilon || positionM >= gap.endM - epsilon,
         `${anchor.id} ${label} must not resolve inside connector gap ${gap.startM}..${gap.endM}`,

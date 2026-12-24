@@ -533,6 +533,33 @@ test("cover-goods layouts vary deterministically and every tarp intersects a sup
   assert.equal(tarpTints.size, 3, "uint32 cover seed collapsed all placements onto one layout variant");
 });
 
+test("the two offset crate stacks rest on timbers spanning both lower crates", async () => {
+  const result = await buildCoverGoodsResult(null);
+  const root = result.root.getObjectByName("map-props-v3-compiled")!;
+  const wood = mesh(root, "v3-cover-packing-wood");
+  const painted = mesh(root, "v3-cover-crate-painted-vertical-slat");
+  const braced = mesh(root, "v3-cover-crate-diagonal-braced");
+  const horizontal = mesh(root, "v3-cover-crate-horizontal-slat");
+  const pine = (horizontal.material as MeshStandardMaterial).map;
+  assert.ok(pine);
+  assert.equal((wood.material as MeshStandardMaterial).map, pine, "matching pine samplers must share the loading texture");
+  const supports = Array.from({ length: wood.count }, (_, i) => instanceBounds(wood, i));
+  const touches = (a: Box3, b: Box3) => a.intersectsBox(b) && Math.abs(a.max.y - b.min.y) < 0.005;
+  let offsetStacks = 0;
+  for (let i = 0; i < painted.count; i++) {
+    const top = instanceBounds(horizontal, i);
+    const base = instanceBounds(painted, i);
+    const low = instanceBounds(braced, i);
+    if (top.min.y <= base.min.y + 0.3) continue;
+    offsetStacks++;
+    const board = supports.find(piece => touches(piece, top) && touches(base, piece));
+    assert.ok(board, "the top crate has no board resting on the tall crate");
+    assert.equal(supports.filter(piece => touches(low, piece) && touches(piece, board)).length, 2,
+      "the short crate must support the other end of the board");
+  }
+  assert.equal(offsetStacks, 2);
+});
+
 test("ground rugs receive cluster shadows without stacking a generic contact apron", async () => {
   const result = await buildSpiceCoverClusterResult();
   const root = result.root.getObjectByName("map-props-v3-compiled")!;

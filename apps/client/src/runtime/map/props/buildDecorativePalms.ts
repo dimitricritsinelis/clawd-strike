@@ -573,8 +573,10 @@ function collectPalm(anchor: RuntimeAnchor, seed: number, batches: PalmBatches):
   palmRoot.add(soil);
 
   const totalHeight = anchor.heightM ?? 6.8;
-  const trunkHeight = Math.max(4.35, totalHeight - 2.65);
-  const trunkRadius = rng.range(0.29, 0.325);
+  // Container palms on terraces have a shorter, slimmer stem under a
+  // full crown. Preserve the installed street palms' proportions.
+  const trunkHeight = Math.max(1.7, totalHeight - 2.65);
+  const trunkRadius = rng.range(0.29, 0.325) * Math.min(1, Math.sqrt(trunkHeight / 4.35));
   const trunkColor = new Color(0xe0b784).offsetHSL(
     rng.range(-0.012, 0.012),
     rng.range(-0.04, 0.035),

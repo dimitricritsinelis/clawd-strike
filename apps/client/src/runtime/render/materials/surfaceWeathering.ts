@@ -1,4 +1,4 @@
-import type { Material, Mesh, MeshStandardMaterial, Object3D, Texture, WebGLRenderer } from "three";
+import type { Data3DTexture, Material, Mesh, MeshStandardMaterial, Object3D, Texture, WebGLRenderer } from "three";
 import { DataTexture, NoColorSpace, RepeatWrapping, RGBAFormat, SRGBColorSpace, Vector4 } from "three";
 import type { RuntimeTraversalSurface } from "../../map/spec/types";
 
@@ -8,7 +8,7 @@ import type { RuntimeTraversalSurface } from "../../map/spec/types";
  * A render-only surface-history pass layered on top of every finished material
  * family: broad sun-bleached mottling, a ragged grime and sand-splash band at
  * the wall foot measured from the local walking surface, rain streaks below
- * sills and copings, spalled plaster exposing the masonry beneath, and a warm
+ * sills and copings, worn lime repairs along plaster edges, and a warm
  * shift that stops lime plaster reading as clean white paint. Floors receive
  * wind-blown sand that softens the slab grid. Nothing here touches UVs,
  * geometry, colliders or authored vertex colour; it multiplies the finished
@@ -35,6 +35,7 @@ type SurfaceDetailLayers = { plaster: SurfaceDetailSet; stone: SurfaceDetailSet 
 export type SurfaceWeatheringOptions = {
   traversalSurfaces?: readonly RuntimeTraversalSurface[];
   detail?: SurfaceDetailLayers;
+  indirectLight?: { sky: Data3DTexture; fragment: string };
 };
 
 function flatTexture(rgba: [number, number, number, number], srgb: boolean): Texture {
@@ -74,10 +75,10 @@ const CLASS_PARAMS: Record<SurfaceClass, {
   loss: number;
   dust: number;
 }> = {
-  plaster: { detailNormal: 0.55, grunge: 0.42, normalBoost: 2.6, roughnessCap: 0.9, mottle: 0.24, warm: 0.62, grime: 0.72, grimeHeight: 1.5, streak: 0.3, loss: 1, dust: 0.3 },
-  masonry: { detailNormal: 0.45, grunge: 0.38, normalBoost: 1.8, roughnessCap: 0.82, mottle: 0.22, warm: 0.3, grime: 0.62, grimeHeight: 1.2, streak: 0.26, loss: 0, dust: 0.34 },
+  plaster: { detailNormal: 0.55, grunge: 0.42, normalBoost: 2.6, roughnessCap: 0.9, mottle: 0.43, warm: 0.52, grime: 0.51, grimeHeight: 1.16, streak: 0.21, loss: 0.66, dust: 0.3 },
+  masonry: { detailNormal: 0.45, grunge: 0.38, normalBoost: 1.8, roughnessCap: 0.82, mottle: 0.38, warm: 0.26, grime: 0.5, grimeHeight: 1.2, streak: 0.26, loss: 0, dust: 0.34 },
   timber: { detailNormal: 0, grunge: 0.2, normalBoost: 1.3, roughnessCap: 1, mottle: 0.2, warm: 0, grime: 0.35, grimeHeight: 0.8, streak: 0.12, loss: 0, dust: 0.2 },
-  floor: { detailNormal: 0.4, grunge: 0.34, normalBoost: 1.6, roughnessCap: 0.86, mottle: 0.16, warm: 0.18, grime: 0, grimeHeight: 1, streak: 0, loss: 0, dust: 0.5 },
+  floor: { detailNormal: 0.4, grunge: 0.34, normalBoost: 1.38, roughnessCap: 0.91, mottle: 0.38, warm: 0.14, grime: 0, grimeHeight: 1, streak: 0, loss: 0, dust: 0.5 },
 };
 
 // Classified by the material's kind suffix, not the whole id: unit prefixes
@@ -241,6 +242,7 @@ const FRAGMENT_BODY = /* glsl */ `
 {
   vec3 r8N = normalize(vR8Normal);
   vec3 r8P = vR8World;
+  float mineralGrain;
   float r8Luma = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
   {
     vec2 duv; vec3 dt; vec3 db;
@@ -249,15 +251,19 @@ const FRAGMENT_BODY = /* glsl */ `
     vec3 g1 = texture2D(uR8DetailGrunge, duv / (uR8DetailTile * 2.7)).rgb;
     vec3 g2 = texture2D(uR8DetailGrunge, duv / (uR8DetailTile * 1.1) + vec2(0.37, 0.61)).rgb;
     float grunge = dot(g1 * 0.6 + g2 * 0.4, vec3(0.2126, 0.7152, 0.0722));
-    diffuseColor.rgb *= 1.0 + (grunge - 0.5) * 1.6 * uR8GrungeStrength;
+    mineralGrain = clamp((grunge - 0.23) * 2.1, -0.42, 0.49);
+    diffuseColor.rgb *= 1.0 + (grunge - 0.5) * 1.55 * uR8GrungeStrength;
   }
   if (uR8IsFloor > 0.5) {
     vec2 q = r8P.xz;
-    float mottle = r8Fbm(q * 0.18) - 0.5;
+    // Vary the wash by foot traffic and mineral structure, independently
+    // of the photographic paving repeat. Preserve the original joint scale.
+    float mottle = r8Fbm(q * 0.34) - 0.5;
+    diffuseColor.rgb *= vec3(1.0, 1.025, 1.064) + mineralGrain * 0.107;
     diffuseColor.rgb *= 1.0 + mottle * uR8Mottle;
     // Wind-blown sand settles into joints and low patches, softening the
     // slab grid without hiding the walking surface.
-    float drift = smoothstep(0.52, 0.7, r8Fbm(q * 0.3 + vec2(4.1, 7.3)));
+    float drift = smoothstep(0.455, 0.68, r8Fbm(q * 0.33 + vec2(4.1, 7.3)));
     // Each gated term below is evaluated only where it can be non-zero; the
     // result is identical, the noise work is skipped elsewhere.
     if (drift > 0.0) {
@@ -287,25 +293,20 @@ const FRAGMENT_BODY = /* glsl */ `
     float bright = smoothstep(0.42, 0.85, r8Luma);
     diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.95, 0.84, 0.68), bright * uR8Warm);
 
-    // Spalled render exposing brick/rubble masonry, concentrated low and at
-    // storey bands, with a darker broken lip.
+    // Lime repairs share the photographed mineral grain of the wall. A
+    // thin chipped perimeter weathers into the surrounding plaster.
     float lossGate = uR8Loss > 0.0 && vertical > 0.0
       ? smoothstep(0.4, 0.58, r8Noise(wallUv * 0.16 + vec2(5.3, -2.1)))
       : 0.0;
     if (lossGate > 0.0) {
-      float lossField = r8Fbm(wallUv * vec2(0.62, 0.78) + vec2(-21.3, 13.7));
-      float lossBias = 0.05 * (1.0 - smoothstep(0.4, 2.4, h));
-      float loss = smoothstep(0.675 - lossBias, 0.69 - lossBias, lossField) * lossGate * vertical * step(0.12, h);
-      float lip = (smoothstep(0.65 - lossBias, 0.675 - lossBias, lossField) * lossGate * vertical - loss);
-      vec2 brickUv = vec2(along * 4.2 + floor(r8P.y * 7.0) * 0.5, r8P.y * 7.0);
-      float mortar = max(step(0.88, fract(brickUv.x)), step(0.8, fract(brickUv.y)));
-      vec3 brick = mix(vec3(0.36, 0.29, 0.21), vec3(0.5, 0.41, 0.3), r8Hash(floor(brickUv)));
-      brick *= 0.8 + 0.3 * r8Noise(brickUv * 3.1);
-      brick = mix(brick, vec3(0.42, 0.37, 0.3), mortar * 0.7);
-      // Recessed: exposed masonry sits behind the render and takes its shadow.
-      brick *= 0.82;
-      diffuseColor.rgb = mix(diffuseColor.rgb, brick, loss * uR8Loss);
-      diffuseColor.rgb *= 1.0 - max(lip, 0.0) * 0.45 * uR8Loss;
+      float lossField = r8Fbm(wallUv * vec2(.62,.78) + vec2(-21.3,13.7)) + mineralGrain * .085;
+      float edge = .654 - .055 * (1. - smoothstep(.32, 2.2, h));
+      float repair = smoothstep(edge - .022, edge + .024, lossField);
+      float lip = max(0., smoothstep(edge - .06, edge - .006, lossField) - repair);
+      float strength = vertical * lossGate * uR8Loss;
+      vec3 limeRepair = mix(diffuseColor.rgb, vec3(.55,.385,.219), .35) * (1.05 + .42 * mineralGrain);
+      diffuseColor.rgb = mix(diffuseColor.rgb, limeRepair, strength * repair);
+      diffuseColor.rgb *= 1. - .225 * lip * strength;
     }
 
     // Rain streaks: narrow vertical lanes that fade downward from ledges.
@@ -329,7 +330,8 @@ const FRAGMENT_BODY = /* glsl */ `
       diffuseColor.rgb *= 1.0 - tide * 0.14 * uR8Grime;
     }
     float splash = (1.0 - smoothstep(0.0, 0.28, h)) * vertical;
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.66, 0.53, 0.38), splash * 0.35 * uR8Grime);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.66, 0.53, 0.38), splash * 0.21 * uR8Grime);
+    diffuseColor.rgb *= 1. - 0.24 * vertical * (1. - smoothstep(0., 0.13 + mineralGrain * 0.12, h));
 
     // Dust settles on up-facing ledges, sills and copings.
     float ledge = smoothstep(0.55, 0.9, upness);
@@ -342,6 +344,7 @@ function patchMaterial(
   cls: SurfaceClass,
   raised: ReturnType<typeof raisedSurfaceUniforms>,
   detail: SurfaceDetailSet,
+  indirectLight: SurfaceWeatheringOptions["indirectLight"],
 ): void {
   const params = CLASS_PARAMS[cls];
   // Authored relief was tuned for a flat, high-noon read; low sun needs it.
@@ -355,6 +358,12 @@ function patchMaterial(
   const previousOnBeforeCompile = material.onBeforeCompile;
   material.onBeforeCompile = (shader: MaterialShader, renderer: WebGLRenderer): void => {
     previousOnBeforeCompile.call(material, shader, renderer);
+    if (indirectLight) {
+      shader.uniforms.uBazaarSky = { value: indirectLight.sky };
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform highp sampler3D uBazaarSky;")
+        .replace("#include <aomap_fragment>", `#include <aomap_fragment>\n${indirectLight.fragment}`);
+    }
     shader.uniforms.uR8RaisedRect = { value: raised.rects };
     shader.uniforms.uR8RaisedElev = { value: raised.elev };
     shader.uniforms.uR8Mottle = { value: params.mottle };
@@ -378,7 +387,7 @@ function patchMaterial(
       .replace("#include <color_fragment>", `#include <color_fragment>${FRAGMENT_BODY}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${NORMAL_BODY}`);
   };
-  material.customProgramCacheKey = () => `${previousKey}|r8-weathering-v3`;
+  material.customProgramCacheKey = () => `${previousKey}|bazaar-weathering-v4|${indirectLight?.fragment ?? ""}`;
   material.userData.r8Weathering = cls;
   material.needsUpdate = true;
 }
@@ -411,7 +420,7 @@ export function applySurfaceWeathering(root: Object3D, options: SurfaceWeatherin
         stats.skipped += 1;
         continue;
       }
-      patchMaterial(standard, cls, raised, cls === "plaster" || cls === "timber" ? detail.plaster : detail.stone);
+      patchMaterial(standard, cls, raised, cls === "plaster" || cls === "timber" ? detail.plaster : detail.stone, options.indirectLight);
       stats[cls] += 1;
     }
   });
