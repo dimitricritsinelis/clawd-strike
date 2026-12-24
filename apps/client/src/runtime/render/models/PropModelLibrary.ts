@@ -3,6 +3,7 @@ import { Group } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { disposeObjectRoot } from "../../utils/disposeObjectRoot";
 import { createSharedTextureLoadingManager } from "./sharedGltfTextures";
+import { isMobileDevice } from "../../input/MobileDetect";
 
 type PropModelManifestEntry = {
   id: string;
@@ -13,6 +14,9 @@ type PropModelManifestEntry = {
 export type PropModelLoadOptions = {
   modelIds?: ReadonlySet<string>;
   concurrency?: number;
+  /** Lower values load first. Unranked entries keep manifest order. */
+  priority?: ReadonlyMap<string, number>;
+  signal?: AbortSignal;
   requestObserver?: {
     expectChild?: (id: string) => void;
     start: (id: string) => void;
@@ -43,21 +47,31 @@ function asOptionalNumber(value: unknown, context: string): number | undefined {
   return value;
 }
 
-function parsePropModelManifest(value: unknown): PropModelManifestEntry[] {
+function parsePropModelManifest(value: unknown) {
   const root = asRecord(value, "models.json");
   const rawModels = root.models;
   if (!Array.isArray(rawModels)) {
     throw new Error("models.json.models must be an array");
   }
 
-  return rawModels.map((item, index) => {
+  // Only production catalogs offer packed models. Mobile keeps its existing
+  // facade texture selection and full-size embedded prop images.
+  const desktop = root.desktopImages !== undefined && !isMobileDevice();
+  const images = new Map<string, string>();
+  if (desktop) {
+    for (const [path, url] of Object.entries(asRecord(root.desktopImages, "desktopImages"))) {
+      images.set(path, asString(url, "desktopImages." + path));
+    }
+  }
+  const entries: PropModelManifestEntry[] = rawModels.map((item, index) => {
     const model = asRecord(item, `models[${index}]`);
     return {
       id: asString(model.id, `models[${index}].id`),
-      url: asString(model.url, `models[${index}].url`),
+      url: asString(desktop && model.desktopUrl ? model.desktopUrl : model.url, `models[${index}].url`),
       scale: Math.max(0.001, asOptionalNumber(model.scale, `models[${index}].scale`) ?? 1),
     };
   });
+  return { entries, images };
 }
 
 export class PropModelLibrary {
@@ -77,7 +91,7 @@ export class PropModelLibrary {
     options.requestObserver?.start(manifestRequestId);
     let response: Response;
     try {
-      response = await fetch(resolvedManifestUrl.toString(), { cache: "no-cache" });
+      response = await fetch(resolvedManifestUrl.toString(), { cache: "no-cache", signal: options.signal ?? null });
       if (!response.ok) {
         throw new Error(`Failed to fetch prop manifest (${response.status} ${response.statusText})`);
       }
@@ -88,7 +102,7 @@ export class PropModelLibrary {
     }
 
     const manifestJson: unknown = await response.json();
-    const parsedEntries = parsePropModelManifest(manifestJson);
+    const { entries: parsedEntries, images } = parsePropModelManifest(manifestJson);
     const entries = options.modelIds
       ? parsedEntries.filter((entry) => options.modelIds?.has(entry.id))
       : parsedEntries;
@@ -99,12 +113,20 @@ export class PropModelLibrary {
         throw new Error(`Required registered prop models are missing: ${missingIds.sort().join(", ")}`);
       }
     }
+    const { priority, signal } = options;
+    if (priority) entries.sort((a, b) => (priority.get(a.id) ?? Infinity) - (priority.get(b.id) ?? Infinity));
     // Image URIs resolve through one cache shared by every library, so a finish
     // used by many facade GLBs is fetched, decoded and uploaded once.
-    const loader = new GLTFLoader(createSharedTextureLoadingManager());
+    const loader = new GLTFLoader(createSharedTextureLoadingManager(images));
     const templatesById = new Map<string, Group>();
 
     let nextEntryIndex = 0;
+    const cancel = () => {
+      nextEntryIndex = entries.length;
+      loader.manager.abort();
+    };
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", cancel, { once: true });
     const loadNext = async (): Promise<void> => {
       while (nextEntryIndex < entries.length) {
         const entry = entries[nextEntryIndex++]!;
@@ -176,9 +198,20 @@ export class PropModelLibrary {
     };
     const requestedConcurrency = options.concurrency ?? Math.max(1, entries.length);
     const concurrency = Math.max(1, Math.min(entries.length || 1, Math.floor(requestedConcurrency)));
-    await Promise.all(Array.from({ length: concurrency }, () => loadNext()));
-
-    return new PropModelLibrary(templatesById);
+    const library = new PropModelLibrary(templatesById);
+    const workers = Array.from({ length: concurrency }, () => loadNext());
+    try {
+      await Promise.all(workers);
+      signal?.throwIfAborted();
+      return library;
+    } catch (error) {
+      // Stop the queue and release any partial templates, including late decodes.
+      cancel();
+      void Promise.allSettled(workers).then(() => library.dispose());
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   hasModel(id: string): boolean {

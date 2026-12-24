@@ -7,6 +7,8 @@ import {
   Float32BufferAttribute,
   Group,
   LatheGeometry,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   Matrix4,
   MeshStandardMaterial,
   PlaneGeometry,
@@ -49,8 +51,8 @@ export type MarketDressing = { wallArt: WallArt[]; lanterns: LanternCluster[]; c
 // ── Procedural textures ─────────────────────────────────────────────
 
 const RUG_VARIANTS = 6;
-const RUG_W = 96;
-const RUG_H = 192;
+const RUG_W = 224;
+const RUG_H = 448;
 
 /** Kilim palettes: ground, field, motif, accent, light. Madder, indigo, saffron, walnut. */
 const RUG_PALETTES: readonly (readonly string[])[] = [
@@ -69,43 +71,34 @@ function rgb(hex: string): [number, number, number] {
   return [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)];
 }
 
-/** Flat-woven kilim: striped borders, stepped lozenge medallions, hooked edges. */
-function kilimColor(u: number, v: number, variant: number, rng: DeterministicRng): [number, number, number] {
-  const p = RUG_PALETTES[variant % RUG_PALETTES.length]!.map(rgb);
-  const [ground, field, motif, accent, light] = p as [typeof p[0], typeof p[0], typeof p[0], typeof p[0], typeof p[0]];
-  // Woven grid: motifs step in whole knots.
-  const gx = Math.floor(u * 40) / 40;
-  const gy = Math.floor(v * 80) / 80;
-  const border = Math.min(gx, 1 - gx, gy * 0.5, (1 - gy) * 0.5);
-  let c: [number, number, number];
-  if (border < 0.035) c = ground;
-  else if (border < 0.055) c = light;
-  else if (border < 0.085) {
-    // Running-dog border band.
-    const t = (gx + gy) * 24;
-    c = Math.floor(t) % 2 === 0 ? accent : ground;
-  } else if (border < 0.1) c = light;
-  else {
-    c = field;
-    const medallions = 3 + (variant % 2);
-    const cy = (Math.floor(gy * medallions) + 0.5) / medallions;
-    const dx = Math.abs(gx - 0.5) / 0.36;
-    const dy = Math.abs(gy - cy) / (0.46 / medallions);
-    const d = dx + dy;
-    if (d < 1) {
-      // Concentric stepped diamonds.
-      const ring = Math.floor(d * 4);
-      c = ring === 0 ? accent : ring === 1 ? light : ring === 2 ? motif : ground;
-      if (ring === 3 && Math.abs(gx - 0.5) < 0.03) c = light;
-    } else if (Math.abs(gx - 0.5) < 0.012 * (1 + (variant % 3))) {
-      c = motif;
-    } else if (((Math.floor(gx * 12) + Math.floor(gy * 24)) % 7 === 0) && d > 1.25) {
-      c = accent;
-    }
+// Work in loom widths so the border and knot pitch match along both
+// axes. Mirror the ends, then repeat small diamonds inside a braided guard.
+function thread(u: number, v: number, variant: number): number {
+  const x = Math.min(u, 1 - u), y = 2 * Math.min(v, 1 - v);
+  const edge = Math.min(x, y);
+  if (edge < 0.019) return 0;
+  if (edge < 0.033 || (edge > 0.105 && edge < 0.119)) return 3;
+  if (edge < 0.105) {
+    const knot = Math.abs(((x < y ? y : x) * 12) % 1 - 0.5) + Math.abs(edge - 0.069) * 12;
+    return knot < 0.15 ? 3 : knot < 0.31 ? 4 : knot < 0.43 ? 2 : 0;
   }
-  // Abrash: wool dyed in batches drifts in tone along the weave.
-  const drift = 0.9 + 0.12 * Math.sin(gy * 23 + variant) + 0.06 * (rng.next() - 0.5);
-  return [Math.min(255, c[0] * drift), Math.min(255, c[1] * drift), Math.min(255, c[2] * drift)];
+  if (edge < 0.14) return 0;
+  const count = 2 + variant % 3;
+  const along = (v - 0.07) / 0.86 * count;
+  const dx = (0.5 - x) / 0.34, dy = Math.abs(along % 1 - 0.5) * 2.32;
+  const diamond = dx + dy;
+  const octagon = Math.max(Math.max(dx, dy), 0.72 * diamond);
+  const radial = variant % 2 ? Math.min(octagon * 1.19, diamond) : diamond;
+  if (radial < 0.13) return 4;
+  if (radial < 0.37) return Math.min(dx, dy) < 0.05 ? 3 : 0;
+  if (radial < 0.44 || (radial > 0.84 && radial < 0.9)) return 3;
+  if (radial < 0.76) {
+    const petal = Math.abs(dx - dy);
+    return petal < 0.07 || Math.min(dx, dy) < 0.046 ? 4 : 2;
+  }
+  if (radial < 0.99) return 0;
+  const sprig = Math.abs(x * 10 % 1 - 0.5) + Math.abs(y * 10 % 1 - 0.5);
+  return sprig < 0.115 ? 4 : sprig < 0.26 ? 0 : 1;
 }
 
 function createRugAtlas(): DataTexture {
@@ -113,17 +106,23 @@ function createRugAtlas(): DataTexture {
   const data = new Uint8Array(width * RUG_H * 4);
   for (let variant = 0; variant < RUG_VARIANTS; variant += 1) {
     const rng = new DeterministicRng(4099 + variant * 131);
+    const yarn = RUG_PALETTES[variant]!.map(rgb);
     for (let y = 0; y < RUG_H; y += 1) {
+      const row = 0.92 + 0.066 * Math.sin(y * 0.071 + variant) + rng.range(-0.075, 0.075);
       for (let x = 0; x < RUG_W; x += 1) {
-        const [r, g, b] = kilimColor((x + 0.5) / RUG_W, (y + 0.5) / RUG_H, variant, rng);
+        const [r, g, b] = yarn[thread((x + 0.5) / RUG_W, (y + 0.5) / RUG_H, variant)]!;
+        const light = row * rng.range(0.91, 1.06) * (x % 2 ? 1.03 : 0.9);
         const i = (y * width + variant * RUG_W + x) * 4;
-        data[i] = r; data[i + 1] = g; data[i + 2] = b; data[i + 3] = 255;
+        data[i] = Math.min(255, r * light); data[i + 1] = Math.min(255, g * light); data[i + 2] = Math.min(255, b * light); data[i + 3] = 255;
       }
     }
   }
   const texture = new DataTexture(data, width, RUG_H, RGBAFormat);
   texture.colorSpace = SRGBColorSpace;
   texture.anisotropy = 8;
+  texture.generateMipmaps = true;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.magFilter = LinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
@@ -169,6 +168,9 @@ function createTileTexture(variant: number): DataTexture {
   texture.wrapS = RepeatWrapping;
   texture.wrapT = RepeatWrapping;
   texture.anisotropy = 8;
+  texture.generateMipmaps = true;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.magFilter = LinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
@@ -244,10 +246,25 @@ function hangingRug(batches: Batches, a: WallArt): void {
   plane.translate(0, -a.heightM / 2 - 0.04, 0);
   plane.computeVertexNormals();
   batches.add("rug", setUvRect(plane, u0, u1), frame);
-  // Fringe: a short pale band cut from the rug's light border.
-  const fringe = new PlaneGeometry(a.widthM * 0.94, 0.07);
-  fringe.translate(0, -a.heightM - 0.075, 0.036);
-  batches.add("rug", setUvRect(fringe, u0 + (u1 - u0) * 0.45, u0 + (u1 - u0) * 0.55, 0.02, 0.03), frame);
+  // Tie short, irregular bundles into the actual wavy lower edge. Sampling
+  // the loom texture as a single stretched strip produced a detached bar.
+  const threads = Math.ceil(a.widthM * 34);
+  const fringe: number[] = [];
+  const foot = (t: number) => {
+    const n = Math.min(5, Math.floor(t * 6));
+    return new Vector3().fromBufferAttribute(pos, 70 + n)
+      .lerp(new Vector3().fromBufferAttribute(pos, 71 + n), t * 6 - n);
+  };
+  for (let i = 0; i < threads; i++) {
+    const a0 = foot((i + 0.14) / threads);
+    const a1 = foot((i + 0.86) / threads);
+    const b = a0.clone().lerp(a1, 0.5).add(new Vector3(rng.range(-0.009, 0.009), -rng.range(0.045, 0.077), 0.004));
+    fringe.push(...a0.toArray(), ...b.toArray(), ...a1.toArray());
+  }
+  const knots = new BufferGeometry();
+  knots.setAttribute("position", new Float32BufferAttribute(fringe, 3));
+  knots.computeVertexNormals();
+  batches.tinted("sack", knots, srgb("#decb9b"), frame);
   // Receiver: timber batten on two iron pegs.
   batches.add("timber", box(a.widthM + 0.12, 0.05, 0.05, 0, -0.02, 0.028), frame);
   for (const side of [-1, 1]) batches.add("iron", box(0.025, 0.025, 0.06, side * (a.widthM / 2 - 0.05), -0.02, 0.03), frame);
@@ -394,7 +411,7 @@ function counterGoods(batches: Batches, g: CounterGoods): void {
       add("brass", cylinder(0.14, 0.025, 20).translate(0, 0.0125, 0));
       // Hand-packed spice pyramid, the stall's signature.
       const h = rng.range(0.24, 0.34);
-      const cone = lathe([[0, h], [0.018, h - 0.012], [0.07, h * 0.5], [0.125, 0.04], [0.13, 0.025]], 18);
+      const cone = lathe([[0.13, 0.025], [0.125, 0.04], [0.07, h * 0.5], [0.018, h - 0.012], [0, h]], 18);
       batches.add("stock", jitterColor(cone.applyMatrix4(yaw), srgb(SPICES[rng.int(0, SPICES.length)]!), 0.25, rng), frame);
       break;
     }
@@ -483,7 +500,7 @@ function marketMaterials(factory: AtmosphereMaterialFactory): Record<string, Mes
 
 const MARKET_SHADOW_CASTERS = new Set(["rug", "timber", "brass", "pierced", "iron", "stock", "sack", "ceramic", "trim"]);
 
-export function buildMarketDressing(data: MarketDressing, factory: AtmosphereMaterialFactory): Group {
+export function* buildMarketDressingSteps(data: MarketDressing, factory: AtmosphereMaterialFactory): Generator<void, Group> {
   const root = new Group();
   root.name = "r8-market";
   const batches = new Batches();
@@ -493,8 +510,11 @@ export function buildMarketDressing(data: MarketDressing, factory: AtmosphereMat
     else if (a.kind === "tile_panel") tilePanel(batches, a);
     else brassPlates(batches, a);
   }
+  yield;
   for (const c of data.lanterns) lanternCluster(batches, c);
+  yield;
   for (const g of data.counterGoods) counterGoods(batches, g);
+  yield;
   batches.build(root, marketMaterials(factory), MARKET_SHADOW_CASTERS);
   return root;
 }

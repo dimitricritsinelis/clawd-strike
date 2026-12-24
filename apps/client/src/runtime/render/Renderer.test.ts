@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PerspectiveCamera, Scene, Vector2, type WebGLRenderer } from "three";
+import { HalfFloatType, PerspectiveCamera, RedFormat, Scene, Vector2, type WebGLRenderer } from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { attachComposerDepth, Renderer } from "./Renderer";
 import { SceneDepthGtaoPass } from "./SceneDepthGtaoPass";
@@ -56,6 +56,11 @@ test("AO reads the beauty depth and runs its horizon search on the CSS grid", ()
       "both ping-pong targets must expose the depth the player sees");
     assert.equal((ao as unknown as { _renderGBuffer: boolean })._renderGBuffer, false,
       "AO must not re-render the world into its own G-buffer");
+    for (const target of [ao.gtaoRenderTarget, ao.pdRenderTarget]) {
+      assert.equal(target.texture.format, RedFormat);
+      assert.equal(target.texture.type, HalfFloatType);
+      assert.equal(target.depthBuffer, false);
+    }
     ao.aoPixelRatio = 1;
     ao.setDevicePixelRatio(2);
     ao.setSize(1200, 800);
@@ -169,4 +174,25 @@ test("composer resize preserves supported MSAA and effective DPR across targets 
     if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
     else Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+test("boot compiles the world against the compositor and the rifle against the canvas", async () => {
+  const world = new Scene(), weapon = new Scene(), camera = new PerspectiveCamera();
+  const target = {};
+  let bound: object | null = null;
+  const seen: Array<[Scene, object | null]> = [];
+  const renderer = {
+    getRenderTarget: () => bound,
+    setRenderTarget: (t: object | null) => { bound = t; },
+    compileAsync: async (scene: Scene) => { seen.push([scene, bound]); },
+  };
+  const subject = Object.create(Renderer.prototype) as Renderer;
+  Object.assign(subject, { renderer, composer: { readBuffer: target } });
+  const preparing = subject.compileSceneAsync(world, camera, weapon, camera, true);
+  assert.equal(bound, null, "restore the active render target even before compilation finishes");
+  await preparing;
+  assert.deepEqual(seen, [[world, target], [weapon, null]]);
+  renderer.compileAsync = () => { throw new Error("shader setup"); };
+  await assert.rejects(subject.compileSceneAsync(world, camera, null, null, false), /shader setup/);
+  assert.equal(bound, null);
 });

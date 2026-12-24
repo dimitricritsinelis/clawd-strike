@@ -29,7 +29,7 @@ function makeManager(seed = 1): {
 function runDropSequence(seed: number, killCount: number): BuffDropResult[] {
   const { manager } = makeManager(seed);
   return Array.from({ length: killCount }, (_, enemyIndex) => (
-    manager.onEnemyDeath(enemyIndex, DROP_POSITION, { waveClosing: true })
+    manager.onEnemyDeath(enemyIndex, DROP_POSITION)
   ));
 }
 
@@ -76,41 +76,19 @@ test("wave reapplication is distinct from activation and pickup refresh", () => 
   assert.deepEqual(contexts, ["activated", "refreshed", "reapplied"]);
 });
 
-// Regression: per-wave headshot tallies are run-scoped. They used to survive a
-// death/restart, so a 10/10 wave in a previous run handed out a free Rallying
-// Cry at the next run's first wave boundary.
-test("wave headshot progress does not survive a run restart", () => {
-  const { manager } = makeManager();
-
-  for (let i = 0; i < 10; i += 1) manager.recordKill(true);
+test("crossing a wave boundary grants no buffs for uncollected drops", () => {
+  const { manager, activations } = makeManager();
+  for (let i = 0; i < 10; i++) {
+    manager.onEnemyDeath(i, DROP_POSITION);
+    manager.update(0.1, PLAYER_POSITION);
+  }
+  const before = manager.getWaveCarryoverSnapshot();
+  assert.ok(before.orbCount > 0);
   manager.onNewWave();
-  assert.equal(manager.checkRallyingCry(), true, "a perfect wave should arm Rallying Cry");
-
-  manager.resetWaveProgress();
-  assert.equal(
-    manager.checkRallyingCry(),
-    false,
-    "restarting the run must drop the pending Rallying Cry",
-  );
-
-  // A fresh partial wave must not re-arm it either.
-  for (let i = 0; i < 4; i += 1) manager.recordKill(true);
-  manager.onNewWave();
-  assert.equal(manager.checkRallyingCry(), false);
-});
-
-test("clearing buffs leaves an earned Rallying Cry intact for the wave boundary", () => {
-  const { manager } = makeManager();
-
-  for (let i = 0; i < 10; i += 1) manager.recordKill(true);
-  manager.onNewWave();
-  manager.clearAllBuffs();
-
-  assert.equal(
-    manager.checkRallyingCry(),
-    true,
-    "the wave-boundary buff clear must not eat the reward it is about to grant",
-  );
+  manager.reapplyActiveBuffEffects();
+  assert.deepEqual(manager.getWaveCarryoverSnapshot(), before);
+  assert.deepEqual(manager.getActiveBuffs(), []);
+  assert.deepEqual(activations, []);
 });
 
 test("clearing buffs expires every active buff exactly once", () => {
@@ -122,7 +100,6 @@ test("clearing buffs expires every active buff exactly once", () => {
 
   assert.deepEqual(expiries.sort(), ["rapid_fire", "speed_boost"]);
   assert.deepEqual(manager.getActiveBuffs(), []);
-  assert.equal(manager.isRallyingCryActive(), false);
 });
 
 test("drop outcomes and buff choices are deterministic for a run seed", () => {
@@ -133,7 +110,7 @@ test("drop outcomes and buff choices are deterministic for a run seed", () => {
     rng: new DeterministicRng(0x51a7),
   });
   const injectedReplay = Array.from({ length: 40 }, (_, enemyIndex) => (
-    injectedManager.onEnemyDeath(enemyIndex, DROP_POSITION, { waveClosing: true })
+    injectedManager.onEnemyDeath(enemyIndex, DROP_POSITION)
   ));
 
   assert.deepEqual(replay, firstRun);
@@ -153,7 +130,7 @@ test("a seventh consecutive would-be miss is converted into a guaranteed drop", 
   const maxMisses = getGameplayTuning("desktop-human").buffs.pity.maxConsecutiveMisses;
   assert.equal(maxMisses, 6);
   const results = Array.from({ length: (maxMisses ?? 0) + 1 }, (_, enemyIndex) => (
-    manager.onEnemyDeath(enemyIndex, DROP_POSITION, { waveClosing: true })
+    manager.onEnemyDeath(enemyIndex, DROP_POSITION)
   ));
 
   assert.deepEqual(
@@ -164,7 +141,7 @@ test("a seventh consecutive would-be miss is converted into a guaranteed drop", 
   assert.equal(forced.dropped, true);
   if (!forced.dropped) assert.fail("the seventh kill should have dropped a buff");
   assert.equal(forced.forcedByPity, true);
-  assert.equal(forced.disposition, "banked");
+  assert.equal(manager.getWaveCarryoverSnapshot().pendingOrbCount, 1);
 });
 
 test("drop variety excludes both of the two most recent buff types", () => {
@@ -180,19 +157,20 @@ test("drop variety excludes both of the two most recent buff types", () => {
   }
 });
 
-test("resetting run progress clears pity, banked rewards and restores the seeded sequence", () => {
-  // Seed 2 misses six times, so the seventh kill is the pity-forced bank.
+test("restarting clears pending orbs and restores the seeded drop sequence", () => {
+  // Seed 2 misses six times, so the seventh kill forces a drop.
   const { manager } = makeManager(2);
   const initial = Array.from({ length: 7 }, (_, enemyIndex) => (
-    manager.onEnemyDeath(enemyIndex, DROP_POSITION, { waveClosing: true })
+    manager.onEnemyDeath(enemyIndex, DROP_POSITION)
   ));
-  assert.equal(manager.getWaveCarryoverSnapshot().bankedWaveClosingBuffs.length, 1);
+  assert.equal(manager.getWaveCarryoverSnapshot().pendingOrbCount, 1);
 
+  manager.clearAllBuffs();
   manager.resetWaveProgress();
 
-  assert.deepEqual(manager.getWaveCarryoverSnapshot().bankedWaveClosingBuffs, []);
+  assert.equal(manager.getWaveCarryoverSnapshot().pendingOrbCount, 0);
   const replay = Array.from({ length: 7 }, (_, enemyIndex) => (
-    manager.onEnemyDeath(enemyIndex, DROP_POSITION, { waveClosing: true })
+    manager.onEnemyDeath(enemyIndex, DROP_POSITION)
   ));
   assert.deepEqual(replay, initial, "a fresh run should replay from the injected seed");
 });
@@ -242,98 +220,53 @@ test("active buffs and dropped-orb state carry across a wave boundary", () => {
   assert.deepEqual(manager.getWaveCarryoverSnapshot(), before);
 });
 
-test("a wave-closing drop is banked and activates at the next active wave", () => {
+test("a final drop remains on the ground until the player walks over it", () => {
   const { manager, activations } = makeManager(18);
-  const drop = manager.onEnemyDeath(0, DROP_POSITION, { waveClosing: true });
+  const drop = manager.onEnemyDeath(9, DROP_POSITION);
   assert.equal(drop.dropped, true);
   if (!drop.dropped) assert.fail("seed 18 should begin with a natural drop");
-  assert.equal(drop.disposition, "banked");
+
+  manager.update(0, DROP_POSITION);
+  manager.onNewWave();
+  manager.reapplyActiveBuffEffects();
+  manager.update(0.1, PLAYER_POSITION);
+  assert.deepEqual(activations, []);
   assert.deepEqual(manager.getWaveCarryoverSnapshot(), {
-    activeBuffs: [],
-    orbCount: 0,
-    pendingOrbCount: 0,
-    bankedWaveClosingBuffs: [drop.type],
+    activeBuffs: [], orbCount: 1, pendingOrbCount: 0,
   });
 
-  manager.onNewWave();
-  assert.deepEqual(manager.getWaveCarryoverSnapshot().bankedWaveClosingBuffs, [drop.type]);
-  manager.reapplyActiveBuffEffects();
-  assert.equal(manager.activateBankedWaveClosingBuff(), drop.type);
-  assert.equal(manager.isBuffActive(drop.type), true);
+  manager.update(0.1, DROP_POSITION);
   assert.deepEqual(activations, [drop.type]);
-  assert.deepEqual(manager.getWaveCarryoverSnapshot().bankedWaveClosingBuffs, []);
+  assert.equal(manager.getWaveCarryoverSnapshot().orbCount, 0);
+  assert.equal(manager.isBuffActive(drop.type), true);
 });
 
-function makeSingleRallyManager(seed: number): ReturnType<typeof makeManager> {
-  const base = getGameplayTuning("desktop-human").buffs;
-  const tuning = { ...base, perfectWave: { ...base.perfectWave, mode: "single-deterministic" as const } };
-  const manager = new BuffManager(new Scene(), { seed, tuning });
-  const activations: BuffType[] = [];
-  const expiries: BuffType[] = [];
-  manager.setOnBuffActivated((type) => activations.push(type));
-  manager.setOnBuffExpired((type) => expiries.push(type));
-  return { manager, activations, expiries };
-}
-
-test("single-deterministic Rallying Cry selects one buff for 15 seconds", () => {
-  const rallyDurationS = getGameplayTuning("desktop-human").buffs.perfectWave.durationS;
-  // speed_boost keeps this on the timed path; Iron Skin has its own tests.
-  let seed = 0xc1a0;
-  while (makeSingleRallyManager(seed).manager.activateRallyingCry() === "health_boost") seed += 1;
-  const first = makeSingleRallyManager(seed);
-  const replay = makeSingleRallyManager(seed);
-  const selected = first.manager.activateRallyingCry();
-
-  assert.equal(replay.manager.activateRallyingCry(), selected);
-  assert.equal(first.manager.isRallyingCryActive(), true);
-  assert.equal(first.manager.getRallyingCryBuffType(), selected);
-  assert.deepEqual(first.activations, [selected]);
-  assert.deepEqual(first.manager.getActiveBuffs(), [{
-    type: selected,
-    remainingS: rallyDurationS,
-    durationS: rallyDurationS,
-    persistent: false,
-  }]);
-
-  first.manager.update(5, PLAYER_POSITION);
-  assert.equal(first.manager.activateRallyingCry(), selected, "refresh should keep the active selection");
-  assert.equal(first.manager.getActiveBuffs()[0]!.remainingS, rallyDurationS);
-  assert.deepEqual(first.activations, [selected, selected]);
-  assert.equal(first.manager.getActiveBuffs().length, 1, "Rallying Cry must not accumulate buffs");
-
-  first.manager.update(rallyDurationS, PLAYER_POSITION);
-  assert.equal(first.manager.isRallyingCryActive(), false);
-  assert.equal(first.manager.getRallyingCryBuffType(), null);
-  assert.deepEqual(first.manager.getActiveBuffs(), []);
-  assert.deepEqual(first.expiries, [selected]);
-
-  const nextSelection = first.manager.activateRallyingCry();
-  assert.notEqual(nextSelection, selected, "successive Rallying Cries should preserve selection variety");
-  assert.equal(first.manager.getActiveBuffs().length, 1);
+test("shooting a dropped orb collects it once and only after a direct hit", () => {
+  const { manager, activations } = makeManager(18);
+  const drop = manager.onEnemyDeath(0, DROP_POSITION);
+  if (!drop.dropped) assert.fail("seed 18 should begin with a natural drop");
+  manager.update(0.1, PLAYER_POSITION);
+  assert.equal(manager.checkRaycastHit(0, 1, 0, 0, 0, 1, 20).hit, false);
+  assert.equal(manager.checkRaycastHit(10, 1, 0, 0, 0, 1, 5).hit, false);
+  assert.deepEqual(activations, []);
+  const hit = manager.checkRaycastHit(10, 1, 0, 0, 0, 1, 20);
+  if (!hit.hit) assert.fail("the orb should be in range");
+  assert.equal(manager.collectOrbAtIndex(hit.orbIndex), drop.type);
+  assert.equal(manager.collectOrbAtIndex(hit.orbIndex), null);
+  assert.deepEqual(activations, [drop.type]);
 });
 
-test("baseline Rallying Cry grants all four buffs; timed ones last 15 seconds", () => {
-  const rallyDurationS = getGameplayTuning("desktop-human").buffs.perfectWave.durationS;
-  const { manager, expiries } = makeManager();
-
-  assert.equal(manager.activateRallyingCry(), null);
-  assert.equal(manager.isRallyingCryActive(), true);
-  assert.deepEqual(
-    manager.getActiveBuffs().map((buff) => buff.type).sort(),
-    [...BUFF_TYPES].sort(),
-  );
-  for (const buff of manager.getActiveBuffs()) {
-    if (buff.type === "health_boost") {
-      assert.equal(buff.persistent, true);
-    } else {
-      assert.equal(buff.remainingS, rallyDurationS);
-    }
+test("collected effects can stack and expire independently", () => {
+  const { manager, activations, expiries } = makeManager(18);
+  manager.debugSetOrbCount(BUFF_TYPES.length, PLAYER_POSITION, { x: 0, y: 0, z: 1 });
+  for (const type of BUFF_TYPES) {
+    assert.equal(manager.collectOrbAtIndex(0), type);
   }
-
-  manager.update(rallyDurationS, PLAYER_POSITION);
-  assert.equal(manager.isRallyingCryActive(), false, "the badge ends with the timed buffs");
+  assert.deepEqual(activations, BUFF_TYPES);
+  assert.equal(manager.getActiveBuffs().length, BUFF_TYPES.length);
+  manager.update(10, PLAYER_POSITION);
   assert.deepEqual(expiries.sort(), ["rapid_fire", "speed_boost", "unlimited_ammo"]);
-  assert.deepEqual(manager.getActiveBuffs().map((buff) => buff.type), ["health_boost"]);
+  assert.deepEqual(manager.getActiveBuffs().map(buff => buff.type), ["health_boost"]);
 });
 
 test("Iron Skin has no timer and ends only when its shield is consumed", () => {
@@ -362,45 +295,27 @@ test("a timed Iron Skin still expires when the profile disables persistence", ()
   assert.equal(manager.isBuffActive("health_boost"), false);
 });
 
-test("activateAllBuffs remains available as a compatibility/debug helper", () => {
-  const { manager } = makeManager();
-
-  manager.activateAllBuffs();
-
-  assert.deepEqual(
-    manager.getActiveBuffs().map((buff) => buff.type).sort(),
-    [...BUFF_TYPES].sort(),
-  );
-  assert.equal(manager.isRallyingCryActive(), false);
-});
-
-test("mobile human and desktop agent use the same pity and Rallying Cry baseline", () => {
+test("all profiles use the same drop sequence without automatic activations", () => {
   const baselineTuning = getGameplayTuning("desktop-human").buffs;
   const profileIds = ["desktop-human", "mobile-human", "desktop-agent"] as const;
   let baselineResults: BuffDropResult[] | null = null;
-  let baselineRallyType: BuffType | null = null;
 
   for (const profileId of profileIds) {
     const tuning = getGameplayTuning(profileId).buffs;
     const manager = new BuffManager(new Scene(), { seed: 2, tuning });
     const resultCount = (tuning.pity.maxConsecutiveMisses ?? 0) + 1;
     const results = Array.from({ length: resultCount }, (_, enemyIndex) => (
-      manager.onEnemyDeath(enemyIndex, DROP_POSITION, { waveClosing: true })
+      manager.onEnemyDeath(enemyIndex, DROP_POSITION)
     ));
-    const rallyType = manager.activateRallyingCry();
 
     assert.equal(tuning, baselineTuning);
     assert.equal(results.at(-1)?.dropped, true, `${profileId} must retain pity protection`);
-    assert.equal(manager.isRallyingCryActive(), true);
-    assert.equal(rallyType, null, `${profileId} Rallying Cry must grant all four buffs`);
-    assert.deepEqual(
-      manager.getActiveBuffs().map((buff) => buff.type).sort(),
-      [...BUFF_TYPES].sort(),
-    );
+    manager.onNewWave();
+    manager.update(0.1, PLAYER_POSITION);
+    assert.equal(manager.getWaveCarryoverSnapshot().orbCount, 1);
+    assert.deepEqual(manager.getActiveBuffs(), []);
 
     baselineResults ??= results;
-    baselineRallyType ??= rallyType;
     assert.deepEqual(results, baselineResults);
-    assert.equal(rallyType, baselineRallyType);
   }
 });

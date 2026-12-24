@@ -361,5 +361,8 @@ export type RuntimeHandle = {
 export type RuntimeBootstrapOptions = {
   controlMode?: RuntimeControlMode;
   playerName?: string;
+  /** Resolves only after the player submits a valid name. */
+  player?: Promise<string>;
+  signal?: AbortSignal;
   warmup?: RuntimeWarmupAssets | null;
 };

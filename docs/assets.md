@@ -18,6 +18,12 @@ Run Blender builders in a separate headless process. For the raider on macOS, ru
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 --python assets/source/enemy-raider/build.py
 ```
 
+The Raider builder uses Blender's bundled NumPy and OpenImageIO, plus Node and the client's installed sharp dependency. [Wardrobe](../assets/source/enemy-raider/wardrobe.py) projects the approved weave, leather grain, stitches and seam relief at 8K, then filters and renormalizes the result for 4K color and normal maps and a 2K surface map. This preserves the existing GPU texture footprint. The [resampling step](../assets/source/enemy-raider/resample.cjs) uses the original 4K donor. [Grip](../assets/source/enemy-raider/grip.py) fits the gloves and closes the mask. Dedicated panels for the glove, mask and equipment use space outside the donor UV islands. Reusing the small trim swatches for fingers previously left only about 37 pixels across a glove surface. The red channel in the shared surface map stores baked ambient occlusion. [EnemyVisual](../apps/client/src/runtime/enemies/EnemyVisual.ts) uses that channel for indirect light, and damps the weave normals at distance to reduce shimmer.
+
+[Surface fitting](../assets/source/enemy-raider/surface.py) checks skinning drift over every clip, fits smooth points to the HD contours and spends the remaining triangles on curved edges. Subdivision across steep changes in arm weights pinched the forearm in motion. Preserve the skinning check and inspect elbow folds and toe contact if either donor changes. The magazine is fixed in the rifle mesh. Keep both hands aligned to the fore-end and pistol grip and retain the barrel axis on MuzzleSocket. Include the rifle in both triangle budgets, 28,000 nearby and 8,000 at distance. Recheck wrist contact at both levels during recoil and turn transitions if the grip or weapon changes.
+
+Keep the Blender scene, three reviewed texture exports, GLB and provenance together. Inspect the face straight on and from above with the rifle lowered, the fingers from both sides and the holster in a sprint. An aligned rifle can hide holes in a still. The map-only QA renderer substitutes fallback enemies, so also check a normal local match.
+
 ## Bazaar packages
 
 To install a facade, supply `assets/source/<unit>/package.json` and every GLB named in it. From the repository root run `pnpm assets:facade apply <unit>`, then `pnpm map:check`. The installer updates the source map, facade catalog, GLBs and shared texture hashes. The guard regenerates the runtime map and checks protected gameplay and placement clearance. Review the changes together.
@@ -31,6 +37,12 @@ Desktop uses the original facade textures. On mobile the [loader](../apps/client
 For new Poly Haven assets use `pnpm assets:fetch-model <id> --res 1k` or `pnpm assets:fetch-texture <id> --res 1k,2k`. These populate the prop or wall catalog. Use new IDs containing letters, digits, underscores or hyphens, starting with a letter or digit. Both [importers](../scripts/assets/lib/polyHaven.mjs) stage each download, reject existing IDs and return a failing status if any import fails. Earlier successes remain installed.
 
 Place a new prop through the source map’s asset registry and dressing clusters. Before retiring a file, trace model placements, shared textures and direct texture URLs through the [runtime loader](../apps/client/src/runtime/bootstrap/assetLoading.ts) and [asset plan](../apps/client/src/runtime/qa/assetReadiness.ts).
+
+## Production delivery
+
+The [scene delivery plugin](../apps/client/scripts/sceneDeliveryPlugin.ts) processes only build output. It adds content-addressed desktop GLBs and images under `/build/bazaar/`, reuses identical image sources across packs and leaves original files available for existing clients and mobile. The deployment's immutable build cache applies to these generated URLs. Keep the catalogs revalidated. Hashing the file contents means editing a texture invalidates its URL without flushing the entire map.
+
+[The packer](../apps/client/scripts/sceneDelivery.mjs) accepts a full-resolution WebP only if it is smaller and every decoded RGBA byte matches, including RGB under transparent pixels. Encodes are cached locally by source digest and codec version. Delivery work increases the output directory size because originals are retained. Measure actual transferred bytes in a fresh browser context. Check the built site as well as dev, where models use source URLs.
 
 ## Attribution
 

@@ -37,6 +37,7 @@
     "smoke:bots": "pnpm --filter @clawd-strike/client smoke:bots",
     "smoke:public": "pnpm --filter @clawd-strike/client smoke:public",
     "verify:skills": "pnpm --filter @clawd-strike/client verify:skills",
+    "capture:details": "pnpm --filter @clawd-strike/client capture:details",
     "capture:shots": "pnpm --filter @clawd-strike/client capture:shots",
     "qa:completion": "pnpm --filter @clawd-strike/client qa:completion",
     "qa:release": "pnpm check:maps && pnpm test && pnpm test:e2e:traversal && pnpm qa:completion && pnpm smoke:bots && pnpm build",

@@ -105,6 +105,6 @@ test("death restart returns the runtime to a fresh wave-1 run", { tag: "@smoke" 
   expect(restartedPublicState.score?.lastRun ?? null).toBe(deadPublicState.score?.lastRun ?? null);
   expect(restartedPublicState.lastRunSummary?.finalScore ?? null).toBe(deadPublicState.lastRunSummary?.finalScore ?? null);
   await expect(page.getByTestId("game-over")).not.toBeVisible();
-  await expect(page.getByText("ROUND COMPLETE")).not.toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Wave summary" })).not.toBeVisible();
   expect(recorder.counts().errorCount).toBe(0);
 });

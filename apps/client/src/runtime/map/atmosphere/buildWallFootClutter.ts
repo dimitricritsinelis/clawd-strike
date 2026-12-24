@@ -12,11 +12,20 @@ import { STREET_ATMOSPHERE, type WallFootClutter } from "./buildStreetAtmosphere
 
 const LOW_PROJECTION_MAX_M = 0.3;
 
+// Concentrate goods by trade. Keep the service paths quiet between doors
+// and remove the bright plastic drums from the tea garden and approaches.
+const goods = STREET_ATMOSPHERE.clutter.filter(c => {
+  if (!c.model || c.kind === "keg" || c.id.startsWith("R8_CLUTTER_SPAWN_B_COURTYARD_south_")) return false;
+  if (c.kind === "jar") return /DYERS|SOUK|NORTH_COURT|SPICE|SPAWN/.test(c.id);
+  if (c.kind === "sack") return /SPICE|CARAVAN|DYERS|SOUK|SERVICE_SOUTH|FOUNTAIN/.test(c.id);
+  return true;
+});
+
 export const WALL_FOOT_CLUTTER_MODEL_IDS: readonly string[] = [...new Set(
-  STREET_ATMOSPHERE.clutter.flatMap((c) => (c.model ? [c.model] : [])),
+  goods.flatMap((c) => (c.model ? [c.model] : [])),
 )].sort();
 
-export function buildWallFootClutter(propModels: PropModelLibrary, records: readonly WallFootClutter[] = STREET_ATMOSPHERE.clutter): Group {
+export function buildWallFootClutter(propModels: PropModelLibrary, records: readonly WallFootClutter[] = goods): Group {
   const root = new Group();
   root.name = "r8-clutter";
   const bbox = new Box3();

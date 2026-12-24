@@ -1,4 +1,4 @@
-"""Author the raider candidate, skin, PBR textures and in-place animation in Blender.
+"""Author the raider, skin, PBR textures and in-place animation in Blender.
 
 Run Blender --background --python assets/source/enemy-raider/build.py.
 The donor source and the legacy rifle GLB are read-only inputs.
@@ -9,6 +9,7 @@ import bmesh
 import hashlib
 import json
 import math
+import sys
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector, Euler
 
@@ -149,6 +150,7 @@ def import_fitted_rifle(root):
     for ob in imported:
         if ob.type != 'MESH':
             bpy.data.objects.remove(ob, do_unlink=True)
+    # One fixed, shouldered prop. Keep the catch and magazine seated.
     bpy.ops.object.select_all(action='DESELECT')
     for ob in parts:
         ob.select_set(True)
@@ -173,11 +175,16 @@ def import_fitted_rifle(root):
     modifier.keep_sharp = True
     modifier.weight = 50
     bpy.ops.object.modifier_apply(modifier=modifier.name)
-    assert sum(len(face.vertices)-2 for face in weapon.data.polygons) <= 4000
+    assert sum(len(face.vertices)-2 for face in weapon.data.polygons) <= 3800
     assert len(weapon.data.materials) == 1
     return weapon
 
 SOURCE = Path(__file__).resolve().parent
+sys.path.insert(0, str(SOURCE))
+from wardrobe import finish_wardrobe, bake_wardrobe, finish_rifle
+from grip import finish_grip
+from surface import fit_hd_surface
+
 ROOT = SOURCE.parents[2]
 OUT = ROOT / 'apps/client/public/assets/models/characters/enemy_raider_next'
 # Texture maps packed into raider.glb; only the GLB ships.
@@ -224,23 +231,22 @@ hero = body.copy()
 hero.data = body.data.copy()
 hero.name = 'Raider_High'
 scene.collection.objects.link(hero)
-# The distant LOD retains the shipping 8k triangle ceiling.
-joint_group = body.vertex_groups.new(name='JointTopology')
-for v in body.data.vertices:
-    importance = max(math.exp(-((v.co.z - h) / .08) ** 2) for h in [.16, .50, .86])
-    joint_group.add([v.index], importance, 'REPLACE')
-decimate = body.modifiers.new('Offline deformation-aware LOD', 'DECIMATE')
-decimate.ratio = .17
-decimate.vertex_group = joint_group.name
-decimate.vertex_group_factor = .35
-bpy.context.view_layer.objects.active = body
-bpy.ops.object.modifier_apply(modifier=decimate.name)
-body.data.validate(clean_customdata=True)
-body.vertex_groups.clear()
-# Reduction can reopen thin glove patches; close them in the distant LOD too.
-repair_hand_boundaries(body)
-body.data.normals_split_custom_set([(0,0,0)] * len(body.data.loops))
-for surface in [body,hero]:
+# Reserve geometry for the glove silhouettes and equipment. Reduce the donor
+# first so that the new seams and the rifle interface survive both LODs.
+for surface, ratio in [(hero, .893), (body, .15)]:
+    joint_group = surface.vertex_groups.new(name='JointTopology')
+    for v in surface.data.vertices:
+        importance = max(math.exp(-((v.co.z - h) / .08) ** 2) for h in [.16, .50, .86, 1.46, 1.63])
+        joint_group.add([v.index], importance, 'REPLACE')
+    decimate = surface.modifiers.new('Offline deformation-aware LOD', 'DECIMATE')
+    decimate.ratio = ratio
+    decimate.vertex_group = joint_group.name
+    decimate.vertex_group_factor = .35
+    bpy.context.view_layer.objects.active = surface
+    bpy.ops.object.modifier_apply(modifier=decimate.name)
+    surface.data.validate(clean_customdata=True)
+    surface.vertex_groups.clear()
+    repair_hand_boundaries(surface)
     for old_color in list(surface.data.color_attributes):
         surface.data.color_attributes.remove(old_color)
     surface.data.normals_split_custom_set([(0,0,0)] * len(surface.data.loops))
@@ -254,39 +260,6 @@ material.name = 'Raider_WeatheredKhaki_PBR'
 nodes = material.node_tree.nodes
 principled = nodes.get('Principled BSDF')
 principled.inputs['Specular IOR Level'].default_value = .28
-textures = [node for node in nodes if node.type == 'TEX_IMAGE']
-for node in textures:
-    image = node.image
-    is_color = any(link.to_socket.name == 'Base Color' for link in node.outputs['Color'].links)
-    is_normal = any(link.to_node.type == 'NORMAL_MAP' for link in node.outputs['Color'].links)
-    if is_color or is_normal:
-        # Preserve the source JPEG bytes without another lossy encode.
-        filename = 'raider-albedo.jpg' if is_color else 'raider-normal.jpg'
-        image.filepath_raw = str(EXPORTS / filename)
-        (EXPORTS / filename).write_bytes(image.packed_file.data)
-        continue
-    width, height = image.size
-    pixels = np.array(image.pixels[:], dtype=np.float32).reshape(height, width, 4)
-    roughness = pixels[:, :, 1]
-    cloth = np.clip((roughness - .48) / .16, 0, 1)
-    cloth = cloth * cloth * (3 - 2 * cloth)
-    pixels[:, :, 1] = np.minimum(.92, roughness + cloth * .10)
-    # A new data image avoids the imported image retaining its old packed bytes.
-    # The ORM channels need less resolution than colour and normal detail.
-    refined = bpy.data.images.new('raider-orm', width=width, height=height,
-                                 alpha=False, is_data=True)
-    refined.colorspace_settings.name = 'Non-Color'
-    refined.pixels.foreach_set(pixels.ravel())
-    refined.scale(2048, 2048)
-    refined.filepath_raw = str(EXPORTS / 'raider-orm.png')
-    refined.file_format = 'PNG'
-    refined.save()
-    packed = (EXPORTS / 'raider-orm.png').read_bytes()
-    refined.pack(data=packed, data_len=len(packed))
-    node.image = refined
-for retired_map in ['raider-normal.png', 'raider-orm.jpg']:
-    (OUT / retired_map).unlink(missing_ok=True)
-
 def mat(name, color, roughness, metal=0):
     m = bpy.data.materials.new(name)
     m.diffuse_color = (*color, 1)
@@ -309,6 +282,7 @@ definition = {
     'Pelvis': ((0,0,.965), (0,0,1.07), 'Root'),
     'Spine': ((0,0,1.07), (.02,0,1.27), 'Pelvis'),
     'Chest': ((.02,0,1.27), (.08,0,1.49), 'Spine'),
+    'Pack': ((-.145,0,1.41), (-.145,0,1.21), 'Chest'),
     'Head': ((.18,-.10,1.55), (.25,-.10,1.78), 'Chest'),
     'Thigh_R': ((0,-.15,.965), (.17,-.155,.525), 'Pelvis'),
     'Shin_R': ((.17,-.155,.525), (0,-.16,.13), 'Thigh_R'),
@@ -396,7 +370,7 @@ rig['strafeWalkStrideM'] = .60
 rig['strafeRunStrideM'] = 1.2
 rig['footHeightM'] = .13
 rig['forwardAxis'] = '+X'
-rig['reviewStatus'] = 'Candidate; legacy asset retained pending user approval'
+rig['reviewStatus'] = 'Approved locomotion design'
 
 def smooth(a, b, value):
     t = max(0, min(1, (value-a)/(b-a)))
@@ -467,15 +441,11 @@ for surface in [body, hero]:
     modifier.object = rig
     surface.parent = rig
 
+finish_wardrobe(hero, body)
 weapon = import_fitted_rifle(ROOT)
-rifle_images = sorted({node.image for mat in weapon.data.materials for node in mat.node_tree.nodes
-                       if node.type == 'TEX_IMAGE' and node.image},key=lambda im:im.name)
-for index,im in enumerate(rifle_images):
-    im.scale(1024,1024)
-    im.filepath_raw = str(EXPORTS/f'raider-rifle-{index}.jpg')
-    im.file_format = 'JPEG'
-    im.save()
-    im.pack()
+finish_grip(hero, body, WEAPON_OFFSET, WEAPON_ROTATION)
+bake_wardrobe(hero, EXPORTS, REVIEW)
+finish_rifle(weapon, REVIEW)
 weapon_world = weapon.matrix_world.copy()
 weapon.parent = rig
 weapon.parent_type = 'BONE'
@@ -490,7 +460,9 @@ socket.parent = rig
 socket.parent_type = 'BONE'
 socket.parent_bone = 'Chest'
 bpy.context.view_layer.update()
-socket.matrix_world = Matrix.Translation(MUZZLE_WORLD)
+# +X is the barrel axis. The renderer can now read the actual sight line
+# from the muzzle, including all shoulder and gait rotations.
+socket.matrix_world = Matrix.Translation(MUZZLE_WORLD) @ WEAPON_ROTATION.to_4x4()
 
 def set_bone(name, head, tail):
     pb = rig.pose.bones[name]
@@ -537,7 +509,7 @@ def pose_arm(side, lift, sweep, swing):
         bone.rotation_quaternion = rest.inverted() @ parent.inverted() @ delta @ rest
         parent = delta
 
-def leg(side, ankle, pelvis_offset, pelvis_rotation, pitch=0, lateral=False):
+def leg(side, ankle, pelvis_offset, pelvis_rotation, rotation, flare):
     hip = Vector(definition['Pelvis'][0]) + pelvis_offset + pelvis_rotation @ (Vector(definition['Thigh_'+side][0])-Vector(definition['Pelvis'][0]))
     target = Vector(ankle)
     upper = (Vector(definition['Thigh_'+side][1])-Vector(definition['Thigh_'+side][0])).length
@@ -547,85 +519,127 @@ def leg(side, ankle, pelvis_offset, pelvis_rotation, pitch=0, lateral=False):
     direction.normalize()
     along = (upper*upper-lower*lower+distance*distance)/(2*distance)
     # A side step opens the knee toward its own boot as the legs pass.
-    flare = (.36 if side == 'L' else -.36) if lateral else 0
     bend = pelvis_rotation @ Vector((1,flare,0))
     bend -= direction*bend.dot(direction)
     bend.normalize()
     knee = hip + direction*along + bend*math.sqrt(max(0,upper*upper-along*along))
     set_bone('Thigh_'+side, hip, knee)
     set_bone('Shin_'+side, knee, target)
-    set_bone('Foot_'+side, target, target+foot_rotation(side, pitch) @ Vector((.18, -.016 if side=='R' else .016, 0)))
+    foot = rig.pose.bones['Foot_'+side]
+    foot.matrix = Matrix.LocRotScale(target, rotation @ foot.bone.matrix_local.to_quaternion(), Vector((1,1,1)))
+    bpy.context.view_layer.update()
+
+def sidestep(phase, stride, stance, direction, sign, run):
+    # Lead with an open toe, accept weight on the outer edge and roll over
+    # the sole. The following foot pushes off the ball and recovers lower.
+    lead = direction == sign
+    swing = max(0, (phase-stance)/(1-stance))
+    contact = min(1, phase/stance)
+    arc = math.sin(math.pi*swing)
+    transfer = smooth(0, 1, contact) - smooth(0, 1, swing)
+    tilt = (.155 if run else .17) * direction * (1-2*transfer)
+    pitch = (-.045 if lead else .045) + (.125 if lead else .19)*transfer
+    pitch += (.085 if lead else .04) * arc
+    yaw = direction*(.14 if lead else .025) + sign*.09*arc
+    rotation = Quaternion((0,0,1),yaw) @ Quaternion((1,0,0),tilt) @ Quaternion((0,1,0),pitch)
+    # Subtract the travel supplied by rolling around the planted edge.
+    reach = stride*stance - .043
+    travel = reach*(.5-contact+smooth(0,1,swing))
+    lift = (.088 if run else .048) * arc**1.45 * (1 if lead else .8)
+    # The lead foot lands slightly behind the other. Keep depth separation
+    # through the pass so the inner cuffs stay clear.
+    depth = (-1 if lead else 1) * (.083 + .022*arc)
+    lane = sign*(.258 if run else .247) + direction*travel
+    return depth, lane, lift, rotation
+
+def foot_path(phase, stride, stance, direction, run):
+    if not stride:
+        return 0, 0, 0
+    # In a backstep the ball of the foot meets the ground first. Read the
+    # same stance arc in reverse, with less heel recovery during the swing.
+    backward = direction[0] < 0
+    if backward:
+        phase = (stance-phase)%1
+    # p=0 is landing. While loaded, the ground moves back by exactly one
+    # stride per cycle. Ease the foot forward in world space during swing.
+    swing = max(0, (phase-stance)/(1-stance))
+    arc = math.sin(math.pi*swing)
+    travel = stride*(stance/2-phase+smooth(0, 1, swing))
+    pitch = 0
+    if direction[0]:
+        # A shallow heel strike, weight on the sole, then push off the toe.
+        # The heel recovers behind the knee before the shin swings through.
+        heel = -.17 if run else -.18
+        toe = .50 if run else .55
+        if phase <= stance:
+            p = phase/stance
+            pitch = heel*(1-smooth(0, .15, p)) + toe*smooth(.52, 1, p)
+        else:
+            peak = .69 if run and not backward else .59
+            pitch = (toe + (peak-toe)*smooth(0, .28, swing)
+                     + (heel-peak)*smooth(.32 if run else .15, .92, swing))
+        # Approximate the ankle arc around a planted sole. The runtime uses
+        # the exact supporting vertex on each individual boot and surface.
+        landing = (.245 if backward else .263) if run else (.286 if backward else .30)
+        travel += landing-stride*stance/2 + .16*(pitch-heel)
+        if run and not backward:
+            travel -= .285*arc**2
+        lift = (.12 if run else .037)*arc**1.45
+    return travel, lift, pitch
 
 def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
     for pb in rig.pose.bones:
         pb.matrix_basis.identity()
-    # Let the supporting leg extend as the feet pass beneath the hips.
-    # The reach limit below lowers the pelvis only where the stride needs it.
     cycle = math.sin(phase*math.tau) if stride else 0
     breath = math.sin(idle_time*math.tau/3) if not stride else 0
-    load = math.cos((phase-.055)*math.tau*2) if stride else 0
+    load = math.cos((phase-(.09 if run else .065))*math.tau*2) if stride else 0
     forward_walk = bool(stride and direction[0] > 0)
     lateral = bool(stride and direction[1])
-    sway = .045 if lateral else (.027 if run else .035)
-    offset = Vector((.035 if forward_walk else 0, -cycle*sway+breath*.005,
-                     (.065 if forward_walk else .075) if stride else .045))
-    # Rotate around anatomical world axes; bone-local axes include bind roll.
-    strafe_turn = direction[1]*.14 if lateral else 0
-    hip_turn = math.cos(phase*math.tau)*(.062 if run else .045) if stride else 0
-    pelvis_rotation = Quaternion((0,0,1), strafe_turn + hip_turn) @ Quaternion((1,0,0), cycle*.021)
-    if stride:
-        offset.z -= load*(.014 if run else .009)
+    sway = .052 if lateral else (.027 if run else .039)
+    offset = Vector((.02 if forward_walk else 0, -cycle*sway+breath*.005, .045))
+    # The hips settle after contact, rise over the supporting leg and turn
+    # with the advancing knee. Keep idle and the heading of aim independent.
+    strafe_turn = direction[1]*.245 if lateral else 0
+    hip_turn = math.cos(phase*math.tau)*(.082 if lateral else .10*direction[0]) if stride else 0
+    pelvis_rotation = Quaternion((0,0,1), strafe_turn + hip_turn) @ Quaternion((1,0,0), -cycle*(.041 if lateral else .023))
+    if lateral:
+        # A side step opens and closes the stance once per cycle. Descend
+        # into the wide plant, then rise as the trailing leg comes through.
+        spread = -direction[1]*math.cos((phase-.075)*math.tau)
+        offset.z = (.037 if run else .027) - spread*(.018 if run else .014) - .006*load
+    elif run and not forward_walk:
+        # On a backpedal the heel leaves in front of the body. Shift the
+        # low point to that extended leg instead of forcing a second dip.
+        offset.z = .035 - .017*math.cos((phase+.075)*math.tau*2)
+    elif stride:
+        offset.z = (.036 if run else .032) - load*(.022 if run else .018)
     targets = []
     for side, shift in [('R',0),('L',.5)]:
-        # The trailing foot releases early so it follows the hips before
-        # the lead foot lands. Match the runtime plant windows.
-        trailing = direction[1] == (1 if side == 'R' else -1)
+        # Contact windows match RaiderAnimation. At a walk there is always
+        # a supporting foot, including during the lateral weight transfer.
+        sign = -1 if side == 'R' else 1
         if lateral:
-            stance = (.24 if run else .35) if trailing else (.27 if run else .5)
+            trailing = direction[1] != sign
+            # The pelvis already opens the leading knee. Counter that turn
+            # at the trailing knee so the loaded cuffs pass side by side.
+            flare = sign * ((.56 if run else .39) if trailing else .21)
+            stance = (.24 if trailing else .27) if run else .50
+            depth, lane, lift, rotation = sidestep((phase+shift)%1, stride, stance, direction[1], sign, run)
         else:
-            stance = (.32 if forward_walk else .35) if run else .5
-        p = (phase+shift)%1
-        pitch = 0
-        if not stride:
-            travel = lift = 0
-        elif p <= stance:
-            if forward_walk:
-                pitch = -.4*(1-smooth(0, .22, p/stance)) + .28*smooth(.6, 1, p/stance)
-            travel = stride*(stance/2-p)
-            lift = 0
-        else:
-            t = (p-stance)/(1-stance)
-            travel = stride*stance*(t-.5)
-            lift = math.sin(t*math.pi)**(.8 if forward_walk else 1.4) * (.16 if run else .085)
-            if forward_walk:
-                # Ease vertical lift to zero velocity at contact, retaining
-                # the accepted arc beyond the first/last 8% of swing.
-                edge = min(t, 1-t)
-                if edge < .08:
-                    u = edge/.08
-                    height = math.sin(.08*math.pi)**.8
-                    tangent = .08*.8*math.pi*math.cos(.08*math.pi)*math.sin(.08*math.pi)**(-.2)
-                    lift = ((-2*u**3+3*u*u)*height+(u**3-u*u)*tangent)*(.16 if run else .085)
-                # Match contact velocity at both ends of the swing, rather
-                # than reversing the foot instantly at lift-off and landing.
-                start, end = -stride*stance/2, stride*stance/2
-                tangent = -stride*(1-stance)
-                travel = (2*t**3-3*t*t+1)*start + (t**3-2*t*t+t)*tangent + (-2*t**3+3*t*t)*end + (t**3-t*t)*tangent
-                pitch = .28-.68*smooth(0, 1, t)
-        # Keep the lateral landing slightly ahead of the hips. The trailing
-        # knee can then pass the lead boot in the walk/run blend.
-        half_stance = (.29 if run else .272) if lateral else .16
-        if lateral:
-            travel += .03
-        height = -min((foot_rotation(side, pitch) @ point).z for point in boot_points[side]) if forward_walk else .13
-        ankle = (direction[0]*travel, (-half_stance if side=='R' else half_stance)+direction[1]*travel, height+lift)
-        targets.append((side, ankle, pitch))
+            flare = 0
+            stance = (.32 if forward_walk else .35) if run else .56
+            depth, lift, pitch = foot_path((phase+shift)%1, stride, stance, direction, run)
+            rotation = foot_rotation(side, pitch)
+            lane = sign*(.14 if stride else .16)
+        height = -min((rotation @ point).z for point in boot_points[side])
+        ankle = (depth, lane, height+lift)
+        targets.append((side, ankle, rotation, flare))
         hip = Vector(definition['Pelvis'][0]) + offset + pelvis_rotation @ (Vector(definition['Thigh_'+side][0])-Vector(definition['Pelvis'][0]))
         horizontal_sq = (ankle[0]-hip.x)**2 + (ankle[1]-hip.y)**2
         # Keep both authored targets reachable with knee flexion. Clamping only
         # the knee solver while keying an unreachable ankle stretches the shin.
         max_hip_z = ankle[2] + math.sqrt(max(0, (.475+.43-.005)**2-horizontal_sq))
-        offset.z = min(offset.z, max_hip_z-definition['Thigh_'+side][0][2])
+        offset.z = min(offset.z, max_hip_z-hip.z+offset.z)
     pelvis = rig.pose.bones['Pelvis']
     pelvis.location = armature.bones['Pelvis'].matrix_local.to_quaternion().inverted() @ offset
     pelvis.rotation_mode = 'QUATERNION'
@@ -635,12 +649,24 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
     # part of the chest roll and pitch so the gaze stays steady.
     follow = math.sin((phase-.045)*math.tau) if stride else 0
     twist = math.cos((phase-.045)*math.tau)*(.027 if run else .02) if stride else 0
-    lean = (.043 if run and forward_walk else -.035) + load*(.025 if run else .013)
-    roll = -follow*(.058 if run else .049)
+    # Lean from the waist, then compensate at the chest so the stock
+    # stays seated and the sight line stays close to its idle angle.
+    lean = (.16 if run and forward_walk else .095) + .014*load
+    spine = Quaternion((0,1,0), lean)
+    roll = -follow*(.038 if run else .026) - (.035*direction[1] if lateral else 0)
+    # Keep both glove contacts and compensate for the offset of the fitted
+    # stock at the shoulder. The bore points along +X in the idle pose.
+    aim = (Quaternion((1,0,0), roll) @ Quaternion((0,0,1), -twist)
+           @ Quaternion((0,1,0), .01*load+.006*breath) @ WEAPON_ROTATION.to_quaternion().inverted())
+    # The pack hangs from its top straps. Its bottom trails the chest by a
+    # fraction of the gait cycle instead of deforming with the waist.
+    trail = math.sin((phase-.15)*math.tau) if stride else 0
+    bounce = math.cos((phase-.16)*math.tau*2) if stride else 0
     for name, rotation in [
-        ('Spine', Quaternion((0,0,1), -strafe_turn-hip_turn) @ Quaternion((0,1,0), lean)),
-        ('Chest', Quaternion((1,0,0), roll) @ Quaternion((0,0,1), -twist)
-            @ Quaternion((0,1,0), .006*breath)),
+        ('Spine', pelvis_rotation.inverted() @ spine),
+        ('Chest', spine.inverted() @ aim),
+        ('Pack', Quaternion((1,0,0), trail*(.047 if run else .027))
+            @ Quaternion((0,1,0), bounce*(.033 if run else .016))),
         ('Head', Quaternion((0,0,1), twist*.6) @ Quaternion((1,0,0), -roll*.54)
             @ Quaternion((0,1,0), -.012*load-.003*breath)),
     ]:
@@ -659,23 +685,30 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
         hand = rig.pose.bones['Hand_'+side]
         if max((to_rest @ point-rest).length for point, rest in zip((hand.head, hand.tail), arms[side][-2:])) > .0001:
             raise RuntimeError(f'{side} hand lost contact at phase {phase}')
-    for side, ankle, pitch in targets:
-        leg(side, ankle, offset, pelvis_rotation, pitch, lateral)
+    for side, ankle, rotation, flare in targets:
+        leg(side, ankle, offset, pelvis_rotation, rotation, flare)
 
 def animation(name, seconds, stride=0, direction=(1,0), run=False):
     frames = round(seconds*60)
     rig.animation_data_create()
+    # Solve before attaching any live action. The dependency graph updates
+    # during IK used to overwrite the first pose with the previous NLA strip.
+    poses = []
+    for frame in range(frames):
+        pose(frame/frames, stride, direction, run, frame/60)
+        poses.append([(pb.location.copy(), pb.rotation_quaternion.copy()) for pb in rig.pose.bones])
     action = bpy.data.actions.new(name)
     rig.animation_data.action = action
-    for frame in range(frames+1):
-        phase = frame/frames
-        pose(phase, stride, direction, run, frame/60)
-        for pb in rig.pose.bones:
+    for frame, sample in enumerate(poses+[poses[0]], start=1):
+        for pb, (location, rotation) in zip(rig.pose.bones, sample):
             pb.rotation_mode = 'QUATERNION'
-            pb.keyframe_insert('location', frame=frame+1)
-            pb.keyframe_insert('rotation_quaternion', frame=frame+1)
+            pb.location = location
+            pb.rotation_quaternion = rotation
+            pb.keyframe_insert('location', frame=frame)
+            pb.keyframe_insert('rotation_quaternion', frame=frame)
     track = rig.animation_data.nla_tracks.new()
     track.name = name
+    track.mute = True
     track.strips.new(name, 1, action)
     rig.animation_data.action = None
     return action
@@ -684,8 +717,9 @@ animation('Idle', 3)
 for label, direction in [('Forward',(1,0)),('Backward',(-1,0)),('Left',(0,1)),('Right',(0,-1))]:
     animation('Walk'+label, 1, .60 if direction[1] else (1.35 if direction[0] > 0 else 1.10), direction)
     animation('Run'+label, .6, 1.2 if direction[1] else 2.0, direction, True)
-for track in rig.animation_data.nla_tracks:
-    track.mute = True
+pose()
+weapon_budget = len(weapon.data.loop_triangles)
+surface_report = fit_hd_surface(hero, rig, 27999 - weapon_budget)
 pose()
 
 scene.frame_start, scene.frame_end = 1, 181
@@ -703,8 +737,8 @@ for track in rig.animation_data.nla_tracks:
 pose()
 
 triangles = {ob.name:sum(len(p.vertices)-2 for p in ob.data.polygons) for ob in [body,hero,weapon]}
-assert triangles['Raider_Low'] + triangles['Raider_Rifle'] < 8000
-assert triangles['Raider_High'] + triangles['Raider_Rifle'] < 28000
+assert triangles['Raider_Low'] + weapon_budget < 8000
+assert triangles['Raider_High'] + weapon_budget < 28000
 body.hide_render = True
 body.hide_set(True)
 scene.render.engine = 'CYCLES'
@@ -743,11 +777,13 @@ scene.render.filepath = str(REVIEW/'blender-raider.png')
 bpy.ops.wm.save_as_mainfile(filepath=str(SOURCE/'raider.blend'))
 bpy.ops.render.render(write_still=True)
 for label,phase in [('contact',0),('passing',.25)]:
-    pose(phase,1.10)
+    pose(phase,rig['walkStrideM'])
     scene.render.filepath = str(REVIEW/('blender-walk-'+label+'.png'))
     bpy.ops.render.render(write_still=True)
 manifest = {
-    'name': 'Skinned raider candidate', 'status': 'Awaiting user design approval',
+    'name': 'Skinned raider', 'status': 'Owner-approved HD Raider, optimized game export',
+    'surface': surface_report,
+    'maps': '8K cloth, leather, dedicated glove and mask panels filtered to 4096 color and tangent normal, 2048 surface response. Fixed 1K rifle with blue steel and oiled wood.',
     'source': 'repo://assets/source/enemy-raider/build.py',
     'sourceMd5': hashlib.md5(Path(__file__).read_bytes()).hexdigest(),
     'license': 'Existing project Tripo character; rifle derivative CC-BY-NC-4.0; new rig and motion Project-Original',
@@ -757,8 +793,12 @@ manifest = {
          'source':'https://sketchfab.com/3d-models/ak-47-384565b1779c450b90397232163e4e6d',
          'author':'lokeig','license':'CC-BY-NC-4.0',
          'md5':hashlib.md5((ROOT/'assets/source/ak47/legacy/ak47.glb').read_bytes()).hexdigest()}],
-    'triangles':triangles, 'bones':len(definition), 'heightM':1.8,
-    'motion': 'Planted idle, staggered lateral contacts, torso counter-rotation and two-link arms with chest-relative wrist targets.',
+    'triangles':triangles, 'peakWeaponTriangles':weapon_budget, 'bones':len(definition), 'heightM':1.8,
+    'motion': 'Pivoting lead and follow sidesteps, heel recovery, calibrated rifle and hand contact, suspended pack and thigh-mounted holster.',
+    'detailSources': [
+        {'file':str(p.relative_to(ROOT)), 'md5':hashlib.md5(p.read_bytes()).hexdigest()}
+        for p in [SOURCE/'wardrobe.py', SOURCE/'grip.py', SOURCE/'surface.py', SOURCE/'resample.cjs']
+    ],
     'coordinates':'Blender +X forward, +Z up; glTF +X forward, +Y up. Foot plane at 0.',
     'animations':[track.name for track in rig.animation_data.nla_tracks],
     'files':[{'file':p.name,'md5':hashlib.md5(p.read_bytes()).hexdigest()} for p in sorted(OUT.iterdir()) if p.suffix in ['.glb','.jpg','.png']],

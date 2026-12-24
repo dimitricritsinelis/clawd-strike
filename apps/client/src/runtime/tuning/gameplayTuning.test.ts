@@ -105,10 +105,10 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.deepEqual(tuning.waves.simultaneousAttackerLimitByTier, [2, 2, 3, 3, 4, 5]);
   assert.deepEqual(tuning.waves.burstStartStaggerMsByTier, [450, 400, 350, 300, 250, 200]);
   assert.deepEqual(tuning.waves.pressure.waveBands, [
-    { minWave: 1, maxWaveInclusive: 2, searchStartS: 20, fullPressureS: 55 },
-    { minWave: 3, maxWaveInclusive: 4, searchStartS: 17, fullPressureS: 45 },
-    { minWave: 5, maxWaveInclusive: 6, searchStartS: 14, fullPressureS: 38 },
-    { minWave: 7, maxWaveInclusive: null, searchStartS: 12, fullPressureS: 32 },
+    { minWave: 1, maxWaveInclusive: 2, searchStartS: 9, fullPressureS: 55 },
+    { minWave: 3, maxWaveInclusive: 4, searchStartS: 8, fullPressureS: 45 },
+    { minWave: 5, maxWaveInclusive: 6, searchStartS: 8, fullPressureS: 38 },
+    { minWave: 7, maxWaveInclusive: null, searchStartS: 8, fullPressureS: 32 },
   ]);
 
   assert.equal(tuning.enemy.combat.damagePerHit, 20);
@@ -120,6 +120,7 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.equal(tuning.enemy.combat.aimToleranceDeg, 8);
   assert.deepEqual(tuning.enemy.combat.movingSpreadMultiplierByTier, [1.7, 1.6, 1.5, 1.4, 1.3, 1.2]);
   assert.deepEqual(tuning.enemy.combat.postMovementSettleSByTier, [0.3, 0.25, 0.2, 0, 0, 0]);
+  assert.equal(tuning.enemy.movement.formationSpacingM, 1.45);
   assert.deepEqual(tuning.enemy.movement.strafeAmplitudeMByTier, [0.5, 0.65, 0.8, 0.95, 1.1, 1.25]);
   assert.deepEqual(tuning.enemy.movement.strafeSpeedMpsByTier, [1.2, 1.5, 1.9, 2.3, 2.7, 3.0]);
   assert.deepEqual(tuning.enemy.movement.strafeFlipIntervalSByTier, [1.8, 1.5, 1.2, 1.0, 0.85, 0.7]);
@@ -159,7 +160,6 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.deepEqual(tuning.buffs.waveCarry, {
     activeBuffs: true,
     droppedOrbs: true,
-    bankWaveClosingDrop: true,
   });
   assert.equal(tuning.buffs.speedMultiplier, 1.2);
   assert.equal(tuning.buffs.rapidFireIntervalS, 0.08);
@@ -167,7 +167,8 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.equal(tuning.buffs.freeReloads, true);
   assert.equal(tuning.buffs.shieldHealth, 30);
   assert.equal(tuning.buffs.shieldPersistsUntilBroken, true);
-  assert.deepEqual(tuning.buffs.perfectWave, { mode: "all-four", durationS: 15 });
+  assert.equal(tuning.buffs.standardDurationS, 10);
+  assert.equal(tuning.buffs.orbLifetimeS, 15);
   assert.deepEqual(tuning.flow, {
     intermissionDurationS: 5,
     skipAvailableAfterS: 2,
@@ -236,6 +237,7 @@ test("baseline fingerprint forces every competitive revision to move with mechan
 
 test("validation reports unsafe numeric changes", () => {
   const invalid = structuredClone(DESKTOP_HUMAN_GAMEPLAY_TUNING) as unknown as GameplayTuning;
+  (invalid.enemy.movement as { formationSpacingM: number }).formationSpacingM = 0;
   (invalid.enemy.combat as unknown as { damagePerHit: number }).damagePerHit = -1;
   (invalid.waves as unknown as { enemiesPerWave: number }).enemiesPerWave = 11;
   (invalid.buffs as unknown as { dropChancePerKill: number }).dropChancePerKill = 2;
@@ -243,6 +245,7 @@ test("validation reports unsafe numeric changes", () => {
   (invalid.touch.aimAssist as unknown as { enabled: boolean }).enabled = true;
 
   const errors = validateGameplayTuning(invalid);
+  assert.ok(errors.includes("enemy.movement.formationSpacingM must be positive"));
   assert.ok(errors.includes("enemy.combat.damagePerHit must be positive"));
   assert.ok(errors.includes("waves.enemiesPerWave is structural and must remain 10"));
   assert.ok(errors.includes("buffs.dropChancePerKill must be in [0, 1]"));

@@ -1,4 +1,3 @@
-import { clamp } from "../../../utils/math";
 import {
   BoxGeometry,
   BufferGeometry,
@@ -195,10 +194,8 @@ function createSolidTexture(color: readonly [number, number, number, number]): D
   return texture;
 }
 
-// Many prop batches tile the same image with different repeat vectors. Cache
-// the first Texture per (role, url) and hand out clones: clones share the
-// underlying image Source, so each file is fetched, decoded, and uploaded to
-// the GPU once instead of once per batch, while repeat stays per-batch.
+// Share identical samplers. Cloning a texture before its image loads marks
+// an empty source for upload. Only a different repeat needs its own transform.
 const tiledTextureCache = new Map<string, Texture>();
 
 export function loadTiledTexture(
@@ -208,6 +205,7 @@ export function loadTiledTexture(
 ) {
   const cacheKey = `${role}:${url}`;
   const cached = tiledTextureCache.get(cacheKey);
+  if (cached && cached.repeat.x === repeat[0] && cached.repeat.y === repeat[1]) return cached;
   let texture: Texture;
   if (cached) {
     texture = cached.clone();
@@ -244,30 +242,6 @@ function createStripedTexture(colors: readonly [number, number]): DataTexture {
     }
   }
   const texture = new DataTexture(data, width, height, RGBAFormat);
-  texture.wrapS = RepeatWrapping;
-  texture.wrapT = RepeatWrapping;
-  texture.needsUpdate = true;
-  return texture;
-}
-
-export function createGlazedFountainTileTexture(): DataTexture {
-  const width = 96;
-  const height = 96;
-  const data = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const offset = (y * width + x) * 4;
-      const broadMottle = Math.sin(x * 0.21 + y * 0.08) * 9 + Math.cos(y * 0.27 - x * 0.05) * 7;
-      const fineGlaze = ((x * 37 + y * 61 + x * y * 3) % 19) - 9;
-      const pooledEdge = Math.min(x, y, width - 1 - x, height - 1 - y) < 3 ? -12 : 0;
-      data[offset] = clamp(Math.round(92 + broadMottle + fineGlaze * 0.35 + pooledEdge), 0, 255);
-      data[offset + 1] = clamp(Math.round(177 + broadMottle * 1.25 + fineGlaze * 0.7 + pooledEdge), 0, 255);
-      data[offset + 2] = clamp(Math.round(184 + broadMottle * 1.35 + fineGlaze * 0.85 + pooledEdge), 0, 255);
-      data[offset + 3] = 0xff;
-    }
-  }
-  const texture = new DataTexture(data, width, height, RGBAFormat);
-  texture.colorSpace = SRGBColorSpace;
   texture.wrapS = RepeatWrapping;
   texture.wrapT = RepeatWrapping;
   texture.needsUpdate = true;

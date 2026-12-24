@@ -40,9 +40,18 @@ export function readBestScore(storageKey: string): number {
   }
 }
 
-export function writeBestScore(storageKey: string, value: number): void {
+export function readBestHolder(storageKey: string): string | null {
+  try {
+    return window.sessionStorage.getItem(`${storageKey}:holder`);
+  } catch {
+    return null;
+  }
+}
+
+export function writeBestScore(storageKey: string, value: number, playerName: string): void {
   try {
     window.sessionStorage.setItem(storageKey, String(normalizeScoreValue(value)));
+    window.sessionStorage.setItem(`${storageKey}:holder`, playerName);
   } catch {
     // Ignore storage errors in constrained browser contexts.
   }

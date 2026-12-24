@@ -55,7 +55,7 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
 
   // Confirm Escape opened the overlay before measuring the paused clock.
   await page.keyboard.press("Escape");
-  await expect(page.getByText("PAUSED", { exact: true })).toBeVisible();
+  await expect(page.getByText("Paused", { exact: true })).toBeVisible();
 
   // Paused: the simulation clock must not move at all.
   const pausedBefore = await readWaveClock(page);
@@ -63,18 +63,30 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
   const pausedAdvance = (await readWaveClock(page)) - pausedBefore;
   expect(pausedAdvance).toBe(0);
 
-  const guide = page.getByRole("button", { name: "How to Play" });
+  const guide = page.getByRole("button", { name: "How to play" });
   await guide.click();
-  const dialog = page.getByRole("dialog", { name: "How to Play" });
+  const dialog = page.getByRole("dialog", { name: "How to play" });
   await expect(dialog).toBeVisible();
-  await expect.poll(() => dialog.locator("img").evaluateAll(images =>
-    images.filter(image => (image as HTMLImageElement).naturalWidth > 0).length,
-  )).toBe(5);
+  await expect(dialog.locator("img")).toHaveCount(0);
+  expect(icons.size).toBe(0);
+  await expect(dialog.locator("tbody th")).toHaveText([
+    "Adrenaline Rush", "Bloodlust", "Bottomless Mag", "Iron Skin",
+  ]);
+  await expect(dialog.locator("thead th")).toHaveText(["Buff", "Effect", "Duration"]);
+  await expect(dialog.locator("tbody td:last-child")).toHaveText(["10s", "10s", "10s", "Until depleted"]);
+  await expect(dialog.getByText(/Rallying Cry/i)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(guide).toBeFocused();
   await page.getByRole("button", { name: "Controls" }).click();
-  await page.getByRole("button", { name: "Close Controls" }).click();
+  await expect(page.getByText("Left click", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Records" }).click();
+  await expect(page.getByText("Session best", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Records" })).toBeFocused();
+  await page.getByRole("button", { name: "Return to lobby" }).click();
+  await page.getByRole("button", { name: "Stay in game" }).click();
   expect(await readWaveClock(page)).toBe(pausedBefore);
   await page.keyboard.press("Escape");
-  await expect(page.getByText("PAUSED", { exact: true })).toBeHidden();
+  await expect(page.getByText("Paused", { exact: true })).toBeHidden();
 });

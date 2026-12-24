@@ -72,11 +72,10 @@ declare global {
     }) => number;
     __debug_set_buff_vignette?: (payload: {
       action?: "activate" | "deactivate" | "clear";
-      type?: BuffType | "rallying_cry";
+      type?: BuffType;
       exclusive?: boolean;
     }) => {
       buffs: BuffType[];
-      rallyingCryActive: boolean;
       visual: {
         dominantBuff: BuffType | null;
         colorRgb: string | null;

@@ -63,3 +63,15 @@ test("mobile pixel budget reduces GPU load on an open display and recovers at id
   run(controller, clock, 10, 120);
   assert.equal(controller.pixelRatio, 1);
 });
+
+test("refresh misses hold a lower ratio while isolated stalls do not", () => {
+  const controller = new DynamicResolution({ maxPixelRatio: 2, minPixelRatio: 1.1 });
+  const clock = { now: 0 };
+  let frame = 0;
+  const changes = run(controller, clock, ratio => {
+    frame++;
+    return frame % (ratio === 2 ? 5 : 80) === 0 ? 33.33 : 16.67;
+  }, 12);
+  assert.deepEqual(changes, [1.75, 2, 1.75]);
+  assert.equal(controller.pixelRatio, 1.75);
+});

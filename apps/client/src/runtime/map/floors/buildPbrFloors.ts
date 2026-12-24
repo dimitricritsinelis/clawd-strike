@@ -149,7 +149,7 @@ const FLOOR_MACRO_SETTINGS: Record<
   "bz04_cobblestone_color": {"colorAmplitude": 0.045, "roughnessAmplitude": 0.05, "frequency": 0.075},
   "bz04_patterned_cobblestone": {"colorAmplitude": 0.045, "roughnessAmplitude": 0.05, "frequency": 0.055},
   "bz04_spice_laid_stone_01": {"colorAmplitude": 0.045, "roughnessAmplitude": 0.05, "frequency": 0.045},
-  "bz04_large_sandstone_blocks_01": {"colorAmplitude": 0.045, "roughnessAmplitude": 0.05, "frequency": 0.05},
+  "bz04_large_sandstone_blocks_01": { colorAmplitude: 0.187, roughnessAmplitude: 0.132, frequency: 0.146 },
   // The lane paving is the largest single surface in most review cameras, so it
   // needs variation far coarser than its 2.6 m tile or it resolves into even
   // noise. At this frequency the two octaves land near 20 m and 42 m, which
@@ -876,6 +876,43 @@ function appendElevatedFascias(
   }
 }
 
+// Pick the actual slabs in the installed quiet-flags photograph. Vary the
+// mineral tone per slab, across repeats, with worn irregular transitions at
+// the joints. Use the same finish wherever these particular flags are laid.
+const LIMESTONE_FLAGS = /* glsl */ `
+#ifdef USE_MAP
+{
+  vec2 tile = floor(vMapUv);
+  vec2 st = fract(vMapUv);
+  float t = 1. - st.y;
+  float u = st.x;
+  vec4 rows = step(vec4(.174,.45,.625,.78), vec4(t));
+  float row = dot(rows, vec4(1.));
+  vec3 joints = row < .5 ? vec3(.173,.563,1.)
+              : row < 1.5 ? vec3(.38,.85,1.)
+              : row < 2.5 ? vec3(.45,.64,1.)
+              : row < 3.5 ? vec3(.362,.718,.978) : vec3(.185,.621,1.);
+  float column = dot(step(joints, vec3(u)), vec3(1.));
+  if (row == 3. && column == 3.) { column = 0.; tile.x += 1.; }
+  float mineral = floorHash12(tile * 8. + vec2(column, row)) - .5;
+  vec3 dist = abs(joints - u);
+  float margin = min(dist.x, min(dist.y, dist.z));
+  vec4 bed = abs(vec4(.174,.45,.625,.78) - t);
+  margin = min(margin, min(min(bed.x, bed.y), min(bed.z, bed.w)));
+  // The shallow worn lip follows the real block boundary. Its width
+  // varies per stone and fades to the underlying photo at long range.
+  float joint = min(margin, min(min(st.x, 1. - st.x), min(st.y, 1. - st.y)));
+  float wear = smoothstep(.002, .028 + .017 * mineral, joint);
+  float ridge = smoothstep(.003, .011, joint) * (1. - wear);
+  float nearStone = 1. - smoothstep(.004, .021, max(fwidth(vMapUv.x), fwidth(vMapUv.y)));
+  diffuseColor.rgb *= 1. + nearStone * (ridge * .225 - (1. - wear) * .135);
+  diffuseColor.rgb *= 1. + mineral * vec3(.399,.365,.29) * wear
+    + vec3(-.027, .018, .097) + floorMacroCentered * .19;
+  roughnessFactor = clamp(roughnessFactor + mineral * .22 + .072 * (1. - wear), .66, 1.);
+}
+#endif
+`;
+
 function createFloorMaterial(
   materialId: FloorMaterialId,
   opts: BuildPbrFloorsOptions,
@@ -905,8 +942,10 @@ function createFloorMaterial(
     macroFrequency: macro.frequency,
     macroSeed: deriveSubSeed(opts.seed, `floor-macro:${materialId}`),
   });
-  const treatment = namePrefix === "floor" ? (opts.bz04FloorTreatments ?? [])
+  const district = namePrefix === "floor" ? (opts.bz04FloorTreatments ?? [])
     .map(value => sectionFloorTreatmentShader(value, materialId)).join("\n") : "";
+  const treatment = namePrefix === "floor" && materialId === "bz04_court_limestone_flags_01"
+    ? district + LIMESTONE_FLAGS : district;
   if (treatment.trim()) {
     const previous = material.onBeforeCompile;
     material.onBeforeCompile = (shader, renderer) => {

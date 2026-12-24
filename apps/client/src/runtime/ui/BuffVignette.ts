@@ -1,9 +1,5 @@
 import { clamp01 } from "../utils/math";
-import {
-  type BuffType,
-  BUFF_DEFINITIONS,
-  RALLYING_CRY_VIGNETTE_COLOR,
-} from "../buffs/BuffTypes";
+import { type BuffType, BUFF_DEFINITIONS } from "../buffs/BuffTypes";
 import { createEdgeVignetteLayer, setEdgeVignetteColor } from "./EdgeVignette";
 
 const BASE_LAYER_MID_ALPHA = 0.18;
@@ -49,11 +45,10 @@ export class BuffVignette {
   private readonly activeBuffs = new Set<BuffType>();
   private promotionOrder: BuffType[] = [];
   private dominantBuff: BuffType | null = null;
-  private rallyingCryActive = false;
   private elapsedS = 0;
   private visibility = 0;
   private flashTimerS = 0;
-  private currentColorRgb = RALLYING_CRY_VIGNETTE_COLOR;
+  private currentColorRgb = "0, 0, 0";
   private lastBaseOpacity = 0;
   private lastPulseOpacity = 0;
   private lastFlashOpacity = 0;
@@ -124,21 +119,10 @@ export class BuffVignette {
     this.syncVisualColor();
   }
 
-  setRallyingCry(active: boolean): void {
-    if (this.rallyingCryActive === active) {
-      return;
-    }
-    this.rallyingCryActive = active;
-    if (active) {
-      this.triggerFlash();
-    }
-    this.syncVisualColor();
-  }
-
   update(deltaSeconds: number): void {
     this.elapsedS += deltaSeconds;
     this.flashTimerS = Math.max(0, this.flashTimerS - deltaSeconds);
-    const targetVisibility = this.shouldRender() ? 1 : 0;
+    const targetVisibility = this.dominantBuff !== null ? 1 : 0;
     const fadeRate = targetVisibility > this.visibility ? FADE_IN_RATE : FADE_OUT_RATE;
     this.visibility = this.moveToward(this.visibility, targetVisibility, fadeRate * deltaSeconds);
     this.render();
@@ -148,7 +132,6 @@ export class BuffVignette {
     this.activeBuffs.clear();
     this.promotionOrder = [];
     this.dominantBuff = null;
-    this.rallyingCryActive = false;
     this.elapsedS = 0;
     this.visibility = 0;
     this.flashTimerS = 0;
@@ -158,7 +141,7 @@ export class BuffVignette {
   getDebugState(): BuffVignetteDebugState {
     return {
       dominantBuff: this.dominantBuff,
-      colorRgb: this.shouldRender() ? this.currentColorRgb : null,
+      colorRgb: this.dominantBuff !== null ? this.currentColorRgb : null,
       activeBuffCount: this.activeBuffs.size,
       visibility: this.visibility,
       baseOpacity: this.lastBaseOpacity,
@@ -182,27 +165,14 @@ export class BuffVignette {
     this.visibility = Math.max(this.visibility, 0.82);
   }
 
-  private shouldRender(): boolean {
-    return this.rallyingCryActive || this.dominantBuff !== null;
-  }
-
   private syncVisualColor(): void {
-    const nextColor = this.resolveColorRgb();
-    if (!nextColor || nextColor === this.currentColorRgb) {
+    if (this.dominantBuff === null) return;
+    const nextColor = BUFF_DEFINITIONS[this.dominantBuff].vignetteColor;
+    if (nextColor === this.currentColorRgb) {
       return;
     }
     this.currentColorRgb = nextColor;
     this.applyColorToLayers(nextColor);
-  }
-
-  private resolveColorRgb(): string | null {
-    if (this.rallyingCryActive) {
-      return RALLYING_CRY_VIGNETTE_COLOR;
-    }
-    if (!this.dominantBuff) {
-      return null;
-    }
-    return BUFF_DEFINITIONS[this.dominantBuff].vignetteColor;
   }
 
   private render(forceHidden = false): void {

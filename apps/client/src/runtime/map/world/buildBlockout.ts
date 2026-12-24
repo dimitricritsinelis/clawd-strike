@@ -1,3 +1,5 @@
+import { buildNow, type BuildSteps } from "./sceneBuild";
+import { gardenCover } from "./gardenCover";
 import { courtyardVisualSegments, roofFragments, sectionVisualSegments, readSectionBoundaryCoverage, type SectionBoundaryCoverage } from "../sections/sectionRetirement";
 import {
   BoxGeometry,
@@ -31,13 +33,15 @@ import { buildSandAccumulation } from "../floors/buildSandAccumulation";
 import { buildWallBaseDebris } from "../walls/buildWallBaseDebris";
 import { buildPbrWalls } from "../walls/buildPbrWalls";
 import { buildWallDetailMeshes } from "../architecture/wallDetailKit";
-import { buildAuthoredPlacements, buildSectionModels, validateSectionBounds } from "../sections/buildFacadeModels";
+import { buildAuthoredPlacements, buildSectionModelSteps, validateSectionBounds } from "../sections/buildFacadeModels";
 import type { PropModelLibrary } from "../../render/models/PropModelLibrary";
 import { buildArchitecture, type WallDetailPlacementStats } from "../architecture/architecture";
 import { planVisualWallSegments } from "../architecture/visualWallSegments";
 import { applyWallShaderTweaks } from "../../render/materials/applyWallShaderTweaks";
 import { applySurfaceWeathering, createSurfaceDetailSet } from "../../render/materials/surfaceWeathering";
-import { buildStreetAtmosphere, STREET_DETAIL_MATERIAL_IDS, atmosphereAppliesTo } from "../atmosphere/buildStreetAtmosphere";
+import { bakeBazaarLightSteps, BAZAAR_INDIRECT_LIGHT } from "../atmosphere/bazaarLight";
+import { buildArrivalPaving, buildCourtPaving, buildGardenPaving } from "./courtPaving";
+import { buildStreetAtmosphereSteps, buildMobileCircuitSteps, STREET_DETAIL_MATERIAL_IDS, atmosphereAppliesTo } from "../atmosphere/buildStreetAtmosphere";
 import { resolveWallShaderProfile } from "../walls/wallShaderProfiles";
 import { DeterministicRng, deriveSubSeed } from "../../utils/Rng";
 
@@ -79,6 +83,7 @@ export type BlockoutBuildOptions = {
   floorMode: RuntimeFloorMode;
   wallMode: RuntimeWallMode;
   floorQuality: RuntimeFloorQuality;
+  sunOffset?: { x: number; y: number; z: number } | undefined;
   floorMaterials: FloorMaterialLibrary | null;
   wallMaterials: WallMaterialLibrary | null;
   anchors: RuntimeAnchorsSpec | null;
@@ -915,6 +920,10 @@ export function createBoundaryFinishTrim(
 }
 
 export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildOptions): BlockoutBuildResult {
+  return buildNow(buildBlockoutSteps(spec, options));
+}
+
+export function* buildBlockoutSteps(spec: RuntimeBlockoutSpec, options: BlockoutBuildOptions): BuildSteps<BlockoutBuildResult> {
   const root = new Group();
   root.name = "map-blockout";
   const palette = BLOCKOUT_PALETTE;
@@ -927,6 +936,7 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
   const stallRects = stallZones.map((zone) => zone.rect);
   const clearRects = clearZones.map((zone) => zone.rect);
   const traversalSurfaces = spec.traversalSurfaces ?? [];
+  const circuit = atmosphereAppliesTo(spec.mapId) && traversalSurfaces.some(s => s.zoneId === "PALM_COURT");
   const wallSegments = deriveBlockoutWallSegments(spec);
   const courtyardModel = spec.sectionModels?.find(s => s.zoneId === "SPAWN_B_COURTYARD");
   const bz04Courtyard = Boolean(courtyardModel && options.facadeModels?.hasModel(courtyardModel.modelId)
@@ -941,6 +951,14 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
     validateSectionBounds(model, section.modelId);
     bz04BoundaryCoverage.push(...readSectionBoundaryCoverage(model.userData.bz04BoundaryCoverage));
     if (model.userData.bz04FloorTreatment) bz04FloorTreatments.push(model.userData.bz04FloorTreatment);
+  }
+  // The two west arcades have recessed wall and soffit meshes behind the
+  // collision line. Only retire the flat face when the arcade will render.
+  if (circuit && options.facadeModels) {
+    bz04BoundaryCoverage.push(
+      { orientation: "vertical", coord: -15, start: 28, end: 45 },
+      { orientation: "vertical", coord: -17, start: 51, end: 75 },
+    );
   }
   const visualSegments = (segment: BoundarySegment) => (
     (bz04Courtyard ? courtyardVisualSegments(segment) : [segment])
@@ -961,6 +979,7 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
   const bz04Environment = (spec.authoredPlacements ?? []).some(p => p.modelId === "bz04_shared_environment" && options.facadeModels?.hasModel(p.modelId));
   if (bz04Environment) validateSectionBounds(options.facadeModels!.instantiate("bz04_shared_environment"),"bz04_shared_environment");
 
+  yield;
   const wallThicknessM = Math.max(0.05, spec.defaults.wall_thickness);
 
   const floorTopY = spec.defaults.floor_height;
@@ -980,10 +999,19 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
       bz04FloorTreatments,
     });
     root.add(pbrFloors);
+    yield;
+    const paving = buildCourtPaving(options.anchors, options.floorMaterials, options.floorQuality);
+    if (paving) root.add(paving);
+    if (atmosphereAppliesTo(spec.mapId) && options.facadeModels) {
+      root.add(...buildArrivalPaving(options.floorMaterials, options.floorQuality, floorTopY));
+      if (circuit && options.anchors) root.add(...buildGardenPaving(options.anchors, options.floorMaterials, options.floorQuality));
+    }
 
+    yield;
     const floorWearDecals = buildFloorWearDecals(spec, options.seed, floorTopY);
     if (floorWearDecals) root.add(floorWearDecals);
 
+    yield;
     const sandAccumulation = buildSandAccumulation({
       wallSegments: wallSegments.flatMap(visualSegments),
       seed: options.seed,
@@ -993,6 +1021,7 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
     });
     root.add(sandAccumulation);
 
+    yield;
     const wallBaseDebris = buildWallBaseDebris({
       wallSegments: wallSegments.flatMap(visualSegments),
       seed: options.seed,
@@ -1064,8 +1093,9 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
       );
   if (visualStairs) root.add(visualStairs);
 
-  const colliders: RuntimeColliderAabb[] = [];
+  const colliders: RuntimeColliderAabb[] = circuit && options.anchors ? gardenCover(options.anchors) : [];
 
+  yield;
   // Run wall detail placements first — they compute per-segment heights
   // that the wall geometry builder needs for varied building silhouettes.
   const useAuthoredVisualWallOwnership = options.wallMaterials !== null
@@ -1108,6 +1138,7 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
     segmentBaseYs,
   );
 
+  yield;
   if (options.wallMode === "pbr" && options.wallMaterials) {
     // Collision remains authoritative and uses the untouched wallSegments
     // above. In final v3 PBR, compiler-authored massing owns its validated
@@ -1213,6 +1244,7 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
     }
   }
 
+  yield;
   if (wallDetailPlacements.instances.length > 0) {
     const detailRoot = buildWallDetailMeshes(wallDetailPlacements.instances.flatMap(instance => roofFragments(instance, bz04RoofCoverage)), {
       wallMode: options.wallMode,
@@ -1223,10 +1255,13 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
     root.add(detailRoot);
   }
 
+  yield;
+  const r8 = atmosphereAppliesTo(spec.mapId) && options.wallMode === "pbr";
   const packBinding = { wallMaterials: options.wallMaterials, quality: wallTextureQuality, seed: options.seed };
   if (options.facadeModels && spec.sectionModels?.length) {
-    root.add(buildSectionModels(spec.sectionModels, options.facadeModels, packBinding));
+    root.add(yield* buildSectionModelSteps(spec.sectionModels, options.facadeModels, packBinding, r8, circuit));
   }
+  yield;
   if (options.facadeModels && spec.authoredPlacements?.length) {
     root.add(buildAuthoredPlacements(spec.authoredPlacements, options.facadeModels, packBinding));
   }
@@ -1274,11 +1309,13 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
     );
   }
 
+  yield;
   // R8 art direction: render-only street life and surface history on the
   // finished golden-lighting build. No colliders are created here.
-  const r8 = atmosphereAppliesTo(spec.mapId) && options.wallMode === "pbr";
+  if (circuit && options.facadeModels && !r8) yield* buildMobileCircuitSteps(root);
   if (r8 && options.facadeModels) {
-    root.add(buildStreetAtmosphere({
+    root.add(yield* buildStreetAtmosphereSteps({
+      circuit,
       seed: options.seed,
       wallMaterials: options.wallMaterials,
       wallQuality: wallTextureQuality,
@@ -1286,6 +1323,7 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
       floorTopY,
     }));
   }
+  yield;
   if (r8) {
     const detail = { plaster: createSurfaceDetailSet(0.9), stone: createSurfaceDetailSet(1.0) };
     if (options.wallMaterials) {
@@ -1298,8 +1336,12 @@ export function buildBlockout(spec: RuntimeBlockoutSpec, options: BlockoutBuildO
           .catch((error: unknown) => console.warn(`[r8] detail textures unavailable: ${String(error)}`));
       }
     }
-    applySurfaceWeathering(root, { traversalSurfaces, detail });
+    applySurfaceWeathering(root, {
+      traversalSurfaces, detail,
+      indirectLight: { sky: yield* bakeBazaarLightSteps(traversalSurfaces, root.getObjectByName("r8-atmosphere"), options.sunOffset), fragment: BAZAAR_INDIRECT_LIGHT },
+    });
   }
 
+  yield;
   return { root, colliders, wallDetailStats: wallDetailPlacements.stats };
 }

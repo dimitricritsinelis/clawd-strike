@@ -103,14 +103,16 @@ test("compiled v3 architecture keeps the Caravan/Tea slot collider authority", (
   ));
 
   // The one-metre sealed Caravan/Tea slot end cap keeps its full collider height.
-  assert.deepEqual(wallSegments[21], {
+  const slot = wallSegments.findIndex(s => s.orientation === "horizontal" && s.coord === 48 && s.start === 10);
+  assert.ok(slot >= 0, "missing Caravan/Tea end cap");
+  assert.deepEqual(wallSegments[slot], {
     orientation: "horizontal",
     coord: 48,
     start: 10,
     end: 11,
     outward: 1,
   });
-  assert.equal(segmentHeights[21], 4.5);
+  assert.equal(segmentHeights[slot], 4.5);
   assert.deepEqual(wallSegments, collisionBoundarySnapshot, "architecture build mutated wall collider authority");
   assert.deepEqual(
     resolveSegmentElevationEnvelopes(wallSegments, spec.traversalSurfaces ?? [], spec.defaults.floor_height),

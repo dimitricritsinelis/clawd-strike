@@ -2,14 +2,14 @@
   "generatedFrom": {
     "schemaVersion": 1,
     "path": "apps/client/assets-src/maps/bazaar-map/map_spec.json",
-    "sha256": "e95e548852aa3b3bd28e885953eb5361bed96174523788dbe5eec0ca72a45dca",
+    "sha256": "602f8a5c0de59db35bfed93c48517383de6beebbb529cf92886c7395a99c1160",
     "generator": "apps/client/scripts/gen-map-runtime.mjs"
   },
   "mapId": "bazaar-map",
   "playable_boundary": {
-    "x": 0,
+    "x": -20,
     "y": 0,
-    "w": 56,
+    "w": 96,
     "h": 92
   },
   "defaults": {
@@ -22,6 +22,60 @@
     "style": "bazaar"
   },
   "zones": [
+    {
+      "id": "BATH_COURT",
+      "type": "side_hall",
+      "rect": {
+        "x": -15,
+        "y": 28,
+        "w": 13,
+        "h": 17
+      },
+      "label": "Bath Court",
+      "notes": "Tiled bathing court with an offset basin and a passage east to Caravan Court.",
+      "surfaceId": "SURFACE_BATH_COURT",
+      "districtId": "DISTRICT_GARDEN",
+      "macroLane": "west",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "hero_courtyard",
+      "clearWidthM": 4.5
+    },
+    {
+      "id": "BATH_ENTRY",
+      "type": "cut",
+      "rect": {
+        "x": -2,
+        "y": 38,
+        "w": 5,
+        "h": 5
+      },
+      "label": "Bath Entry",
+      "notes": "The short passage between the caravan stores and the bathhouse.",
+      "surfaceId": "SURFACE_BATH_ENTRY",
+      "districtId": "DISTRICT_GARDEN",
+      "macroLane": "west",
+      "floorMaterialId": "bz04_large_sandstone_blocks_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
+      "id": "BATH_STEPS",
+      "type": "connector",
+      "rect": {
+        "x": -11,
+        "y": 22,
+        "w": 6,
+        "h": 6
+      },
+      "label": "Bath Approach",
+      "notes": "Level approach to the tiled court from Orange Gate.",
+      "surfaceId": "SURFACE_BATH_STEPS",
+      "districtId": "DISTRICT_GARDEN",
+      "macroLane": "west",
+      "floorMaterialId": "bz04_large_sandstone_blocks_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
     {
       "id": "CARAVAN_COURT",
       "type": "side_hall",
@@ -48,6 +102,60 @@
       "clearWidthM": 4.5
     },
     {
+      "id": "COPPER_EAST",
+      "type": "cut",
+      "rect": {
+        "x": 42,
+        "y": 16,
+        "w": 4,
+        "h": 4
+      },
+      "label": "Copper Arch",
+      "notes": "The east entrance to Copper Passage opens onto Dyers Alley.",
+      "surfaceId": "SURFACE_COPPER_EAST",
+      "districtId": "DISTRICT_SPICE",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
+      "id": "COPPER_ROW",
+      "type": "cut",
+      "rect": {
+        "x": 38,
+        "y": 16,
+        "w": 4,
+        "h": 14
+      },
+      "label": "Copper Passage",
+      "notes": "Recessed metalwork lines the turn between Spice Street and Dyers Alley.",
+      "surfaceId": "SURFACE_COPPER_ROW",
+      "districtId": "DISTRICT_SPICE",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
+      "id": "COPPER_WEST",
+      "type": "cut",
+      "rect": {
+        "x": 33,
+        "y": 26,
+        "w": 5,
+        "h": 4
+      },
+      "label": "Spice Arch",
+      "notes": "The west entrance to Copper Passage opens onto Spice Street.",
+      "surfaceId": "SURFACE_COPPER_WEST",
+      "districtId": "DISTRICT_SPICE",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
       "id": "COVERED_SOUK",
       "type": "side_hall",
       "rect": {
@@ -70,6 +178,24 @@
         "south",
         "west"
       ],
+      "clearWidthM": 4.5
+    },
+    {
+      "id": "DRYING_HALL",
+      "type": "side_hall",
+      "rect": {
+        "x": 63,
+        "y": 40,
+        "w": 6,
+        "h": 15
+      },
+      "label": "Drying Hall",
+      "notes": "Roofed drying room between the dye yard and the workshop turn.",
+      "surfaceId": "SURFACE_DRYING_HALL",
+      "districtId": "DISTRICT_INDIGO",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "covered_arcade",
       "clearWidthM": 4.5
     },
     {
@@ -143,6 +269,78 @@
         "west"
       ],
       "clearWidthM": 6
+    },
+    {
+      "id": "GARDEN_ARCH",
+      "type": "side_hall",
+      "rect": {
+        "x": -11,
+        "y": 45,
+        "w": 6,
+        "h": 6
+      },
+      "label": "Garden Arch",
+      "notes": "Garden arcade leading north to the palms.",
+      "surfaceId": "SURFACE_GARDEN_ARCH",
+      "districtId": "DISTRICT_GARDEN",
+      "macroLane": "west",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "covered_arcade",
+      "clearWidthM": 4.5
+    },
+    {
+      "id": "INDIGO_GATE",
+      "type": "cut",
+      "rect": {
+        "x": 53,
+        "y": 22,
+        "w": 6,
+        "h": 5
+      },
+      "label": "Indigo Gate",
+      "notes": "The southern approach to the vats from Dyers Alley.",
+      "surfaceId": "SURFACE_INDIGO_GATE",
+      "districtId": "DISTRICT_INDIGO",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
+      "id": "INDIGO_TURN",
+      "type": "cut",
+      "rect": {
+        "x": 53,
+        "y": 50,
+        "w": 10,
+        "h": 5
+      },
+      "label": "Indigo Turn",
+      "notes": "Three-way junction at the north end of the drying hall.",
+      "surfaceId": "SURFACE_INDIGO_TURN",
+      "districtId": "DISTRICT_INDIGO",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
+      "id": "INDIGO_YARD",
+      "type": "side_hall",
+      "rect": {
+        "x": 59,
+        "y": 20,
+        "w": 14,
+        "h": 20
+      },
+      "label": "Indigo Yard",
+      "notes": "Open dye workshop with stone vats and a shaded northern exit.",
+      "surfaceId": "SURFACE_INDIGO_YARD",
+      "districtId": "DISTRICT_INDIGO",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "covered_arcade",
+      "clearWidthM": 4.5
     },
     {
       "id": "LINK_EAST_MID",
@@ -335,6 +533,60 @@
       "clearWidthM": 4.5
     },
     {
+      "id": "LOOM_ARCH",
+      "type": "side_hall",
+      "rect": {
+        "x": 57,
+        "y": 55,
+        "w": 6,
+        "h": 5
+      },
+      "label": "Loom Arch",
+      "notes": "Northern continuation of Indigo Turn.",
+      "surfaceId": "SURFACE_LOOM_ARCH",
+      "districtId": "DISTRICT_INDIGO",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "covered_arcade",
+      "clearWidthM": 4.5
+    },
+    {
+      "id": "LOOM_ENTRY",
+      "type": "cut",
+      "rect": {
+        "x": 53,
+        "y": 66,
+        "w": 4,
+        "h": 4
+      },
+      "label": "Loom Entry",
+      "notes": "The narrow return from the looms to North Court.",
+      "surfaceId": "SURFACE_LOOM_ENTRY",
+      "districtId": "DISTRICT_INDIGO",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
+      "id": "LOOM_HALL",
+      "type": "side_hall",
+      "rect": {
+        "x": 57,
+        "y": 60,
+        "w": 13,
+        "h": 12.5
+      },
+      "label": "Loom Hall",
+      "notes": "Weaving room with a freestanding loom and a view back to North Court.",
+      "surfaceId": "SURFACE_LOOM_HALL",
+      "districtId": "DISTRICT_INDIGO",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "covered_arcade",
+      "clearWidthM": 4.5
+    },
+    {
       "id": "NORTH_COURT",
       "type": "side_hall",
       "rect": {
@@ -358,6 +610,78 @@
         "west"
       ],
       "clearWidthM": 4.5
+    },
+    {
+      "id": "ORANGE_GATE",
+      "type": "connector",
+      "rect": {
+        "x": -5,
+        "y": 22,
+        "w": 8,
+        "h": 5
+      },
+      "label": "Orange Gate",
+      "notes": "The first west turn from Service South leads around the bathhouse.",
+      "surfaceId": "SURFACE_ORANGE_GATE",
+      "districtId": "DISTRICT_GARDEN",
+      "macroLane": "west",
+      "floorMaterialId": "bz04_large_sandstone_blocks_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
+      "id": "PALM_COURT",
+      "type": "side_hall",
+      "rect": {
+        "x": -17,
+        "y": 51,
+        "w": 16,
+        "h": 24
+      },
+      "label": "Palm Court",
+      "notes": "Date palms in a long stone planter divide the two garden paths.",
+      "surfaceId": "SURFACE_PALM_COURT",
+      "districtId": "DISTRICT_GARDEN",
+      "macroLane": "west",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "hero_courtyard",
+      "clearWidthM": 4.5
+    },
+    {
+      "id": "PALM_NORTH",
+      "type": "cut",
+      "rect": {
+        "x": -1,
+        "y": 70,
+        "w": 4,
+        "h": 5
+      },
+      "label": "North Palm Arch",
+      "notes": "Upper opening from the garden onto Service North.",
+      "surfaceId": "SURFACE_PALM_NORTH",
+      "districtId": "DISTRICT_GARDEN",
+      "macroLane": "west",
+      "floorMaterialId": "bz04_large_sandstone_blocks_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
+    },
+    {
+      "id": "PALM_SOUTH",
+      "type": "cut",
+      "rect": {
+        "x": -1,
+        "y": 51,
+        "w": 4,
+        "h": 5
+      },
+      "label": "South Palm Arch",
+      "notes": "Lower opening from the garden onto Service North.",
+      "surfaceId": "SURFACE_PALM_SOUTH",
+      "districtId": "DISTRICT_GARDEN",
+      "macroLane": "west",
+      "floorMaterialId": "bz04_large_sandstone_blocks_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
     },
     {
       "id": "RUG_GATE",
@@ -430,6 +754,24 @@
         "west"
       ],
       "clearWidthM": 4.5
+    },
+    {
+      "id": "SOUK_ARCH",
+      "type": "cut",
+      "rect": {
+        "x": 53,
+        "y": 33,
+        "w": 6,
+        "h": 5
+      },
+      "label": "Souk Arch",
+      "notes": "The cross-passage between the Covered Souk and Indigo Yard.",
+      "surfaceId": "SURFACE_SOUK_ARCH",
+      "districtId": "DISTRICT_INDIGO",
+      "macroLane": "east",
+      "floorMaterialId": "bz04_court_limestone_flags_01",
+      "facadeProfileId": "service_storage",
+      "clearWidthM": 3.5
     },
     {
       "id": "SPAWN_A_COURTYARD",
@@ -626,27 +968,27 @@
     {
       "orientation": "horizontal",
       "coord": 0,
-      "start": 0,
-      "end": 56,
+      "start": -20,
+      "end": 76,
       "outward": -1
     },
     {
       "orientation": "horizontal",
       "coord": 92,
-      "start": 0,
-      "end": 56,
+      "start": -20,
+      "end": 76,
       "outward": 1
     },
     {
       "orientation": "vertical",
-      "coord": 0,
+      "coord": -20,
       "start": 0,
       "end": 92,
       "outward": -1
     },
     {
       "orientation": "vertical",
-      "coord": 56,
+      "coord": 76,
       "start": 0,
       "end": 92,
       "outward": 1
@@ -678,6 +1020,16 @@
       "notes": "Hero courtyard with blue tile accents and an off-center fountain."
     },
     {
+      "id": "DISTRICT_GARDEN",
+      "label": "Bath and Palm Courts",
+      "notes": "The basin, cloister and date palms mark two connected gardens off the service lane."
+    },
+    {
+      "id": "DISTRICT_INDIGO",
+      "label": "Indigo Yard and Loom Hall",
+      "notes": "The eastern dye yard, drying hall and loom workshop connect the alley, souk and North Court."
+    },
+    {
       "id": "DISTRICT_RUG",
       "label": "Rug Gate",
       "notes": "Rug merchants and the framed northern gate approach."
@@ -695,6 +1047,42 @@
   ],
   "traversalSurfaces": [
     {
+      "id": "SURFACE_BATH_COURT",
+      "zoneId": "BATH_COURT",
+      "kind": "flat",
+      "rect": {
+        "x": -15,
+        "y": 28,
+        "w": 13,
+        "h": 17
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_BATH_ENTRY",
+      "zoneId": "BATH_ENTRY",
+      "kind": "flat",
+      "rect": {
+        "x": -2,
+        "y": 38,
+        "w": 5,
+        "h": 5
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_BATH_STEPS",
+      "zoneId": "BATH_STEPS",
+      "kind": "flat",
+      "rect": {
+        "x": -11,
+        "y": 22,
+        "w": 6,
+        "h": 6
+      },
+      "elevationM": 0
+    },
+    {
       "id": "SURFACE_CARAVAN_COURT",
       "zoneId": "CARAVAN_COURT",
       "kind": "flat",
@@ -707,6 +1095,42 @@
       "elevationM": 0
     },
     {
+      "id": "SURFACE_COPPER_EAST",
+      "zoneId": "COPPER_EAST",
+      "kind": "flat",
+      "rect": {
+        "x": 42,
+        "y": 16,
+        "w": 4,
+        "h": 4
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_COPPER_ROW",
+      "zoneId": "COPPER_ROW",
+      "kind": "flat",
+      "rect": {
+        "x": 38,
+        "y": 16,
+        "w": 4,
+        "h": 14
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_COPPER_WEST",
+      "zoneId": "COPPER_WEST",
+      "kind": "flat",
+      "rect": {
+        "x": 33,
+        "y": 26,
+        "w": 5,
+        "h": 4
+      },
+      "elevationM": 0
+    },
+    {
       "id": "SURFACE_COVERED_SOUK",
       "zoneId": "COVERED_SOUK",
       "kind": "flat",
@@ -715,6 +1139,18 @@
         "y": 32,
         "w": 12,
         "h": 16
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_DRYING_HALL",
+      "zoneId": "DRYING_HALL",
+      "kind": "flat",
+      "rect": {
+        "x": 63,
+        "y": 40,
+        "w": 6,
+        "h": 15
       },
       "elevationM": 0
     },
@@ -751,6 +1187,54 @@
         "y": 32,
         "w": 16,
         "h": 16
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_GARDEN_ARCH",
+      "zoneId": "GARDEN_ARCH",
+      "kind": "flat",
+      "rect": {
+        "x": -11,
+        "y": 45,
+        "w": 6,
+        "h": 6
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_INDIGO_GATE",
+      "zoneId": "INDIGO_GATE",
+      "kind": "flat",
+      "rect": {
+        "x": 53,
+        "y": 22,
+        "w": 6,
+        "h": 5
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_INDIGO_TURN",
+      "zoneId": "INDIGO_TURN",
+      "kind": "flat",
+      "rect": {
+        "x": 53,
+        "y": 50,
+        "w": 10,
+        "h": 5
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_INDIGO_YARD",
+      "zoneId": "INDIGO_YARD",
+      "kind": "flat",
+      "rect": {
+        "x": 59,
+        "y": 20,
+        "w": 14,
+        "h": 20
       },
       "elevationM": 0
     },
@@ -851,6 +1335,42 @@
       "elevationM": 0
     },
     {
+      "id": "SURFACE_LOOM_ARCH",
+      "zoneId": "LOOM_ARCH",
+      "kind": "flat",
+      "rect": {
+        "x": 57,
+        "y": 55,
+        "w": 6,
+        "h": 5
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_LOOM_ENTRY",
+      "zoneId": "LOOM_ENTRY",
+      "kind": "flat",
+      "rect": {
+        "x": 53,
+        "y": 66,
+        "w": 4,
+        "h": 4
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_LOOM_HALL",
+      "zoneId": "LOOM_HALL",
+      "kind": "flat",
+      "rect": {
+        "x": 57,
+        "y": 60,
+        "w": 13,
+        "h": 12.5
+      },
+      "elevationM": 0
+    },
+    {
       "id": "SURFACE_NORTH_COURT",
       "zoneId": "NORTH_COURT",
       "kind": "flat",
@@ -859,6 +1379,54 @@
         "y": 62,
         "w": 12,
         "h": 18
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_ORANGE_GATE",
+      "zoneId": "ORANGE_GATE",
+      "kind": "flat",
+      "rect": {
+        "x": -5,
+        "y": 22,
+        "w": 8,
+        "h": 5
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_PALM_COURT",
+      "zoneId": "PALM_COURT",
+      "kind": "flat",
+      "rect": {
+        "x": -17,
+        "y": 51,
+        "w": 16,
+        "h": 24
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_PALM_NORTH",
+      "zoneId": "PALM_NORTH",
+      "kind": "flat",
+      "rect": {
+        "x": -1,
+        "y": 70,
+        "w": 4,
+        "h": 5
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_PALM_SOUTH",
+      "zoneId": "PALM_SOUTH",
+      "kind": "flat",
+      "rect": {
+        "x": -1,
+        "y": 51,
+        "w": 4,
+        "h": 5
       },
       "elevationM": 0
     },
@@ -895,6 +1463,18 @@
         "y": 10,
         "w": 7,
         "h": 20
+      },
+      "elevationM": 0
+    },
+    {
+      "id": "SURFACE_SOUK_ARCH",
+      "zoneId": "SOUK_ARCH",
+      "kind": "flat",
+      "rect": {
+        "x": 53,
+        "y": 33,
+        "w": 6,
+        "h": 5
       },
       "elevationM": 0
     },
@@ -1014,7 +1594,18 @@
         "NORTH_COURT",
         "LINK_EAST_MID",
         "LINK_EAST_UPPER",
-        "LINK_NORTH_EAST"
+        "LINK_NORTH_EAST",
+        "COPPER_WEST",
+        "COPPER_ROW",
+        "COPPER_EAST",
+        "INDIGO_GATE",
+        "INDIGO_YARD",
+        "SOUK_ARCH",
+        "DRYING_HALL",
+        "INDIGO_TURN",
+        "LOOM_ARCH",
+        "LOOM_HALL",
+        "LOOM_ENTRY"
       ],
       "cost": 1.05
     },
@@ -1045,7 +1636,15 @@
         "TEA_LANDING",
         "LINK_WEST_MID",
         "LINK_WEST_UPPER",
-        "LINK_NORTH_WEST"
+        "LINK_NORTH_WEST",
+        "ORANGE_GATE",
+        "BATH_STEPS",
+        "BATH_COURT",
+        "BATH_ENTRY",
+        "GARDEN_ARCH",
+        "PALM_COURT",
+        "PALM_SOUTH",
+        "PALM_NORTH"
       ],
       "cost": 1.05
     }
@@ -1202,6 +1801,136 @@
     {
       "fromZoneId": "LINK_EAST_UPPER",
       "toZoneId": "RUG_GATE",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "PALM_SOUTH",
+      "toZoneId": "SERVICE_NORTH",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "PALM_COURT",
+      "toZoneId": "PALM_SOUTH",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "PALM_NORTH",
+      "toZoneId": "SERVICE_NORTH",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "PALM_NORTH",
+      "toZoneId": "PALM_COURT",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "INDIGO_GATE",
+      "toZoneId": "DYERS_ALLEY",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "INDIGO_YARD",
+      "toZoneId": "INDIGO_GATE",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "DRYING_HALL",
+      "toZoneId": "INDIGO_YARD",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "INDIGO_TURN",
+      "toZoneId": "DYERS_DOGLEG",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "INDIGO_TURN",
+      "toZoneId": "DRYING_HALL",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "COPPER_WEST",
+      "toZoneId": "SPICE_STREET",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "COPPER_ROW",
+      "toZoneId": "COPPER_WEST",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "COPPER_EAST",
+      "toZoneId": "DYERS_ALLEY",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "COPPER_EAST",
+      "toZoneId": "COPPER_ROW",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "GARDEN_ARCH",
+      "toZoneId": "PALM_COURT",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "BATH_COURT",
+      "toZoneId": "GARDEN_ARCH",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "BATH_ENTRY",
+      "toZoneId": "CARAVAN_COURT",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "BATH_ENTRY",
+      "toZoneId": "BATH_COURT",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "BATH_STEPS",
+      "toZoneId": "BATH_COURT",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "ORANGE_GATE",
+      "toZoneId": "SERVICE_SOUTH",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "ORANGE_GATE",
+      "toZoneId": "BATH_STEPS",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "LOOM_ARCH",
+      "toZoneId": "INDIGO_TURN",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "LOOM_HALL",
+      "toZoneId": "LOOM_ARCH",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "LOOM_ENTRY",
+      "toZoneId": "NORTH_COURT",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "LOOM_ENTRY",
+      "toZoneId": "LOOM_HALL",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "SOUK_ARCH",
+      "toZoneId": "COVERED_SOUK",
+      "cost": 1
+    },
+    {
+      "fromZoneId": "SOUK_ARCH",
+      "toZoneId": "INDIGO_YARD",
       "cost": 1
     }
   ],
@@ -1388,8 +2117,8 @@
       "id": "FRONTAGE_CARAVAN_COURT_WEST",
       "zoneId": "CARAVAN_COURT",
       "face": "west",
-      "start": 0.08,
-      "end": 0.92,
+      "start": 0.08000000000000007,
+      "end": 0.4444444444444444,
       "districtId": "DISTRICT_CARAVAN",
       "facadeProfileId": "service_storage",
       "massingProfileId": "MASSING_LOW_MERCHANT",
@@ -1397,7 +2126,7 @@
         {
           "id": "BAY_NICHE_S",
           "moduleId": "blind_niche",
-          "along": 0.1369,
+          "along": 0.3155487804878044,
           "baseElevationM": 0.7,
           "datumId": "GROUND_HEAD_2.50",
           "columnId": "S_NICHE",
@@ -1406,46 +2135,19 @@
         {
           "id": "BAY_DOOR_S",
           "moduleId": "door_storage_heavy",
-          "along": 0.31845,
+          "along": 0.7339939024390246,
           "baseElevationM": 0,
           "datumId": "GROUND_HEAD_2.50",
           "columnId": "S_DOOR",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_NICHE_AXIS",
-          "moduleId": "blind_niche",
-          "along": 0.5,
-          "baseElevationM": 0.7,
-          "datumId": "GROUND_HEAD_2.50",
-          "columnId": "AXIS",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_DOOR_N",
-          "moduleId": "door_storage_heavy",
-          "along": 0.68155,
-          "baseElevationM": 0,
-          "datumId": "GROUND_HEAD_2.50",
-          "columnId": "N_DOOR",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_NICHE_N",
-          "moduleId": "blind_niche",
-          "along": 0.8631,
-          "baseElevationM": 0.7,
-          "datumId": "GROUND_HEAD_2.50",
-          "columnId": "N_NICHE",
           "layoutSource": "authored"
         }
       ],
       "layout": {
         "source": "authored",
         "rhythm": "authored",
-        "composition": "Niche, door, niche, door, niche march at one 1.545 m gap under one 2.5 m head: the two storage doors mirror about the court axis, a niche holds the axis and one closes each held corner.",
+        "composition": "The south store door and niche stand between the low cargo and the entrance to Bath Court.",
         "axisAlong": 0.5,
-        "cornerTreatment": "held",
+        "cornerTreatment": "open",
         "storyCount": 1,
         "edgeMarginM": 0.6,
         "groundHeadM": 2.5,
@@ -1458,43 +2160,37 @@
       "id": "FRONTAGE_COVERED_SOUK_EAST",
       "zoneId": "COVERED_SOUK",
       "face": "east",
-      "start": 0.08,
-      "end": 0.92,
+      "start": 0.375,
+      "end": 0.9199999999999999,
       "districtId": "DISTRICT_DYERS",
       "facadeProfileId": "covered_arcade_lime",
       "massingProfileId": "MASSING_LOW_MERCHANT",
       "bays": [
         {
-          "id": "GROUND_01",
-          "moduleId": "arch_arcade",
-          "along": 0.1413690476190476,
-          "baseElevationM": 0,
-          "datumId": "GROUND_HEAD_3.55",
-          "columnId": "COLUMN_01",
-          "layoutSource": "generated"
-        },
-        {
           "id": "GROUND_02",
           "moduleId": "arch_arcade",
-          "along": 0.5,
+          "along": 0.2293577981651376,
           "baseElevationM": 0,
           "datumId": "GROUND_HEAD_3.55",
           "columnId": "COLUMN_02",
-          "layoutSource": "generated"
+          "layoutSource": "authored"
         },
         {
           "id": "GROUND_03",
           "moduleId": "arch_arcade",
-          "along": 0.8586309523809523,
+          "along": 0.7821100917431193,
           "baseElevationM": 0,
           "datumId": "GROUND_HEAD_3.55",
           "columnId": "COLUMN_03",
-          "layoutSource": "generated"
+          "layoutSource": "authored"
         }
       ],
       "layout": {
-        "source": "generated",
-        "rhythm": "arcade",
+        "source": "authored",
+        "rhythm": "authored",
+        "composition": "The cloth booth and dye samples retain their arch centres north of Souk Arch.",
+        "axisAlong": 0.5,
+        "cornerTreatment": "open",
         "storyCount": 1,
         "edgeMarginM": 0.6,
         "groundHeadM": 3.55,
@@ -1634,8 +2330,8 @@
       "id": "FRONTAGE_DYERS_ALLEY_EAST",
       "zoneId": "DYERS_ALLEY",
       "face": "east",
-      "start": 0.08,
-      "end": 0.92,
+      "start": 0.07999999999999999,
+      "end": 0.5454545454545454,
       "districtId": "DISTRICT_DYERS",
       "facadeProfileId": "quiet_residential_niche_coverage_relief",
       "massingProfileId": "MASSING_FRONTAGE_RELIEF",
@@ -1643,7 +2339,7 @@
         {
           "id": "GROUND_01",
           "moduleId": "blind_niche",
-          "along": 0.060876623376623376,
+          "along": 0.10986328125,
           "baseElevationM": 1.5999999999999999,
           "datumId": "GROUND_HEAD_3.40",
           "columnId": "AXIS_1",
@@ -1652,37 +2348,19 @@
         {
           "id": "GROUND_02",
           "moduleId": "blind_niche",
-          "along": 0.3536255411255411,
+          "along": 0.6381835937500002,
           "baseElevationM": 1.5999999999999999,
           "datumId": "GROUND_HEAD_3.40",
           "columnId": "AXIS_2",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "GROUND_03",
-          "moduleId": "blind_niche",
-          "along": 0.6463744588744589,
-          "baseElevationM": 1.5999999999999999,
-          "datumId": "GROUND_HEAD_3.40",
-          "columnId": "AXIS_3",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "GROUND_04",
-          "moduleId": "blind_niche",
-          "along": 0.9391233766233766,
-          "baseElevationM": 1.5999999999999999,
-          "datumId": "GROUND_HEAD_3.40",
-          "columnId": "AXIS_4",
           "layoutSource": "authored"
         }
       ],
       "layout": {
         "source": "authored",
         "rhythm": "authored",
-        "composition": "Four complete high blind niches repeat between held corners, behind the existing edge-mounted drying racks.",
+        "composition": "Two high niches remain on the service wall south of Indigo Gate.",
         "axisAlong": 0.5,
-        "cornerTreatment": "held",
+        "cornerTreatment": "open",
         "storyCount": 1,
         "edgeMarginM": 0.6,
         "groundHeadM": 3.4,
@@ -1748,7 +2426,7 @@
       "zoneId": "DYERS_ALLEY",
       "face": "west",
       "start": 0.13636363636363635,
-      "end": 0.545,
+      "end": 0.2727272727272727,
       "districtId": "DISTRICT_DYERS",
       "facadeProfileId": "service_storage",
       "massingProfileId": "MASSING_MID_MIXED",
@@ -1756,7 +2434,7 @@
         {
           "id": "BAY_NICHE_S",
           "moduleId": "blind_niche",
-          "along": 0.2125,
+          "along": 0.6000000000000002,
           "baseElevationM": 0.7,
           "datumId": "GROUND_HEAD_2.50",
           "columnId": "S_NICHE",
@@ -1765,55 +2443,19 @@
         {
           "id": "BAY_VENT_S",
           "moduleId": "vent_service",
-          "along": 0.2125,
+          "along": 0.6000000000000002,
           "baseElevationM": 3.68,
           "datumId": "STORY_1_SILL_3.68",
           "columnId": "S_NICHE",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_CART_DOOR",
-          "moduleId": "door_storage_heavy",
-          "along": 0.5,
-          "baseElevationM": 0,
-          "datumId": "GROUND_HEAD_2.50",
-          "columnId": "AXIS",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_VENT_AXIS",
-          "moduleId": "vent_service",
-          "along": 0.5,
-          "baseElevationM": 3.68,
-          "datumId": "STORY_1_SILL_3.68",
-          "columnId": "AXIS",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_NICHE_N",
-          "moduleId": "blind_niche",
-          "along": 0.7875,
-          "baseElevationM": 0.7,
-          "datumId": "GROUND_HEAD_2.50",
-          "columnId": "N_NICHE",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_VENT_N",
-          "moduleId": "vent_service",
-          "along": 0.7875,
-          "baseElevationM": 3.68,
-          "datumId": "STORY_1_SILL_3.68",
-          "columnId": "N_NICHE",
           "layoutSource": "authored"
         }
       ],
       "layout": {
         "source": "authored",
         "rhythm": "authored",
-        "composition": "One cart door on the axis of the works between two blind niches at equal gaps under one head, a vent over each bay lighting the dye floor; the piers hold both corners.",
+        "composition": "One vent sits over the retained niche between the south link and Copper Passage.",
         "axisAlong": 0.5,
-        "cornerTreatment": "held",
+        "cornerTreatment": "open",
         "storyCount": 2,
         "edgeMarginM": 0.6,
         "groundHeadM": 2.5,
@@ -2129,8 +2771,8 @@
       "id": "FRONTAGE_NORTH_COURT_EAST_S",
       "zoneId": "NORTH_COURT",
       "face": "east",
-      "start": 0.08,
-      "end": 0.5,
+      "start": 0.07999999999999988,
+      "end": 0.2222222222222222,
       "districtId": "DISTRICT_DYERS",
       "facadeProfileId": "quiet_residential",
       "massingProfileId": "MASSING_FRONTAGE_RELIEF",
@@ -2138,37 +2780,19 @@
         {
           "id": "BAY_WINDOW_S",
           "moduleId": "window_dark_recess",
-          "along": 0.22487,
+          "along": 0.5000000000000004,
           "baseElevationM": 1,
           "datumId": "GROUND_HEAD_2.25",
           "columnId": "S_WINDOW",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_DOOR",
-          "moduleId": "door_residential_timber",
-          "along": 0.5,
-          "baseElevationM": 0,
-          "datumId": "GROUND_HEAD_2.25",
-          "columnId": "AXIS",
-          "layoutSource": "authored"
-        },
-        {
-          "id": "BAY_WINDOW_N",
-          "moduleId": "window_dark_recess",
-          "along": 0.77513,
-          "baseElevationM": 1,
-          "datumId": "GROUND_HEAD_2.25",
-          "columnId": "N_WINDOW",
           "layoutSource": "authored"
         }
       ],
       "layout": {
         "source": "authored",
         "rhythm": "authored",
-        "composition": "A door on the axis of the house with one dark-recess window mirrored each side, 1.25 m piers holding the corners; the limewash marks it as the older of the two houses.",
+        "composition": "One recessed window marks the narrow house return beside Loom Entry.",
         "axisAlong": 0.5,
-        "cornerTreatment": "held",
+        "cornerTreatment": "open",
         "storyCount": 1,
         "edgeMarginM": 0.6,
         "groundHeadM": 2.25,
@@ -2836,8 +3460,8 @@
       "id": "FRONTAGE_SPICE_STREET_EAST",
       "zoneId": "SPICE_STREET",
       "face": "east",
-      "start": 0.08,
-      "end": 0.92,
+      "start": 0.07999999999999997,
+      "end": 0.6666666666666666,
       "districtId": "DISTRICT_SPICE",
       "facadeProfileId": "quiet_residential_cut_stone",
       "massingProfileId": "MASSING_LOW_MERCHANT",
@@ -2845,52 +3469,37 @@
         {
           "id": "GROUND_01",
           "moduleId": "door_residential_timber",
-          "along": 0.0744047619047619,
+          "along": 0.10653409090909108,
           "baseElevationM": 0,
           "datumId": "GROUND_HEAD_2.25",
           "columnId": "COLUMN_01",
-          "layoutSource": "generated"
+          "layoutSource": "authored"
         },
         {
           "id": "GROUND_02",
           "moduleId": "blind_niche",
-          "along": 0.28720238095238093,
+          "along": 0.41122159090909083,
           "baseElevationM": 0.44999999999999996,
           "datumId": "GROUND_HEAD_2.25",
           "columnId": "COLUMN_02",
-          "layoutSource": "generated"
+          "layoutSource": "authored"
         },
         {
           "id": "GROUND_03",
           "moduleId": "door_residential_timber",
-          "along": 0.5,
+          "along": 0.7159090909090909,
           "baseElevationM": 0,
           "datumId": "GROUND_HEAD_2.25",
           "columnId": "COLUMN_03",
-          "layoutSource": "generated"
-        },
-        {
-          "id": "GROUND_04",
-          "moduleId": "door_residential_timber",
-          "along": 0.712797619047619,
-          "baseElevationM": 0,
-          "datumId": "GROUND_HEAD_2.25",
-          "columnId": "COLUMN_04",
-          "layoutSource": "generated"
-        },
-        {
-          "id": "GROUND_05",
-          "moduleId": "blind_niche",
-          "along": 0.9255952380952381,
-          "baseElevationM": 0.44999999999999996,
-          "datumId": "GROUND_HEAD_2.25",
-          "columnId": "COLUMN_05",
-          "layoutSource": "generated"
+          "layoutSource": "authored"
         }
       ],
       "layout": {
-        "source": "generated",
-        "rhythm": "residential_dense",
+        "source": "authored",
+        "rhythm": "authored",
+        "composition": "Two timber doors enclose a niche south of Copper Passage.",
+        "axisAlong": 0.5,
+        "cornerTreatment": "open",
         "storyCount": 1,
         "edgeMarginM": 0.6,
         "groundHeadM": 2.25,
@@ -3232,10 +3841,82 @@
     }
   ],
   "frontageCoverage": {
-    "totalFaceCount": 100,
+    "totalFaceCount": 176,
     "frontageFaceCount": 26,
-    "exemptionFaceCount": 74,
+    "exemptionFaceCount": 150,
     "exemptions": [
+      {
+        "zoneId": "BATH_COURT",
+        "face": "east",
+        "reason": "system_articulated_boundary",
+        "note": "5 m open to Bath Entry. 12 m of Bath Court wall finished by the district architecture."
+      },
+      {
+        "zoneId": "BATH_COURT",
+        "face": "north",
+        "reason": "system_articulated_boundary",
+        "note": "6 m open to Garden Arch. 7 m of Bath Court wall finished by the district architecture."
+      },
+      {
+        "zoneId": "BATH_COURT",
+        "face": "south",
+        "reason": "system_articulated_boundary",
+        "note": "6 m open to Bath Approach. 7 m of Bath Court wall finished by the district architecture."
+      },
+      {
+        "zoneId": "BATH_COURT",
+        "face": "west",
+        "reason": "system_articulated_boundary",
+        "note": "17 m of Bath Court wall finished by the district architecture."
+      },
+      {
+        "zoneId": "BATH_ENTRY",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Caravan Court."
+      },
+      {
+        "zoneId": "BATH_ENTRY",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "5 m of Bath Entry wall forming the passage return."
+      },
+      {
+        "zoneId": "BATH_ENTRY",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "5 m of Bath Entry wall forming the passage return."
+      },
+      {
+        "zoneId": "BATH_ENTRY",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Bath Court."
+      },
+      {
+        "zoneId": "BATH_STEPS",
+        "face": "east",
+        "reason": "short_wall_return",
+        "note": "5 m open to Orange Gate. 1 m of Bath Approach wall forming the passage return."
+      },
+      {
+        "zoneId": "BATH_STEPS",
+        "face": "north",
+        "reason": "open_traversal_face",
+        "note": "6 m open to Bath Court."
+      },
+      {
+        "zoneId": "BATH_STEPS",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "6 m of Bath Approach wall forming the passage return."
+      },
+      {
+        "zoneId": "BATH_STEPS",
+        "face": "west",
+        "reason": "architectural_cut_edge",
+        "note": "6 m of Bath Approach wall forming the passage return."
+      },
       {
         "zoneId": "CARAVAN_COURT",
         "face": "north",
@@ -3249,10 +3930,106 @@
         "note": "The 5.00m supported run on the 12.00m south edge frames an authored connector cut and is not a served facade plane."
       },
       {
+        "zoneId": "COPPER_EAST",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "4 m open to Dyers Alley."
+      },
+      {
+        "zoneId": "COPPER_EAST",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of Copper Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "COPPER_EAST",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of Copper Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "COPPER_EAST",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "4 m open to Copper Passage."
+      },
+      {
+        "zoneId": "COPPER_ROW",
+        "face": "east",
+        "reason": "architectural_cut_edge",
+        "note": "4 m open to Copper Arch. 10 m of Copper Passage wall forming the passage return."
+      },
+      {
+        "zoneId": "COPPER_ROW",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of Copper Passage wall forming the passage return."
+      },
+      {
+        "zoneId": "COPPER_ROW",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of Copper Passage wall forming the passage return."
+      },
+      {
+        "zoneId": "COPPER_ROW",
+        "face": "west",
+        "reason": "architectural_cut_edge",
+        "note": "4 m open to Spice Arch. 10 m of Copper Passage wall forming the passage return."
+      },
+      {
+        "zoneId": "COPPER_WEST",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "4 m open to Copper Passage."
+      },
+      {
+        "zoneId": "COPPER_WEST",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "5 m of Spice Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "COPPER_WEST",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "5 m of Spice Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "COPPER_WEST",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "4 m open to Spice Street."
+      },
+      {
         "zoneId": "COVERED_SOUK",
         "face": "north",
         "reason": "system_articulated_boundary",
         "note": "The 5.00m north wall is articulated by the covered-souk structural arcade; another frontage would duplicate render geometry."
+      },
+      {
+        "zoneId": "DRYING_HALL",
+        "face": "east",
+        "reason": "system_articulated_boundary",
+        "note": "15 m of Drying Hall wall finished by the district architecture."
+      },
+      {
+        "zoneId": "DRYING_HALL",
+        "face": "north",
+        "reason": "system_articulated_boundary",
+        "note": "6 m of Drying Hall wall finished by the district architecture."
+      },
+      {
+        "zoneId": "DRYING_HALL",
+        "face": "south",
+        "reason": "open_traversal_face",
+        "note": "6 m open to Indigo Yard."
+      },
+      {
+        "zoneId": "DRYING_HALL",
+        "face": "west",
+        "reason": "system_articulated_boundary",
+        "note": "5 m open to Indigo Turn. 10 m of Drying Hall wall finished by the district architecture."
       },
       {
         "zoneId": "DYERS_ALLEY",
@@ -3269,8 +4046,8 @@
       {
         "zoneId": "DYERS_DOGLEG",
         "face": "east",
-        "reason": "system_articulated_boundary",
-        "note": "The 14.00m east wall is articulated by the Dyers Dogleg east identity plane; another frontage would duplicate render geometry."
+        "reason": "architectural_cut_edge",
+        "note": "Indigo Turn opens 5 m of the 14 m dogleg wall."
       },
       {
         "zoneId": "DYERS_DOGLEG",
@@ -3301,6 +4078,102 @@
         "face": "south",
         "reason": "architectural_cut_edge",
         "note": "The 4.00m supported run on the 16.00m south edge frames authored connector cuts and is not a served facade plane."
+      },
+      {
+        "zoneId": "GARDEN_ARCH",
+        "face": "east",
+        "reason": "system_articulated_boundary",
+        "note": "6 m of Garden Arch wall finished by the district architecture."
+      },
+      {
+        "zoneId": "GARDEN_ARCH",
+        "face": "north",
+        "reason": "open_traversal_face",
+        "note": "6 m open to Palm Court."
+      },
+      {
+        "zoneId": "GARDEN_ARCH",
+        "face": "south",
+        "reason": "open_traversal_face",
+        "note": "6 m open to Bath Court."
+      },
+      {
+        "zoneId": "GARDEN_ARCH",
+        "face": "west",
+        "reason": "system_articulated_boundary",
+        "note": "6 m of Garden Arch wall finished by the district architecture."
+      },
+      {
+        "zoneId": "INDIGO_GATE",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Indigo Yard."
+      },
+      {
+        "zoneId": "INDIGO_GATE",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "6 m of Indigo Gate wall forming the passage return."
+      },
+      {
+        "zoneId": "INDIGO_GATE",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "6 m of Indigo Gate wall forming the passage return."
+      },
+      {
+        "zoneId": "INDIGO_GATE",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Dyers Alley."
+      },
+      {
+        "zoneId": "INDIGO_TURN",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Drying Hall."
+      },
+      {
+        "zoneId": "INDIGO_TURN",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "6 m open to Loom Arch. 4 m of Indigo Turn wall forming the passage return."
+      },
+      {
+        "zoneId": "INDIGO_TURN",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "10 m of Indigo Turn wall forming the passage return."
+      },
+      {
+        "zoneId": "INDIGO_TURN",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Dyers Dogleg."
+      },
+      {
+        "zoneId": "INDIGO_YARD",
+        "face": "east",
+        "reason": "system_articulated_boundary",
+        "note": "20 m of Indigo Yard wall finished by the district architecture."
+      },
+      {
+        "zoneId": "INDIGO_YARD",
+        "face": "north",
+        "reason": "system_articulated_boundary",
+        "note": "6 m open to Drying Hall. 8 m of Indigo Yard wall finished by the district architecture."
+      },
+      {
+        "zoneId": "INDIGO_YARD",
+        "face": "south",
+        "reason": "system_articulated_boundary",
+        "note": "14 m of Indigo Yard wall finished by the district architecture."
+      },
+      {
+        "zoneId": "INDIGO_YARD",
+        "face": "west",
+        "reason": "system_articulated_boundary",
+        "note": "5 m open to Indigo Gate. 5 m open to Souk Arch. 10 m of Indigo Yard wall finished by the district architecture."
       },
       {
         "zoneId": "LINK_EAST_MID",
@@ -3483,6 +4356,174 @@
         "note": "No collision-wall span exists on the 4.50m west edge; the full face remains an authored traversal opening."
       },
       {
+        "zoneId": "LOOM_ARCH",
+        "face": "east",
+        "reason": "system_articulated_boundary",
+        "note": "5 m of Loom Arch wall finished by the district architecture."
+      },
+      {
+        "zoneId": "LOOM_ARCH",
+        "face": "north",
+        "reason": "open_traversal_face",
+        "note": "6 m open to Loom Hall."
+      },
+      {
+        "zoneId": "LOOM_ARCH",
+        "face": "south",
+        "reason": "open_traversal_face",
+        "note": "6 m open to Indigo Turn."
+      },
+      {
+        "zoneId": "LOOM_ARCH",
+        "face": "west",
+        "reason": "system_articulated_boundary",
+        "note": "5 m of Loom Arch wall finished by the district architecture."
+      },
+      {
+        "zoneId": "LOOM_ENTRY",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "4 m open to Loom Hall."
+      },
+      {
+        "zoneId": "LOOM_ENTRY",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of Loom Entry wall forming the passage return."
+      },
+      {
+        "zoneId": "LOOM_ENTRY",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of Loom Entry wall forming the passage return."
+      },
+      {
+        "zoneId": "LOOM_ENTRY",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "4 m open to North Court."
+      },
+      {
+        "zoneId": "LOOM_HALL",
+        "face": "east",
+        "reason": "system_articulated_boundary",
+        "note": "12.5 m of Loom Hall wall finished by the district architecture."
+      },
+      {
+        "zoneId": "LOOM_HALL",
+        "face": "north",
+        "reason": "system_articulated_boundary",
+        "note": "13 m of Loom Hall wall finished by the district architecture."
+      },
+      {
+        "zoneId": "LOOM_HALL",
+        "face": "south",
+        "reason": "system_articulated_boundary",
+        "note": "6 m open to Loom Arch. 7 m of Loom Hall wall finished by the district architecture."
+      },
+      {
+        "zoneId": "LOOM_HALL",
+        "face": "west",
+        "reason": "system_articulated_boundary",
+        "note": "4 m open to Loom Entry. 8.5 m of Loom Hall wall finished by the district architecture."
+      },
+      {
+        "zoneId": "ORANGE_GATE",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Service South."
+      },
+      {
+        "zoneId": "ORANGE_GATE",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "8 m of Orange Gate wall forming the passage return."
+      },
+      {
+        "zoneId": "ORANGE_GATE",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "8 m of Orange Gate wall forming the passage return."
+      },
+      {
+        "zoneId": "ORANGE_GATE",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Bath Approach."
+      },
+      {
+        "zoneId": "PALM_COURT",
+        "face": "east",
+        "reason": "system_articulated_boundary",
+        "note": "5 m open to South Palm Arch. 5 m open to North Palm Arch. 14 m of Palm Court wall finished by the district architecture."
+      },
+      {
+        "zoneId": "PALM_COURT",
+        "face": "north",
+        "reason": "system_articulated_boundary",
+        "note": "16 m of Palm Court wall finished by the district architecture."
+      },
+      {
+        "zoneId": "PALM_COURT",
+        "face": "south",
+        "reason": "system_articulated_boundary",
+        "note": "6 m open to Garden Arch. 10 m of Palm Court wall finished by the district architecture."
+      },
+      {
+        "zoneId": "PALM_COURT",
+        "face": "west",
+        "reason": "system_articulated_boundary",
+        "note": "24 m of Palm Court wall finished by the district architecture."
+      },
+      {
+        "zoneId": "PALM_NORTH",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Service North."
+      },
+      {
+        "zoneId": "PALM_NORTH",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of North Palm Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "PALM_NORTH",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of North Palm Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "PALM_NORTH",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Palm Court."
+      },
+      {
+        "zoneId": "PALM_SOUTH",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Service North."
+      },
+      {
+        "zoneId": "PALM_SOUTH",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of South Palm Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "PALM_SOUTH",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "4 m of South Palm Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "PALM_SOUTH",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Palm Court."
+      },
+      {
         "zoneId": "RUG_GATE",
         "face": "north",
         "reason": "open_traversal_face",
@@ -3509,8 +4550,8 @@
       {
         "zoneId": "SERVICE_NORTH",
         "face": "west",
-        "reason": "sealed_perimeter",
-        "note": "The 32.00m west wall is the deliberately sealed outer service perimeter."
+        "reason": "architectural_cut_edge",
+        "note": "Two 5 m arches lead into Palm Court along the 32 m service wall."
       },
       {
         "zoneId": "SERVICE_SOUTH",
@@ -3527,8 +4568,32 @@
       {
         "zoneId": "SERVICE_SOUTH",
         "face": "west",
-        "reason": "sealed_perimeter",
-        "note": "The 20.00m west wall is the deliberately sealed outer service perimeter."
+        "reason": "architectural_cut_edge",
+        "note": "Orange Gate opens 5 m of the 20 m service wall."
+      },
+      {
+        "zoneId": "SOUK_ARCH",
+        "face": "east",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Indigo Yard."
+      },
+      {
+        "zoneId": "SOUK_ARCH",
+        "face": "north",
+        "reason": "architectural_cut_edge",
+        "note": "6 m of Souk Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "SOUK_ARCH",
+        "face": "south",
+        "reason": "architectural_cut_edge",
+        "note": "6 m of Souk Arch wall forming the passage return."
+      },
+      {
+        "zoneId": "SOUK_ARCH",
+        "face": "west",
+        "reason": "open_traversal_face",
+        "note": "5 m open to Covered Dyers Souk."
       },
       {
         "zoneId": "SPAWN_A_COURTYARD",
@@ -4869,34 +5934,6 @@
       }
     },
     {
-      "id": "ARCH_FRONTAGE_CARAVAN_COURT_WEST_BAY_DOOR_N",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_CARAVAN_COURT_WEST",
-      "zoneId": "CARAVAN_COURT",
-      "districtId": "DISTRICT_CARAVAN",
-      "face": "west",
-      "profileId": "service_storage",
-      "moduleId": "door_storage_heavy",
-      "moduleKind": "door",
-      "openingType": "door_void",
-      "datumId": "GROUND_HEAD_2.50",
-      "columnId": "N_DOOR",
-      "layoutSource": "authored",
-      "center": {
-        "x": 3.125,
-        "y": 41.745036,
-        "z": 1.25
-      },
-      "sizeM": {
-        "width": 1.35,
-        "depth": 0.25,
-        "height": 2.5
-      },
-      "yawDeg": 90,
-      "materialSlot": "timber",
-      "collisionOpening": false
-    },
-    {
       "id": "ARCH_FRONTAGE_CARAVAN_COURT_WEST_BAY_DOOR_S",
       "kind": "facade_module",
       "frontageId": "FRONTAGE_CARAVAN_COURT_WEST",
@@ -4912,7 +5949,7 @@
       "layoutSource": "authored",
       "center": {
         "x": 3.125,
-        "y": 36.254964,
+        "y": 36.255,
         "z": 1.25
       },
       "sizeM": {
@@ -4922,62 +5959,6 @@
       },
       "yawDeg": 90,
       "materialSlot": "timber",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_CARAVAN_COURT_WEST_BAY_NICHE_AXIS",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_CARAVAN_COURT_WEST",
-      "zoneId": "CARAVAN_COURT",
-      "districtId": "DISTRICT_CARAVAN",
-      "face": "west",
-      "profileId": "service_storage",
-      "moduleId": "blind_niche",
-      "moduleKind": "blind_niche",
-      "openingType": "recess",
-      "datumId": "GROUND_HEAD_2.50",
-      "columnId": "AXIS",
-      "layoutSource": "authored",
-      "center": {
-        "x": 3.09,
-        "y": 39,
-        "z": 1.6
-      },
-      "sizeM": {
-        "width": 1.05,
-        "depth": 0.18,
-        "height": 1.8
-      },
-      "yawDeg": 90,
-      "materialSlot": "wall",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_CARAVAN_COURT_WEST_BAY_NICHE_N",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_CARAVAN_COURT_WEST",
-      "zoneId": "CARAVAN_COURT",
-      "districtId": "DISTRICT_CARAVAN",
-      "face": "west",
-      "profileId": "service_storage",
-      "moduleId": "blind_niche",
-      "moduleKind": "blind_niche",
-      "openingType": "recess",
-      "datumId": "GROUND_HEAD_2.50",
-      "columnId": "N_NICHE",
-      "layoutSource": "authored",
-      "center": {
-        "x": 3.09,
-        "y": 44.490072,
-        "z": 1.6
-      },
-      "sizeM": {
-        "width": 1.05,
-        "depth": 0.18,
-        "height": 1.8
-      },
-      "yawDeg": 90,
-      "materialSlot": "wall",
       "collisionOpening": false
     },
     {
@@ -4996,7 +5977,7 @@
       "layoutSource": "authored",
       "center": {
         "x": 3.09,
-        "y": 33.509928,
+        "y": 33.51,
         "z": 1.6
       },
       "sizeM": {
@@ -5019,11 +6000,11 @@
       "massingProfileId": "MASSING_LOW_MERCHANT",
       "center": {
         "x": 0.8999999999999999,
-        "y": 39,
+        "y": 34.72,
         "z": 2.25
       },
       "sizeM": {
-        "width": 15.120000000000001,
+        "width": 6.559999999999999,
         "depth": 4.2,
         "height": 4.5
       },
@@ -5045,34 +6026,6 @@
       }
     },
     {
-      "id": "ARCH_FRONTAGE_COVERED_SOUK_EAST_GROUND_01",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_COVERED_SOUK_EAST",
-      "zoneId": "COVERED_SOUK",
-      "districtId": "DISTRICT_DYERS",
-      "face": "east",
-      "profileId": "covered_arcade_lime",
-      "moduleId": "arch_arcade",
-      "moduleKind": "arch",
-      "openingType": "arch_void",
-      "datumId": "GROUND_HEAD_3.55",
-      "columnId": "COLUMN_01",
-      "layoutSource": "generated",
-      "center": {
-        "x": 52.79,
-        "y": 35.18,
-        "z": 1.775
-      },
-      "sizeM": {
-        "width": 2.6,
-        "depth": 0.42,
-        "height": 3.55
-      },
-      "yawDeg": 270,
-      "materialSlot": "trim",
-      "collisionOpening": false
-    },
-    {
       "id": "ARCH_FRONTAGE_COVERED_SOUK_EAST_GROUND_02",
       "kind": "facade_module",
       "frontageId": "FRONTAGE_COVERED_SOUK_EAST",
@@ -5085,7 +6038,7 @@
       "openingType": "arch_void",
       "datumId": "GROUND_HEAD_3.55",
       "columnId": "COLUMN_02",
-      "layoutSource": "generated",
+      "layoutSource": "authored",
       "center": {
         "x": 52.79,
         "y": 40,
@@ -5113,7 +6066,7 @@
       "openingType": "arch_void",
       "datumId": "GROUND_HEAD_3.55",
       "columnId": "COLUMN_03",
-      "layoutSource": "generated",
+      "layoutSource": "authored",
       "center": {
         "x": 52.79,
         "y": 44.82,
@@ -5139,11 +6092,11 @@
       "massingProfileId": "MASSING_LOW_MERCHANT",
       "center": {
         "x": 55.1,
-        "y": 40,
+        "y": 42.36,
         "z": 2.25
       },
       "sizeM": {
-        "width": 13.440000000000001,
+        "width": 8.719999999999999,
         "depth": 4.2,
         "height": 4.5
       },
@@ -5497,62 +6450,6 @@
       "collisionOpening": false
     },
     {
-      "id": "ARCH_FRONTAGE_DYERS_ALLEY_EAST_GROUND_03",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_DYERS_ALLEY_EAST",
-      "zoneId": "DYERS_ALLEY",
-      "districtId": "DISTRICT_DYERS",
-      "face": "east",
-      "profileId": "quiet_residential_niche_coverage_relief",
-      "moduleId": "blind_niche",
-      "moduleKind": "blind_niche",
-      "openingType": "recess",
-      "datumId": "GROUND_HEAD_3.40",
-      "columnId": "AXIS_3",
-      "layoutSource": "authored",
-      "center": {
-        "x": 52.91,
-        "y": 23.705,
-        "z": 2.5
-      },
-      "sizeM": {
-        "width": 1.05,
-        "depth": 0.18,
-        "height": 1.8
-      },
-      "yawDeg": 270,
-      "materialSlot": "wall",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_DYERS_ALLEY_EAST_GROUND_04",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_DYERS_ALLEY_EAST",
-      "zoneId": "DYERS_ALLEY",
-      "districtId": "DISTRICT_DYERS",
-      "face": "east",
-      "profileId": "quiet_residential_niche_coverage_relief",
-      "moduleId": "blind_niche",
-      "moduleKind": "blind_niche",
-      "openingType": "recess",
-      "datumId": "GROUND_HEAD_3.40",
-      "columnId": "AXIS_4",
-      "layoutSource": "authored",
-      "center": {
-        "x": 52.91,
-        "y": 29.115000000000002,
-        "z": 2.5
-      },
-      "sizeM": {
-        "width": 1.05,
-        "depth": 0.18,
-        "height": 1.8
-      },
-      "yawDeg": 270,
-      "materialSlot": "wall",
-      "collisionOpening": false
-    },
-    {
       "id": "ARCH_FRONTAGE_DYERS_ALLEY_EAST_MASSING",
       "kind": "massing",
       "frontageId": "FRONTAGE_DYERS_ALLEY_EAST",
@@ -5563,11 +6460,11 @@
       "massingProfileId": "MASSING_FRONTAGE_RELIEF",
       "center": {
         "x": 53.48,
-        "y": 21,
+        "y": 16.880000000000003,
         "z": 2.45
       },
       "sizeM": {
-        "width": 18.48,
+        "width": 10.24,
         "depth": 0.96,
         "height": 4.9
       },
@@ -5709,62 +6606,6 @@
       }
     },
     {
-      "id": "ARCH_FRONTAGE_DYERS_ALLEY_WEST_S_BAY_CART_DOOR",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_DYERS_ALLEY_WEST_S",
-      "zoneId": "DYERS_ALLEY",
-      "districtId": "DISTRICT_DYERS",
-      "face": "west",
-      "profileId": "service_storage",
-      "moduleId": "door_storage_heavy",
-      "moduleKind": "door",
-      "openingType": "door_void",
-      "datumId": "GROUND_HEAD_2.50",
-      "columnId": "AXIS",
-      "layoutSource": "authored",
-      "center": {
-        "x": 46.125,
-        "y": 17.495,
-        "z": 1.25
-      },
-      "sizeM": {
-        "width": 1.35,
-        "depth": 0.25,
-        "height": 2.5
-      },
-      "yawDeg": 90,
-      "materialSlot": "timber",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_DYERS_ALLEY_WEST_S_BAY_NICHE_N",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_DYERS_ALLEY_WEST_S",
-      "zoneId": "DYERS_ALLEY",
-      "districtId": "DISTRICT_DYERS",
-      "face": "west",
-      "profileId": "service_storage",
-      "moduleId": "blind_niche",
-      "moduleKind": "blind_niche",
-      "openingType": "recess",
-      "datumId": "GROUND_HEAD_2.50",
-      "columnId": "N_NICHE",
-      "layoutSource": "authored",
-      "center": {
-        "x": 46.09,
-        "y": 20.079625,
-        "z": 1.6
-      },
-      "sizeM": {
-        "width": 1.05,
-        "depth": 0.18,
-        "height": 1.8
-      },
-      "yawDeg": 90,
-      "materialSlot": "wall",
-      "collisionOpening": false
-    },
-    {
       "id": "ARCH_FRONTAGE_DYERS_ALLEY_WEST_S_BAY_NICHE_S",
       "kind": "facade_module",
       "frontageId": "FRONTAGE_DYERS_ALLEY_WEST_S",
@@ -5780,7 +6621,7 @@
       "layoutSource": "authored",
       "center": {
         "x": 46.09,
-        "y": 14.910375,
+        "y": 14.8,
         "z": 1.6
       },
       "sizeM": {
@@ -5790,62 +6631,6 @@
       },
       "yawDeg": 90,
       "materialSlot": "wall",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_DYERS_ALLEY_WEST_S_BAY_VENT_AXIS",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_DYERS_ALLEY_WEST_S",
-      "zoneId": "DYERS_ALLEY",
-      "districtId": "DISTRICT_DYERS",
-      "face": "west",
-      "profileId": "service_storage",
-      "moduleId": "vent_service",
-      "moduleKind": "vent",
-      "openingType": "recess",
-      "datumId": "STORY_1_SILL_3.68",
-      "columnId": "AXIS",
-      "layoutSource": "authored",
-      "center": {
-        "x": 46.09,
-        "y": 17.495,
-        "z": 3.92
-      },
-      "sizeM": {
-        "width": 0.58,
-        "depth": 0.18,
-        "height": 0.48
-      },
-      "yawDeg": 90,
-      "materialSlot": "metal",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_DYERS_ALLEY_WEST_S_BAY_VENT_N",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_DYERS_ALLEY_WEST_S",
-      "zoneId": "DYERS_ALLEY",
-      "districtId": "DISTRICT_DYERS",
-      "face": "west",
-      "profileId": "service_storage",
-      "moduleId": "vent_service",
-      "moduleKind": "vent",
-      "openingType": "recess",
-      "datumId": "STORY_1_SILL_3.68",
-      "columnId": "N_NICHE",
-      "layoutSource": "authored",
-      "center": {
-        "x": 46.09,
-        "y": 20.079625,
-        "z": 3.92
-      },
-      "sizeM": {
-        "width": 0.58,
-        "depth": 0.18,
-        "height": 0.48
-      },
-      "yawDeg": 90,
-      "materialSlot": "metal",
       "collisionOpening": false
     },
     {
@@ -5864,7 +6649,7 @@
       "layoutSource": "authored",
       "center": {
         "x": 46.09,
-        "y": 14.910375,
+        "y": 14.8,
         "z": 3.92
       },
       "sizeM": {
@@ -5887,11 +6672,11 @@
       "massingProfileId": "MASSING_MID_MIXED",
       "center": {
         "x": 43.6,
-        "y": 17.495,
+        "y": 14.5,
         "z": 3.5
       },
       "sizeM": {
-        "width": 8.990000000000002,
+        "width": 3,
         "depth": 4.8,
         "height": 7
       },
@@ -6557,62 +7342,6 @@
       }
     },
     {
-      "id": "ARCH_FRONTAGE_NORTH_COURT_EAST_S_BAY_DOOR",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_NORTH_COURT_EAST_S",
-      "zoneId": "NORTH_COURT",
-      "districtId": "DISTRICT_DYERS",
-      "face": "east",
-      "profileId": "quiet_residential",
-      "moduleId": "door_residential_timber",
-      "moduleKind": "door",
-      "openingType": "door_void",
-      "datumId": "GROUND_HEAD_2.25",
-      "columnId": "AXIS",
-      "layoutSource": "authored",
-      "center": {
-        "x": 52.9,
-        "y": 67.22,
-        "z": 1.125
-      },
-      "sizeM": {
-        "width": 1.05,
-        "depth": 0.2,
-        "height": 2.25
-      },
-      "yawDeg": 270,
-      "materialSlot": "timber",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_NORTH_COURT_EAST_S_BAY_WINDOW_N",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_NORTH_COURT_EAST_S",
-      "zoneId": "NORTH_COURT",
-      "districtId": "DISTRICT_DYERS",
-      "face": "east",
-      "profileId": "quiet_residential",
-      "moduleId": "window_dark_recess",
-      "moduleKind": "window",
-      "openingType": "window_void",
-      "datumId": "GROUND_HEAD_2.25",
-      "columnId": "N_WINDOW",
-      "layoutSource": "authored",
-      "center": {
-        "x": 52.86,
-        "y": 69.2999828,
-        "z": 1.625
-      },
-      "sizeM": {
-        "width": 0.9,
-        "depth": 0.28,
-        "height": 1.25
-      },
-      "yawDeg": 270,
-      "materialSlot": "metal",
-      "collisionOpening": false
-    },
-    {
       "id": "ARCH_FRONTAGE_NORTH_COURT_EAST_S_BAY_WINDOW_S",
       "kind": "facade_module",
       "frontageId": "FRONTAGE_NORTH_COURT_EAST_S",
@@ -6628,7 +7357,7 @@
       "layoutSource": "authored",
       "center": {
         "x": 52.86,
-        "y": 65.1400172,
+        "y": 64.72,
         "z": 1.625
       },
       "sizeM": {
@@ -6651,11 +7380,11 @@
       "massingProfileId": "MASSING_FRONTAGE_RELIEF",
       "center": {
         "x": 53.48,
-        "y": 67.22,
+        "y": 64.72,
         "z": 2.45
       },
       "sizeM": {
-        "width": 7.56,
+        "width": 2.560000000000002,
         "depth": 0.96,
         "height": 4.9
       },
@@ -8097,7 +8826,7 @@
       "openingType": "door_void",
       "datumId": "GROUND_HEAD_2.25",
       "columnId": "COLUMN_01",
-      "layoutSource": "generated",
+      "layoutSource": "authored",
       "center": {
         "x": 32.9,
         "y": 16.565,
@@ -8125,7 +8854,7 @@
       "openingType": "recess",
       "datumId": "GROUND_HEAD_2.25",
       "columnId": "COLUMN_02",
-      "layoutSource": "generated",
+      "layoutSource": "authored",
       "center": {
         "x": 32.91,
         "y": 19.7825,
@@ -8153,7 +8882,7 @@
       "openingType": "door_void",
       "datumId": "GROUND_HEAD_2.25",
       "columnId": "COLUMN_03",
-      "layoutSource": "generated",
+      "layoutSource": "authored",
       "center": {
         "x": 32.9,
         "y": 23,
@@ -8166,62 +8895,6 @@
       },
       "yawDeg": 270,
       "materialSlot": "timber",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_SPICE_STREET_EAST_GROUND_04",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_SPICE_STREET_EAST",
-      "zoneId": "SPICE_STREET",
-      "districtId": "DISTRICT_SPICE",
-      "face": "east",
-      "profileId": "quiet_residential_cut_stone",
-      "moduleId": "door_residential_timber",
-      "moduleKind": "door",
-      "openingType": "door_void",
-      "datumId": "GROUND_HEAD_2.25",
-      "columnId": "COLUMN_04",
-      "layoutSource": "generated",
-      "center": {
-        "x": 32.9,
-        "y": 26.2175,
-        "z": 1.125
-      },
-      "sizeM": {
-        "width": 1.05,
-        "depth": 0.2,
-        "height": 2.25
-      },
-      "yawDeg": 270,
-      "materialSlot": "timber",
-      "collisionOpening": false
-    },
-    {
-      "id": "ARCH_FRONTAGE_SPICE_STREET_EAST_GROUND_05",
-      "kind": "facade_module",
-      "frontageId": "FRONTAGE_SPICE_STREET_EAST",
-      "zoneId": "SPICE_STREET",
-      "districtId": "DISTRICT_SPICE",
-      "face": "east",
-      "profileId": "quiet_residential_cut_stone",
-      "moduleId": "blind_niche",
-      "moduleKind": "blind_niche",
-      "openingType": "recess",
-      "datumId": "GROUND_HEAD_2.25",
-      "columnId": "COLUMN_05",
-      "layoutSource": "generated",
-      "center": {
-        "x": 32.91,
-        "y": 29.435000000000002,
-        "z": 1.35
-      },
-      "sizeM": {
-        "width": 1.05,
-        "depth": 0.18,
-        "height": 1.8
-      },
-      "yawDeg": 270,
-      "materialSlot": "wall",
       "collisionOpening": false
     },
     {
@@ -8235,11 +8908,11 @@
       "massingProfileId": "MASSING_LOW_MERCHANT",
       "center": {
         "x": 35.1,
-        "y": 23,
+        "y": 20.72,
         "z": 2.25
       },
       "sizeM": {
-        "width": 15.120000000000001,
+        "width": 10.56,
         "depth": 4.2,
         "height": 4.5
       },
@@ -10649,9 +11322,9 @@
       },
       "yawDeg": 270,
       "frontageId": "FRONTAGE_SPICE_STREET_EAST",
-      "along": 0.5,
+      "along": 0.7159090909090909,
       "servedBayId": "GROUND_03",
-      "notes": "Spice spill centered on dense-rhythm residential door bay GROUND_03 with clear edge margins."
+      "notes": "Spice spill at the last door before Copper Passage."
     },
     {
       "id": "B4_SPICE_W_CRATES_GROUND_04",
@@ -10734,14 +11407,14 @@
       "zone": "SPICE_STREET",
       "pos": {
         "x": 31.94,
-        "y": 26.2175,
+        "y": 16.565,
         "z": 0
       },
       "yawDeg": 270,
       "frontageId": "FRONTAGE_SPICE_STREET_EAST",
-      "along": 0.7127976190476191,
-      "servedBayId": "GROUND_04",
-      "notes": "B.PL16 varied spice stock centered on dense-rhythm residential door GROUND_04 inside the east edge band."
+      "along": 0.10653409090909108,
+      "servedBayId": "GROUND_01",
+      "notes": "Spice stock at the south door, clear of Copper Passage."
     },
     {
       "id": "BPL16_SPICE_W_STOCK_GROUND_02",
@@ -10774,6 +11447,20 @@
       "notes": "B.PL16 edge-biased textile stall centered on west arcade opening GROUND_04; the six-metre lane remains clear."
     },
     {
+      "id": "COVER_BATH_BASIN",
+      "type": "cover_cluster",
+      "zone": "BATH_COURT",
+      "pos": {
+        "x": -10.5,
+        "y": 35.5,
+        "z": 0
+      },
+      "yawDeg": 0,
+      "widthM": 3,
+      "heightM": 0.83,
+      "notes": "Octagonal ablution basin at the west side of the bathhouse."
+    },
+    {
       "id": "COVER_CARAVAN_01",
       "type": "cover_cluster",
       "zone": "CARAVAN_COURT",
@@ -10786,6 +11473,20 @@
       "widthM": 1.8,
       "heightM": 1.25,
       "notes": "Cargo stack at the west edge."
+    },
+    {
+      "id": "COVER_DYE_VATS",
+      "type": "cover_cluster",
+      "zone": "INDIGO_YARD",
+      "pos": {
+        "x": 63,
+        "y": 29,
+        "z": 0
+      },
+      "yawDeg": 0,
+      "widthM": 3,
+      "heightM": 0.9,
+      "notes": "Paired dye vats in the yard between the two west gates."
     },
     {
       "id": "COVER_DYERS_01",
@@ -10816,6 +11517,34 @@
       "notes": "Crate cluster breaks the diagonal sightline."
     },
     {
+      "id": "COVER_INDIGO_RETURN",
+      "type": "cover_cluster",
+      "zone": "INDIGO_YARD",
+      "pos": {
+        "x": 71.25,
+        "y": 35,
+        "z": 0
+      },
+      "yawDeg": 0,
+      "widthM": 3.5,
+      "heightM": 1.4,
+      "notes": "Short masonry return at the east edge of the yard."
+    },
+    {
+      "id": "COVER_LOOM_RACK",
+      "type": "cover_cluster",
+      "zone": "LOOM_HALL",
+      "pos": {
+        "x": 65,
+        "y": 65.5,
+        "z": 0
+      },
+      "yawDeg": 0,
+      "widthM": 2,
+      "heightM": 1.6,
+      "notes": "Freestanding loom dividing the weaving room."
+    },
+    {
       "id": "COVER_NORTH_01",
       "type": "cover_cluster",
       "zone": "NORTH_COURT",
@@ -10828,6 +11557,20 @@
       "widthM": 2.1,
       "heightM": 1.25,
       "notes": "Merchant crates obscure the cross-link sightline."
+    },
+    {
+      "id": "COVER_PALM_BED",
+      "type": "cover_cluster",
+      "zone": "PALM_COURT",
+      "pos": {
+        "x": -9.25,
+        "y": 63,
+        "z": 0
+      },
+      "yawDeg": 0,
+      "widthM": 3.5,
+      "heightM": 0.86,
+      "notes": "Long planted stone bed separating the two paths beside the palms."
     },
     {
       "id": "COVER_RUG_01",
@@ -10898,7 +11641,7 @@
       "widthM": 1.7,
       "heightM": 2.8,
       "frontageId": "FRONTAGE_COVERED_SOUK_EAST",
-      "along": 0.5,
+      "along": 0.2293577981651376,
       "servedBayId": "GROUND_02",
       "notes": "Stable frontage-relative merchant bay."
     },
@@ -10915,7 +11658,7 @@
       "widthM": 2.2,
       "heightM": 0.76,
       "frontageId": "FRONTAGE_COVERED_SOUK_EAST",
-      "along": 0.8586309523809523,
+      "along": 0.7821100917431193,
       "servedBayId": "GROUND_03",
       "notes": "B18 north cabinet solid height above the 0.14 m threshold; collider follows PLACE_B18_DYE_COUNTER. North-only alignment authorized by the user; all other collision anchors retained."
     },
@@ -11047,6 +11790,105 @@
       "widthM": 2.2,
       "heightM": 2.4,
       "notes": "Tea service landmark on the shared elevated route."
+    },
+    {
+      "id": "NAV_BATH_COURT",
+      "type": "open_node",
+      "zone": "BATH_COURT",
+      "pos": {
+        "x": -6,
+        "y": 36.5,
+        "z": 0
+      },
+      "notes": "Keep the north and east exits visible past the basin."
+    },
+    {
+      "id": "NAV_COVER_BATH_BASIN",
+      "type": "open_node",
+      "zone": "BATH_COURT",
+      "pos": {
+        "x": -7.8,
+        "y": 35.5,
+        "z": 0
+      },
+      "notes": "Hold beside the east face of the basin."
+    },
+    {
+      "id": "NAV_COVER_DYE_VATS",
+      "type": "open_node",
+      "zone": "INDIGO_YARD",
+      "pos": {
+        "x": 65.8,
+        "y": 29,
+        "z": 0
+      },
+      "notes": "Hold on the east side of the vats."
+    },
+    {
+      "id": "NAV_COVER_INDIGO_RETURN",
+      "type": "open_node",
+      "zone": "INDIGO_YARD",
+      "pos": {
+        "x": 68.2,
+        "y": 35,
+        "z": 0
+      },
+      "notes": "Hold west of the masonry return."
+    },
+    {
+      "id": "NAV_COVER_LOOM_RACK",
+      "type": "open_node",
+      "zone": "LOOM_HALL",
+      "pos": {
+        "x": 62.8,
+        "y": 65.5,
+        "z": 0
+      },
+      "notes": "Stand clear of the west beam of the loom."
+    },
+    {
+      "id": "NAV_COVER_PALM_BED",
+      "type": "open_node",
+      "zone": "PALM_COURT",
+      "pos": {
+        "x": -6.3,
+        "y": 60,
+        "z": 0
+      },
+      "notes": "Hold at the south palm outside the planter."
+    },
+    {
+      "id": "NAV_INDIGO_YARD",
+      "type": "open_node",
+      "zone": "INDIGO_YARD",
+      "pos": {
+        "x": 69.25,
+        "y": 27.7,
+        "z": 0
+      },
+      "notes": "Keep a clear diagonal to both exits on either side of the vats."
+    },
+    {
+      "id": "NAV_LOOM_HALL",
+      "type": "open_node",
+      "zone": "LOOM_HALL",
+      "pos": {
+        "x": 61.4,
+        "y": 66.25,
+        "z": 0
+      },
+      "notes": "Turn toward the north exit on the west side of the loom."
+    },
+    {
+      "id": "NAV_PALM_COURT",
+      "type": "open_node",
+      "zone": "PALM_COURT",
+      "pos": {
+        "x": -5,
+        "y": 63,
+        "z": 0
+      },
+      "notes": "Route through the open east path between the two arches."
     },
     {
       "id": "OPEN_CARAVAN_CENTER",

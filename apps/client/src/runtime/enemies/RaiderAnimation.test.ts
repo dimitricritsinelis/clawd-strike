@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  AnimationClip, Bone, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, Skeleton,
+  AnimationClip, Bone, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, Ray, Skeleton,
   SkinnedMesh, Texture, Uint16BufferAttribute, Vector3, type Object3D,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -43,6 +43,22 @@ test("raider direction follows movement relative to aim, including diagonal stri
       assert.ok(Math.abs(motion.right - right!) < 1e-10);
       assert.ok(Math.abs(motion.phase * (forward! > 0 ? 1.35 : 1.1) * motion.forwardWeight - .11 * Math.abs(forward!)) < 1e-10);
       assert.ok(Math.abs(motion.phase * .6 * motion.sideWeight - .11 * Math.abs(right!)) < 1e-10);
+    }
+  }
+});
+
+test("diagonal cadence stays between forward and lateral cadence at equal ground speed", () => {
+  for (const speed of [1.1, 2, 3.75]) {
+    const cycles = (angle: number) => {
+      const motion = new RaiderMotion();
+      motion.update(new Vector3(), 0, .1, true);
+      motion.update(new Vector3(Math.sin(angle), 0, -Math.cos(angle)).multiplyScalar(.1 * speed), 0, .1, true);
+      return motion.phase;
+    };
+    const forward = cycles(0), lateral = cycles(Math.PI / 2);
+    for (const angle of [Math.PI / 4, -Math.PI / 4, Math.PI / 3, -Math.PI / 3]) {
+      const diagonal = cycles(angle);
+      assert.ok(forward < diagonal && diagonal < lateral, JSON.stringify({ speed, angle, forward, diagonal, lateral }));
     }
   }
 });
@@ -153,12 +169,41 @@ function worldUp(object: Object3D): Vector3 {
   return new Vector3(0, 1, 0).applyQuaternion(object.getWorldQuaternion(new Quaternion()));
 }
 
-test("the installed rig transfers weight through both elbows without losing hand contact", async () => {
+async function loadRaider() {
   stubCanvasDocument();
   const bytes = readFileSync(new URL("../../../public/assets/models/characters/enemy_raider_next/raider.glb", import.meta.url));
   // Parse the shipping skeleton, skin and clips without a browser image decoder.
   const loader = new GLTFLoader().register(() => ({ name: "HeadlessTextures", loadTexture: async () => new Texture() }));
-  const { scene, animations } = await loader.parseAsync(Uint8Array.from(bytes).buffer, "");
+  return loader.parseAsync(Uint8Array.from(bytes).buffer, "");
+}
+
+test("all exported Raider cycles close without a one-frame hitch at the seam", async () => {
+  const { animations } = await loadRaider();
+  assert.deepEqual(animations.map(clip => clip.name).sort(), [...CLIP_NAMES].sort());
+  for (const clip of animations) {
+    for (const track of clip.tracks) {
+      const { values, times } = track;
+      const size = track.getValueSize();
+      const delta = (i: number, j: number) => {
+        if (track.name.endsWith(".quaternion")) {
+          const q = (key: number) => new Quaternion().fromArray(values, key * size).normalize();
+          return q(i).angleTo(q(j));
+        }
+        const p = (key: number) => new Vector3().fromArray(values, key * size);
+        return p(i).distanceTo(p(j));
+      };
+      const last = times.length - 1;
+      const label = clip.name + " " + track.name;
+      assert.ok(delta(0, last) < .00001, label + " has different endpoints");
+      if (track.name === "Pelvis.position" && last > 1) {
+        assert.ok(Math.max(delta(0, 1), delta(last - 1, last)) < .012, label + " jumps beside the seam");
+      }
+    }
+  }
+});
+
+test("the installed rig transfers weight through both elbows without losing hand contact", async () => {
+  const { scene, animations } = await loadRaider();
   const root = new Group();
   root.rotation.y = Math.PI / 2;
   root.add(scene);
@@ -187,6 +232,118 @@ test("the installed rig transfers weight through both elbows without losing hand
     assert.ok(contacts >= 3, "footfalls survive transitions out of idle");
   }
   animation.dispose();
+});
+
+test("a sidestep banks the boots, carries the pack and casts a separate moving contact per foot", async () => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  const foot = scene.getObjectByName("Foot_R")!;
+  const pack = scene.getObjectByName("Pack")!;
+  const shadows = ["Raider_ContactShadow", "Raider_ContactShadow_L"].map(name => scene.getObjectByName(name)!);
+  const startPack = pack.quaternion.clone();
+  const startFoot = foot.getWorldQuaternion(new Quaternion());
+  let peakBank = 0, packTravel = 0, widest = 0;
+  for (let i = 0; i < 180; i++) {
+    root.position.x = 1.1 * i / 60;
+    animation.update(root.position, 0, 1 / 60, true);
+    if (i < 30) continue;
+    const ankles = ["R", "L"].map(side => scene.getObjectByName("Foot_" + side)!.getWorldPosition(new Vector3()));
+    widest = Math.max(widest, ankles[0]!.x - ankles[1]!.x);
+    peakBank = Math.max(peakBank, foot.getWorldQuaternion(new Quaternion()).angleTo(startFoot));
+    packTravel = Math.max(packTravel, pack.quaternion.angleTo(startPack));
+    shadows.forEach((shadow, index) => {
+      const at = shadow.getWorldPosition(new Vector3());
+      assert.ok(Math.abs(at.x - ankles[index]!.x) < .005 && at.y < .01 && at.y > 0);
+    });
+  }
+  assert.ok(widest < .78 && widest > .45, `ankle separation ${widest}`);
+  assert.ok(peakBank > .15 && peakBank < .5, `boot rotation ${peakBank}`);
+  assert.ok(packTravel > .02 && packTravel < .12, `pack rotation ${packTravel}`);
+  animation.die(1, 0, false);
+  assert.ok(shadows.every(shadow => !shadow.visible));
+  animation.dispose();
+  assert.ok(shadows.every(shadow => !shadow.parent));
+});
+
+test("the barrel tracks height and heading and drops on patrol with a permanent support grip", async () => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  const heading = 1.2;
+  root.rotation.y = heading + Math.PI / 2;
+  root.position.set(-4, 1.4, 9);
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  const muzzle = scene.getObjectByName("MuzzleSocket")!;
+  const hand = () => muzzle.worldToLocal(scene.getObjectByName("Hand_L")!.getWorldPosition(new Vector3()));
+  const rest = hand();
+  const direction = () => new Vector3(1, 0, 0).applyQuaternion(muzzle.getWorldQuaternion(new Quaternion()));
+  const pose = { engaged: true, aimPitch: 0, aimYaw: 0, distance: 5 };
+  const tick = () => animation.update(root.position, heading, 1 / 60, true, undefined, 5, pose);
+  const settle = () => { for (let i = 0; i < 60; i++) tick(); };
+  for (const [pitch, yaw] of [[0,0], [.22,.3], [-.18,-.24]] as const) {
+    pose.aimPitch = pitch;
+    pose.aimYaw = yaw;
+    settle();
+    const target = new Vector3(-Math.sin(heading+yaw), Math.tan(pitch), -Math.cos(heading+yaw))
+      .multiplyScalar(pose.distance).add(root.position);
+    target.y += 1.5;
+    const bore = new Ray(muzzle.getWorldPosition(new Vector3()), direction());
+    assert.ok(bore.distanceToPoint(target) < .1, `barrel missed by ${bore.distanceToPoint(target)}`);
+    assert.ok(hand().distanceTo(rest) < .001);
+  }
+  pose.engaged = false;
+  settle();
+  assert.ok(direction().y < -.15);
+  for (let i = 0; i < 120; i++) {
+    tick();
+    assert.ok(hand().distanceTo(rest) < .001);
+  }
+  pose.engaged = true;
+  pose.aimPitch = pose.aimYaw = 0;
+  settle();
+  assert.ok(hand().distanceTo(rest) < .001 && Math.abs(direction().y) < .05);
+  animation.dispose();
+});
+
+test("rifle, barrel and both grips stay aligned as the shoulders turn and absorb bursts", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const barrel = scene.getObjectByName("MuzzleSocket")!;
+  const chest = scene.getObjectByName("Chest")!;
+  const gun = scene.getObjectByName("Raider_Rifle")!;
+  assert.equal(scene.getObjectByName("Raider_Magazine"), undefined);
+  assert.equal(scene.getObjectByName("Raider_Spent"), undefined);
+  const relative = (node: Object3D) => barrel.worldToLocal(node.getWorldPosition(new Vector3()));
+  const held = [gun, scene.getObjectByName("Hand_R")!, scene.getObjectByName("Hand_L")!];
+  const rest = held.map(relative);
+  const rifleAxis = () => chest.getWorldQuaternion(new Quaternion()).invert().multiply(barrel.getWorldQuaternion(new Quaternion()));
+  const neutral = rifleAxis();
+  for (const hz of [30, 60, 120]) {
+    animation.reset();
+    let peak = 0;
+    for (let frame = 0; frame <= hz * 3; frame++) {
+      const s = frame / hz;
+      root.position.set(Math.sin(s*4) * .6, 0, -s * 1.7);
+      const yaw = .45 * Math.sin(s * 4);
+      root.rotation.y = yaw + Math.PI / 2;
+      if (frame % Math.round(hz / 8) === 0) animation.shoot();
+      const pose = { engaged: s < 2, aimPitch: .32 * Math.sin(s*4), aimYaw: .45 * Math.cos(s*4), distance: 5 };
+      animation.update(root.position, yaw, 1 / hz, true, undefined, 5, pose);
+      held.forEach((node, i) => {
+        const error = relative(node).distanceTo(rest[i]!);
+        assert.ok(error < .001, `${node.name} missed grip at ${hz} Hz, ${frame} by ${error} m`);
+      });
+      if (s < 2) peak = Math.max(peak, rifleAxis().angleTo(neutral));
+    }
+    assert.ok(peak > .045 && peak < .22, `independent shoulder movement ${peak}`);
+  }
 });
 
 test("flinch spring peaks at 1 about 40 ms after a kick and is under 3% by 0.3 s", () => {

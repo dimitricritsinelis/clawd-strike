@@ -30,19 +30,23 @@ For input changes, use `pnpm test:e2e:pointer-lock` and check movement, look and
 
 ## Map and visual checks
 
+Run `pnpm capture:details FOUNTAIN_COURT` from the repository root for street and close-up views. Supply one or more zone IDs or omit them to cover all 44 zones. The [detail script](../apps/client/scripts/capture-bazaar-details.mjs) uses the project QA texture profile, boots its own local server and writes review images under `artifacts/bazaar-details/`. It verifies the player reached the intended zone. These diagnostic views supplement the authored shot inventory. They cannot grant visual approval. [Detail review](map.md#detail-review)
+
 Run `pnpm map:check` after map, placement or protected gameplay edits. It regenerates runtime maps, compares protected inputs with the task baseline or HEAD and checks placement clearance. A protected path causes a nonzero exit even if geometry matches. Inspect each diff and the [generated map](map.md). Report intentional edits and verify affected behavior. Never rebaseline to clear the report. `pnpm check:maps` only verifies freshness.
 
 | Scope | Check |
 |---|---|
 | One path | `BAZAAR_ROUTE=main-a-to-b pnpm test:e2e:traversal:focused` |
 | One view | `SHOT_IDS=SHOT_03_FOUNTAIN_COURT pnpm capture:shots` |
-| Whole map | `pnpm test:e2e:traversal` runs all 12 routes. Use `test:e2e:traversal:blockout` to diagnose geometry. `pnpm capture:shots` captures all review views. |
+| Whole map | `pnpm test:e2e:traversal` runs all 18 routes, including three Garden Circuit paths in both directions. Use `test:e2e:traversal:blockout` to diagnose geometry. `pnpm capture:shots` captures all review views. |
 | Full visual review | `pnpm qa:completion` checks three routes, camera coverage, asset readiness and performance. Compare relevant desktop and mobile frames or motion. |
 | Extended release rehearsal | `pnpm qa:release` combines map freshness, non-browser tests, traversal, completion QA, bot smoke and build. |
 
 `pnpm smoke:bots` keeps screenshots, observations and a report in `artifacts/playwright/`. It saves a full trace on failure. Set `CAPTURE_TRACE=1` to keep one on success.
 
 Run `smoke:headshot-kill-perf`, `smoke:orb-scaling-perf` or `smoke:wave-ammo-reset` with `pnpm --filter @clawd-strike/client <command>` against dev port 5174. For `smoke:loading-screen-perf`, build first and run `pnpm --filter @clawd-strike/client preview --port 4174`.
+
+For startup changes, run `pnpm test:e2e lobby-preparation.spec.ts human-boot-gate.spec.ts runtime-boot.spec.ts`. Compare a fresh direct start, a short menu visit and waiting for a fully prepared lobby. In automated Chrome, add `?bootGate=1` to exercise the same graphics preparation as a human. Measure from submission to the overlay disappearing separately from the five-second countdown. Verify full-quality views and moving frame times with the same viewport, device pixel ratio, seed and graphics profile.
 
 ## Real PostgreSQL integration
 

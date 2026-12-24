@@ -7,6 +7,7 @@ import type {
 } from "./loading-screen/types";
 import type { RuntimeWarmupAssets } from "./runtime/warmup";
 import type { RuntimeHandle } from "./runtime/bootstrap";
+import { shouldSpeculate } from "./runtime/bootstrap/speculation";
 import { parseAutoStartSelection } from "./runtime/utils/UrlParams";
 
 const creditsLink = document.querySelector<HTMLAnchorElement>("#credits-link");
@@ -30,9 +31,9 @@ let runtimeBootPromise: Promise<void> | null = null;
 let warmupPromise: Promise<RuntimeWarmupAssets | null> | null = null;
 let launchState: LaunchState = "idle";
 
-function startWarmup(): Promise<RuntimeWarmupAssets | null> {
+function startWarmup(requested: boolean): Promise<RuntimeWarmupAssets | null> {
   return warmupPromise ??= import("./runtime/warmup")
-    .then((module) => module.warmupRuntimeAssets())
+    .then(module => module.warmupRuntimeAssets({ requested }))
     .catch((error: unknown) => {
       console.warn("[runtime] visible-asset warmup failed", error);
       return null;
@@ -40,7 +41,69 @@ function startWarmup(): Promise<RuntimeWarmupAssets | null> {
 }
 
 const autoStartResolution = parseAutoStartSelection(window.location.search);
-let runtimeLaunchSelection: RuntimeLaunchSelection | null = autoStartResolution.runtimeLaunchSelection;
+const { runtimeLaunchSelection } = autoStartResolution;
+const search = new URLSearchParams(location.search);
+const autoMode = runtimeLaunchSelection?.mode ?? autoStartResolution.initialNameEntry?.mode;
+let menuMode = autoMode ?? (search.get("mode") === "agent" ? "agent" : "human");
+let preparation: ReturnType<typeof prepareHuman> | null = null;
+let previousCleanup: Promise<unknown> = Promise.resolve();
+
+async function loadRuntime(mode: RuntimeLaunchSelection["mode"], player: Promise<string>, signal?: AbortSignal) {
+  const [{ bootstrapRuntime }, assets] = await Promise.all([
+    import("./runtime/bootstrap"),
+    startWarmup(true),
+    previousCleanup,
+  ]);
+  // An abandoned preparation that never claimed the assets leaves them
+  // available to the next mode. Only one renderer may own them at a time.
+  signal?.throwIfAborted();
+  warmupPromise = null;
+  return bootstrapRuntime({
+    controlMode: mode,
+    player,
+    ...(signal ? { signal } : {}),
+    warmup: assets,
+  });
+}
+
+function prepareHuman() {
+  const controller = new AbortController();
+  let commit!: (name: string) => void;
+  const player = new Promise<string>(resolve => { commit = resolve; });
+  const result = loadRuntime("human", player, controller.signal);
+  // Background failures must never lock the menu. Submission starts a
+  // fresh attempt if preparation failed before the player confirmed.
+  void result.catch(error => {
+    if (controller.signal.aborted || preparation?.result !== result) return;
+    preparation = null;
+    console.warn("[runtime] background preparation failed", error);
+  });
+  return { result, commit, controller };
+}
+
+function cancelPreparation() {
+  if (!preparation) return;
+  const pending = preparation;
+  preparation = null;
+  pending.controller.abort();
+  pending.commit("");
+  previousCleanup = pending.result.then(handle => handle.teardown(), () => {});
+}
+
+function prepareIfUseful() {
+  if (menuMode !== "human" || runtimeLaunchSelection || launchState !== "idle"
+    || search.has("qa") || search.has("qaProfile") || search.has("shot") || !shouldSpeculate()) return;
+  preparation ??= prepareHuman();
+}
+
+window.addEventListener("pagehide", () => {
+  cancelPreparation();
+  const unclaimed = warmupPromise;
+  warmupPromise = null;
+  if (unclaimed) void unclaimed.then(async assets => {
+    if (assets) (await import("./runtime/warmup")).disposeWarmupAssets(assets);
+  });
+}, { once: true });
 
 function getOverlayElement(): HTMLElement | null {
   const overlay = document.querySelector<HTMLElement>("#overlay");
@@ -83,8 +146,9 @@ async function revealRuntime(handle: RuntimeHandle): Promise<void> {
   }
 
   overlay.style.pointerEvents = "none";
-  runtimeRoot.style.transition = `opacity ${REVEAL_DURATION_MS}ms ease`;
-  overlay.style.transition = `opacity ${REVEAL_DURATION_MS}ms ease`;
+  // Fade only the foreground so the black page never shows between layers.
+  const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (animate) overlay.style.transition = `opacity ${REVEAL_DURATION_MS}ms ease`;
 
   runtimeRoot.style.opacity = "1";
   overlay.style.opacity = "0";
@@ -92,45 +156,36 @@ async function revealRuntime(handle: RuntimeHandle): Promise<void> {
   // uploads can delay both callbacks on heavy scenes, but readiness and agent
   // control must remain bounded and observable.
   handle.activate();
-  await waitForRevealTransition(overlay);
+  if (animate) await waitForRevealTransition(overlay);
 
   overlay.style.display = "none";
   overlay.setAttribute("aria-hidden", "true");
   overlay.style.opacity = "";
   overlay.style.transition = "";
   overlay.style.pointerEvents = "";
-  runtimeRoot.style.transition = "";
 
   loadingHandle?.teardown();
   loadingHandle = null;
   launchState = "active";
 }
 
-async function transitionToGame(selection?: RuntimeLaunchSelection): Promise<void> {
+async function transitionToGame(selection: RuntimeLaunchSelection): Promise<void> {
   if (runtimeHandle) return;
   if (runtimeBootPromise) return runtimeBootPromise;
 
-  if (selection) {
-    runtimeLaunchSelection = {
-      mode: selection.mode,
-      playerName: selection.playerName,
-    };
-  }
   launchState = "warming";
   loadingHandle?.setTransitioning(true);
 
   runtimeBootPromise = (async () => {
-    const { bootstrapRuntime } = await import("./runtime/bootstrap");
-    const warmup = await startWarmup();
-    // Every launch owns its warmed resources, including failures before reveal.
-    warmupPromise = null;
-    runtimeHandle = await bootstrapRuntime({
-      ...(runtimeLaunchSelection && {
-        controlMode: runtimeLaunchSelection.mode,
-        playerName: runtimeLaunchSelection.playerName,
-      }),
-      warmup,
-    });
+    if (selection.mode === "agent") cancelPreparation();
+    const pending = preparation;
+    preparation = null;
+    if (pending) {
+      pending.commit(selection.playerName);
+      runtimeHandle = await pending.result;
+    } else {
+      runtimeHandle = await loadRuntime(selection.mode, Promise.resolve(selection.playerName));
+    }
     console.info("[runtime:boot] bootstrap resolved; beginning reveal");
     await revealRuntime(runtimeHandle);
   })().catch((error: unknown) => {
@@ -156,9 +211,23 @@ async function transitionToGame(selection?: RuntimeLaunchSelection): Promise<voi
 }
 
 loadingHandle = bootstrapLoadingScreen({
-  initialNameEntry: autoStartResolution.initialNameEntry,
+  initialNameEntry: autoStartResolution.initialNameEntry ?? runtimeLaunchSelection,
   handoff: {
-    onLoadingReady: startWarmup,
+    onLoadingReady: () => {
+      // An invalid agent link is a correction prompt. Avoid starting model
+      // decodes that will be interrupted when the caller fixes the URL.
+      if (autoStartResolution.initialNameEntry?.mode === "agent") return;
+      if (shouldSpeculate() || runtimeLaunchSelection) void startWarmup(!!runtimeLaunchSelection);
+    },
+    onMenuReady: () => {
+      // Let the lobby paint before starting graphics work on desktop and touch.
+      requestAnimationFrame(() => requestAnimationFrame(prepareIfUseful));
+    },
+    onPreviewMode: mode => {
+      menuMode = mode;
+      if (mode === "agent") cancelPreparation();
+      else prepareIfUseful();
+    },
     transitionToGame,
   },
 });

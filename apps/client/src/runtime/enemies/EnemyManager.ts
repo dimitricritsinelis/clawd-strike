@@ -3,7 +3,10 @@ import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import { clamp01 } from "../utils/math";
 import { Mesh, PerspectiveCamera, Raycaster, Scene, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { computeListenerSpatial, type WeaponAudio } from "../audio/WeaponAudio";
+import { computeListenerSpatial, type EnemyAk47ShotOptions, type WeaponAudio } from "../audio/WeaponAudio";
+import { RaiderCallsigns } from "./RaiderCallsigns";
+import { RaiderFormation } from "./RaiderFormation";
+import { EnemyCalls } from "./EnemyCalls";
 import type {
   RuntimeAnchorsSpec,
   RuntimeAuthoredSpawn,
@@ -38,6 +41,7 @@ import {
   type EnemyShotImpact,
   type EnemyTarget,
 } from "./EnemyController";
+import type { EnemyNameplate } from "./EnemyNameplate";
 import { EnemyVisual, type EnemyVisualHitReaction } from "./EnemyVisual";
 import {
   buildTacticalGraph,
@@ -55,6 +59,11 @@ const FIXED_SPAWN_JITTER_M = 1.5;
 const ADAPTIVE_SPAWN_JITTER_M = 0.75;
 const SCORE_IMPROVEMENT_THRESHOLD = 0.75;
 const LONG_SIGHT_OVERWATCH_RANGE_M = 18;
+const FINAL_SEARCH_COUNT = 3;
+const CONTACT_LIFETIME_S = 8;
+const FOOTSTEP_LIFETIME_S = 3;
+const RADIO_INTERVAL_S = 0.35;
+const HELD_POSITION_S = 1.25;
 const HUNT_MIN_OVERWATCH_RANGE_M = 1.8;
 const ADAPTIVE_RESPAWN_DISTANCE_FLOORS_M = [26, 24, 22, 20, 18] as const;
 const ADAPTIVE_RESPAWN_EMERGENCY_DISTANCE_M = 0;
@@ -114,17 +123,18 @@ export type VisibleTarget = {
   pitchOffsetDeg: number;
 };
 
+// Stable IDs seed movement, formations and voices independently of display names.
 const ENEMY_SPAWN_CONFIG = [
-  { name: "Ghost", x: 4.75, z: 20 },
-  { name: "Viper", x: 45.25, z: 20 },
-  { name: "Wolf", x: 27, z: 41 },
-  { name: "Raven", x: 4.75, z: 45 },
-  { name: "Hawk", x: 45.25, z: 45 },
-  { name: "Cobra", x: 25, z: 59 },
-  { name: "Panther", x: 4.75, z: 60 },
-  { name: "Fox", x: 45.25, z: 60 },
-  { name: "Eagle", x: 25, z: 75 },
-  { name: "Lynx", x: 20, z: 75 },
+  { id: "enemy_ghost", x: 4.75, z: 20 },
+  { id: "enemy_viper", x: 45.25, z: 20 },
+  { id: "enemy_wolf", x: 27, z: 41 },
+  { id: "enemy_raven", x: 4.75, z: 45 },
+  { id: "enemy_hawk", x: 45.25, z: 45 },
+  { id: "enemy_cobra", x: 25, z: 59 },
+  { id: "enemy_panther", x: 4.75, z: 60 },
+  { id: "enemy_fox", x: 45.25, z: 60 },
+  { id: "enemy_eagle", x: 25, z: 75 },
+  { id: "enemy_lynx", x: 20, z: 75 },
 ] as const;
 
 const ROLE_TEMPLATE: readonly EnemyRole[] = [
@@ -155,6 +165,7 @@ type BlackboardContact = {
   y: number;
   z: number;
   timeS: number;
+  observedSinceS?: number;
   zoneId: string | null;
   lane: TacticalLane;
   radiusM: number;
@@ -197,7 +208,6 @@ type PressureProfile = {
   sharedTrust: number;
   collapseWeight: number;
   commitScale: number;
-  certaintyFloor: number;
   radioDelayScale: number;
   overdueCollapseS: number;
   searchRadiusBonusM: number;
@@ -295,10 +305,7 @@ type RespawnPhase = {
 type SearchPhase = "caution" | "probe" | "sweep" | "collapse" | "pinch";
 
 type SearchBelief = {
-  zoneId: string;
-  lane: TacticalLane;
-  x: number;
-  z: number;
+  destination: TacticalNode;
   score: number;
   reason: string;
   phase: SearchPhase;
@@ -310,12 +317,14 @@ type ZoneSearchState = {
   belief: number;
   reason: string;
   lastClearedAtS: number | null;
-  lastAssignedAtS: number | null;
-  lastAssignedEnemyId: string | null;
 };
 
 type SquadTask = {
   enemyId: string;
+  untilS: number;
+  arrivedAtS?: number;
+  entryId?: string;
+  advancing?: boolean;
   kind: "hold" | "clear" | "contain" | "flank";
   zoneId: string;
   lane: TacticalLane;
@@ -347,36 +356,7 @@ export type EnemyKillCallback = (
   isHeadshot: boolean,
   deathPos: { x: number; y: number; z: number },
   enemyIndex: number,
-  isWaveClosingKill: boolean,
 ) => void;
-
-export type EnemyDeathCallbackBatch = Readonly<{
-  newlyDeadIndices: readonly number[];
-  waveClosingKillIndex: number | null;
-}>;
-
-export function resolveEnemyDeathCallbackBatch(
-  controllers: readonly Pick<EnemyController, "isDead">[],
-  previouslyReportedIndices: ReadonlySet<number>,
-): EnemyDeathCallbackBatch {
-  const newlyDeadIndices: number[] = [];
-  let allDead = controllers.length > 0;
-
-  for (let index = 0; index < controllers.length; index += 1) {
-    const dead = controllers[index]!.isDead();
-    allDead = allDead && dead;
-    if (dead && !previouslyReportedIndices.has(index)) {
-      newlyDeadIndices.push(index);
-    }
-  }
-
-  return {
-    newlyDeadIndices,
-    waveClosingKillIndex: allDead && newlyDeadIndices.length > 0
-      ? newlyDeadIndices[newlyDeadIndices.length - 1]!
-      : null,
-  };
-}
 
 /**
  * Render-only reaction for a hit: the bullet's own horizontal direction when
@@ -547,6 +527,7 @@ export class EnemyManager {
   private visuals: EnemyVisual[] = [];
   private readonly nextFootstepAtS = new Float64Array(ENEMIES_PER_WAVE);
   private nameplatesVisible = true;
+  private readonly labels: EnemyNameplate[] = [];
   private visualsVisible = true;
   private readonly publicTargetIds = new WeakMap<EnemyController, string>();
   private nextPublicTargetId = 1;
@@ -619,7 +600,22 @@ export class EnemyManager {
 
   setNameplatesVisible(visible: boolean): void {
     this.nameplatesVisible = visible;
-    for (const visual of this.visuals) visual.setNameVisible(visible);
+    if (!visible) for (const visual of this.visuals) visual.nameSprite.visible = false;
+  }
+
+  layoutNameplates(camera: PerspectiveCamera, viewportHeight: number): void {
+    if (!this.nameplatesVisible || !this.visualsVisible) return;
+    camera.updateMatrixWorld();
+    const labels = this.labels;
+    labels.length = 0;
+    for (let i = 0; i < this.visuals.length; i++) {
+      const label = this.visuals[i]!.nameSprite;
+      if (this.controllers[i]!.isDead()) label.visible = false;
+      else if (label.projectLabel(camera, viewportHeight)) labels.push(label);
+    }
+    // Nearer raiders get first choice of a full name. Keep every V.
+    labels.sort((a, b) => a.depth - b.depth);
+    for (const label of labels) label.place(labels, viewportHeight * camera.aspect);
   }
 
   setVisualsVisible(visible: boolean): void {
@@ -627,6 +623,10 @@ export class EnemyManager {
     for (const visual of this.visuals) visual.setRenderVisible(visible);
   }
   private weaponAudio: WeaponAudio | null = null;
+  private enemyCalls = new EnemyCalls();
+  private readonly callsigns = new RaiderCallsigns();
+  private readonly formation = new RaiderFormation();
+  private readonly audioLosScratch = createLineOfSightScratch();
   /** Main camera used to pan enemy gunshots; null keeps them centred. */
   private audioListener: { matrixWorld: { elements: ArrayLike<number> } } | null = null;
   private onEnemyKilled: EnemyKillCallback | null = null;
@@ -638,10 +638,13 @@ export class EnemyManager {
   private worldCollidersRef: WorldColliders | null = null;
   private onNewWave: ((wave: number) => void) | null = null;
   private tacticalGraph: TacticalGraph | null = null;
+  private calloutMap: RuntimeBlockoutSpec | null = null;
   private authoredEnemySpawns: RuntimeAuthoredSpawn[] = [];
   private tacticalMapId = "bazaar-map";
   private lastSpawnTelemetry: EnemySpawnTelemetry | null = null;
   private searchPhase: SearchPhase = "caution";
+  private closingWave = false;
+  private readonly lastReportAtS = new Map<string, number>();
   private assumedPlayerSpawnZoneId: string | null = null;
   private debugPlayerIntelSuppressedUntilS = 0;
 
@@ -753,6 +756,7 @@ export class EnemyManager {
   }
 
   setTacticalContext(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec | null): void {
+    this.calloutMap = blockout;
     this.tacticalMapId = blockout.mapId;
     this.tacticalGraph = buildTacticalGraph(blockout, anchors);
     this.tacticalPathCache.clear();
@@ -835,6 +839,8 @@ export class EnemyManager {
     this.waveRespawnTimer = null;
     this.waveElapsedS = 0;
     this.nextFootstepAtS.fill(0);
+    this.enemyCalls = new EnemyCalls();
+    this.formation.reset();
     this.playerHealthDelta = 0;
     this.preventedFriendlyFireCount = 0;
     this.deathFadeStarted.clear();
@@ -849,6 +855,7 @@ export class EnemyManager {
     this.localKnowledgeByEnemyId.clear();
     this.sharedKnowledgeByEnemyId.clear();
     this.pendingSharedReports.length = 0;
+    this.lastReportAtS.clear();
     this.squadTaskByEnemyId.clear();
     this.spawnDebugByEnemyId.clear();
     this.attackTokenHolders.clear();
@@ -859,6 +866,8 @@ export class EnemyManager {
       ? this.resolveRequestedPlayerSpawnZoneId(request.playerPos, request.playerSpawnId)
       : null;
     this.searchPhase = "caution";
+    this.closingWave = false;
+    this.framePressureProfile = null;
     this.debugPlayerIntelSuppressedUntilS = 0;
     this.initializeSearchState();
 
@@ -883,24 +892,24 @@ export class EnemyManager {
       request.playerPos ?? null,
     );
     this.lastSpawnTelemetry = finalizedSpawnBatch.telemetry;
+    const names = this.callsigns.nextWave(ENEMIES_PER_WAVE);
 
     if (this.controllers.length === 0) {
       for (let i = 0; i < ENEMIES_PER_WAVE; i += 1) {
-        const config = ENEMY_SPAWN_CONFIG[i]!;
+        const name = names[i]!;
         const placement = finalizedSpawnBatch.placements[i]!;
-        const id: EnemyId = `enemy_${config.name.toLowerCase()}`;
+        const id: EnemyId = ENEMY_SPAWN_CONFIG[i]!.id;
         const seed = deriveSubSeed(waveSeed, id);
         const controller = new EnemyController(
           id,
-          config.name,
+          name,
           placement.spawnX,
           placement.spawnZ,
           seed,
           placement.spawnY,
           this.gameplayTuning,
         );
-        const visual = new EnemyVisual(config.name, this.scene, this.sharedLoader);
-        visual.setNameVisible(this.nameplatesVisible);
+        const visual = new EnemyVisual(name, this.scene, this.sharedLoader);
         visual.setRenderVisible(this.visualsVisible);
         this.controllers.push(controller);
         this.visuals.push(visual);
@@ -912,7 +921,8 @@ export class EnemyManager {
         const controller = this.controllers[i]!;
         const visual = this.visuals[i]!;
         const seed = deriveSubSeed(waveSeed, controller.id);
-        controller.reset(placement.spawnX, placement.spawnZ, seed, placement.spawnY);
+        controller.reset(placement.spawnX, placement.spawnZ, seed, placement.spawnY, names[i]!);
+        visual.nameSprite.rename(controller.name);
         visual.reset();
         this.spawnDebugByEnemyId.set(controller.id, placement.spawnDebug);
       }
@@ -1063,6 +1073,9 @@ export class EnemyManager {
     const mapMidZ = (worldColliders.playableBounds.minZ + worldColliders.playableBounds.maxZ) * 0.5;
     const playerStartsSouth = playerSpawnId ? playerSpawnId === "A" : playerPos.z <= mapMidZ;
     const oppositeSideCandidates = candidates.filter((candidate) => {
+      // Keep the opening wave in the original lanes. The expanded flanks
+      // remain available to search, pursuit and subsequent waves.
+      if (candidate.node.tags.includes("garden-circuit")) return false;
       if (!this.isStrictlyHiddenInitialCandidate(candidate, playerPos, worldColliders)) return false;
       if (playerZoneId && candidate.zoneId === playerZoneId) return false;
       return playerStartsSouth ? candidate.spawnZ > mapMidZ : candidate.spawnZ < mapMidZ;
@@ -1949,7 +1962,7 @@ export class EnemyManager {
     baseConfidence: number,
   ): void {
     const template = this.createContactEstimate(position, source, baseRadiusM, baseConfidence, undefined, false, false);
-    this.blackboard.lastHeardPlayer = template;
+    let nearest: BlackboardContact | null = null;
 
     for (const controller of this.controllers) {
       if (controller.isDead()) continue;
@@ -1964,6 +1977,15 @@ export class EnemyManager {
         radiusM: baseRadiusM + (1 - falloff) * (source === "gunshot" ? 10 : 7),
       };
       this.storeKnowledge(this.localKnowledgeByEnemyId, controller.id, contact);
+      if (!nearest || contact.confidence > nearest.confidence) nearest = { ...contact, sourceEnemyId: controller.id };
+    }
+
+    // Footsteps only alert listeners in earshot. A witness can relay a
+    // gunshot over the same delayed radio channel used for visual reports.
+    if (!nearest) return;
+    this.blackboard.lastHeardPlayer = nearest;
+    if (source === "gunshot" && this.framePressureProfile) {
+      this.queueSharedContactReports(nearest.sourceEnemyId!, nearest, this.framePressureProfile);
     }
   }
 
@@ -1975,6 +1997,9 @@ export class EnemyManager {
     playerHeightM = PLAYER_HEIGHT_M,
     playerEyeHeightM = PLAYER_EYE_HEIGHT_M,
   ): void {
+    const travel = Math.hypot(playerPos.x - this.lastPlayerPosition.x, playerPos.z - this.lastPlayerPosition.z);
+    const running = this.hasLastPlayerPosition && deltaSeconds > 0
+      && travel > 4 * deltaSeconds && travel < 10 * deltaSeconds;
     this.lastPlayerPosition.x = playerPos.x;
     this.lastPlayerPosition.y = playerPos.y;
     this.lastPlayerPosition.z = playerPos.z;
@@ -2031,10 +2056,16 @@ export class EnemyManager {
     }
     this.targetsScratch.length = targetCount;
 
-    const currentPlayerZone = findZoneForPoint(this.tacticalGraph, playerPos.x, playerPos.z);
-    if (!this.assumedPlayerSpawnZoneId && currentPlayerZone?.type === "spawn_plaza") {
-      this.assumedPlayerSpawnZoneId = currentPlayerZone.id;
+    // Only the opening spawn is known. Never seed a new search by reading
+    // the live position of a silent player walking back through a spawn.
+    const survivors = targetCount - 1;
+    const closing = survivors > 0 && survivors <= FINAL_SEARCH_COUNT;
+    if (closing && !this.closingWave) {
+      this.squadTaskByEnemyId.clear();
+      this.directiveMemoryByEnemyId.clear();
+      this.nextPlanAtSByEnemyId.clear();
     }
+    this.closingWave = closing;
     const tierProfile = resolveEnemyTierProfile(this.blackboard.currentTier, this.gameplayTuning);
     const pressureTiming = resolveEnemyPressureTiming(this.waveNumber, this.gameplayTuning);
     const pressureDurationS = Math.max(0.001, pressureTiming.fullPressureS - pressureTiming.searchStartS);
@@ -2042,8 +2073,17 @@ export class EnemyManager {
       1.0,
       Math.max(0, (this.waveElapsedS - pressureTiming.searchStartS) / pressureDurationS),
     );
-    const pressureProfile = this.resolvePressureProfile(huntPressure);
+    // Reassign the last three immediately. Weapon tier, accuracy and
+    // simultaneous attack limits continue to follow the normal wave clock.
+    const pressureProfile = this.resolvePressureProfile(closing ? Math.max(0.82, huntPressure) : huntPressure);
     this.searchPhase = this.resolveSearchPhase(pressureTiming);
+    if (this.blackboard.lastSeenPlayer && this.waveElapsedS - this.blackboard.lastSeenPlayer.timeS > CONTACT_LIFETIME_S) {
+      this.blackboard.lastSeenPlayer = null;
+    }
+    const heard = this.blackboard.lastHeardPlayer;
+    if (heard && this.waveElapsedS - heard.timeS > (heard.source === "footstep" ? FOOTSTEP_LIFETIME_S : CONTACT_LIFETIME_S)) {
+      this.blackboard.lastHeardPlayer = null;
+    }
     this.flushSharedReports();
     this.refreshSearchBeliefs();
     this.framePressureProfile = pressureProfile;
@@ -2125,6 +2165,7 @@ export class EnemyManager {
     }
 
     this.coordinateAttackTokens(preparedUpdates, this.blackboard.currentTier);
+    this.formation.plan(preparedUpdates, worldColliders, deltaSeconds, this.gameplayTuning.enemy.movement.formationSpacingM);
 
     for (const { controller, directive } of preparedUpdates) {
       controller.step(
@@ -2135,6 +2176,7 @@ export class EnemyManager {
         this.aabbScratch,
         this.handleEnemyShot,
         this.handlePerception,
+        this.formation.get(controller.id),
       );
     }
 
@@ -2142,12 +2184,7 @@ export class EnemyManager {
 
     this.updateWaveTransition(deltaSeconds);
 
-    const deathCallbackBatch = resolveEnemyDeathCallbackBatch(
-      this.controllers,
-      this.deathFadeStarted,
-    );
-    const newlyDeadIndexSet = new Set(deathCallbackBatch.newlyDeadIndices);
-
+    const audio = this.weaponAudio?.isMuted?.() ? null : this.weaponAudio;
     for (let i = 0; i < this.controllers.length; i += 1) {
       const controller = this.controllers[i]!;
       const visual = this.visuals[i]!;
@@ -2155,8 +2192,9 @@ export class EnemyManager {
       const hitReaction = resolveVisualHitReaction(controller.consumeHitReaction(), pos, playerTarget.position);
 
       if (controller.isDead()) {
-        if (newlyDeadIndexSet.has(i)) {
+        if (!this.deathFadeStarted.has(i)) {
           this.deathFadeStarted.add(i);
+          if (audio && playerHealth > 0) this.reportWitnessedDeath(controller, playerTarget, worldColliders);
           visual.startDeathFade(hitReaction);
           const deathPos = controller.getPosition();
           this.onEnemyKilled?.(
@@ -2164,7 +2202,6 @@ export class EnemyManager {
             controller.wasLastHitHeadshot(),
             { x: deathPos.x, y: deathPos.y, z: deathPos.z },
             i,
-            i === deathCallbackBatch.waveClosingKillIndex,
           );
         }
         visual.updateDeathFade(deltaSeconds);
@@ -2174,30 +2211,84 @@ export class EnemyManager {
       if (hitReaction) visual.triggerHitReaction(hitReaction);
 
       const distanceToPlayerM = distanceM(pos.x, pos.z, playerTarget.position.x, playerTarget.position.z);
-      visual.update(pos.x, pos.y, pos.z, controller.getYaw(), true,
+      // Only track a visible target. Sight, firing and damage still use the
+      // simulation's own ray and the unchanged controller bounds.
+      const yaw = controller.getYaw();
+      const engaged = controller.hasDirectSight();
+      const yawDelta = engaged ? Math.atan2(pos.x - playerPos.x, pos.z - playerPos.z) - yaw : 0;
+      const targetY = playerPos.y + Math.min(playerTarget.aimHeightM, ENEMY_EYE_HEIGHT_M);
+      visual.update(pos.x, pos.y, pos.z, yaw, true,
         deltaSeconds, controller.isGrounded(), worldColliders.traversalSurfaces,
-        distanceToPlayerM);
+        distanceToPlayerM, {
+          engaged, distance: distanceToPlayerM,
+          aimYaw: Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta)),
+          aimPitch: engaged ? Math.atan2(targetY - pos.y - ENEMY_EYE_HEIGHT_M, distanceToPlayerM) : 0,
+        });
 
       // Consume contacts even during cooldown. A rig arriving mid-stride must
       // not replay a fallback footfall while its 120 ms sound is still playing.
-      if (visual.consumeFootstep() && this.waveElapsedS >= this.nextFootstepAtS[i]!) {
-        this.weaponAudio?.playEnemyFootstep(Math.min(1, distanceToPlayerM / 20));
-        this.nextFootstepAtS[i] = this.waveElapsedS + .12;
-      }
-
-      if (controller.isFiring()) {
-        visual.triggerShotFx();
-        const spatial = this.audioListener
-          ? computeListenerSpatial(this.audioListener.matrixWorld.elements, pos.x, pos.y + ENEMY_EYE_HEIGHT_M, pos.z)
-          : null;
-        this.weaponAudio?.playAk47ShotQuiet({
-          sourceId: controller.id,
-          distanceM: distanceToPlayerM,
-          pan: spatial?.pan ?? 0,
-          behind: spatial?.behind ?? 0,
+      const step = visual.consumeFootstep() && this.waveElapsedS >= this.nextFootstepAtS[i]!;
+      if (step) this.nextFootstepAtS[i] = this.waveElapsedS + .12;
+      const firing = controller.isFiring();
+      if (firing) visual.triggerShotFx();
+      if (audio) {
+        const task = this.squadTaskByEnemyId.get(controller.id);
+        const sight = this.lastDirectiveByEnemyId.get(controller.id)?.hasDirectSight ?? false;
+        const kind = this.enemyCalls.observe(controller.id, this.waveElapsedS, {
+          sight, firing, hit: hitReaction !== null, reloading: controller.isReloading(),
+          movement: task?.kind === "flank" ? "flank"
+            : task?.advancing || controller.getState() === "PRESSURE" ? "push"
+            : !sight && task?.kind === "clear" ? "search" : null,
         });
+        const call = kind && playerHealth > 0 && this.enemyCalls.canSpeak(kind, controller.id, this.waveElapsedS, distanceToPlayerM);
+        const reload = kind === "reload" && distanceToPlayerM < 20;
+        const options = firing || call || reload || (step && distanceToPlayerM < 20)
+          ? this.enemySoundPosition(controller, playerTarget, distanceToPlayerM, worldColliders)
+          : undefined;
+        if (step) audio.playEnemyFootstep(Math.min(1, distanceToPlayerM / 20), options);
+        if (options) {
+          if (call) this.enemyCalls.consider(kind, options);
+          if (reload) audio.playEnemyReload(options);
+          if (firing) audio.playAk47ShotQuiet(options);
+        }
       }
       visual.updateFx(deltaSeconds);
+    }
+    if (audio) {
+      this.enemyCalls.dispatch(this.waveElapsedS, audio, this.controllers, playerTarget, running, this.calloutMap,
+        source => {
+          const pos = source.getPosition();
+          return this.enemySoundPosition(source, playerTarget, distanceM(pos.x, pos.z, playerPos.x, playerPos.z), worldColliders);
+        });
+    }
+  }
+
+  private enemySoundPosition(
+    source: Pick<EnemyController, "id" | "getPosition">, player: EnemyTarget, rangeM: number, world: WorldColliders,
+  ): EnemyAk47ShotOptions {
+    const pos = source.getPosition();
+    const spatial = this.audioListener
+      ? computeListenerSpatial(this.audioListener.matrixWorld.elements, pos.x, pos.y + ENEMY_EYE_HEIGHT_M, pos.z)
+      : { pan: 0, behind: 0 };
+    // Query geometry only when a cue actually plays. Bodies and the
+    // shooter's facing direction do not block sound.
+    const occluded = !hasLineOfSight(pos, ENEMY_EYE_HEIGHT_M, player.position, player.aimHeightM,
+      world, [], this.audioLosScratch);
+    return { sourceId: source.id, distanceM: rangeM, ...spatial, occluded };
+  }
+
+  private reportWitnessedDeath(fallen: EnemyController, player: EnemyTarget, world: WorldColliders): void {
+    const position = fallen.getPosition();
+    const target: EnemyTarget = { id: fallen.id, position, aimHeightM: ENEMY_EYE_HEIGHT_M, team: "enemy", health: 0 };
+    for (const witness of this.controllers) {
+      if (witness.isDead()) continue;
+      const pos = witness.getPosition();
+      if (distanceM(pos.x, pos.z, position.x, position.z) > 12) continue;
+      const rangeM = distanceM(pos.x, pos.z, player.position.x, player.position.z);
+      if (this.enemyCalls.canSpeak("down", witness.id, this.waveElapsedS, rangeM)
+        && witness.canSeeTarget(target, world, this.aabbScratch)) {
+        this.enemyCalls.consider("down", this.enemySoundPosition(witness, player, rangeM, world));
+      }
     }
   }
 
@@ -2392,11 +2483,11 @@ export class EnemyManager {
         : role;
 
     const controllerPos = controller.getPosition();
-    const currentNode = findNearestTacticalNode(this.tacticalGraph, controllerPos.x, controllerPos.z);
+    const currentZone = findZoneForPoint(this.tacticalGraph, controllerPos.x, controllerPos.z);
+    const currentNode = findNearestTacticalNode(this.tacticalGraph, controllerPos.x, controllerPos.z,
+      currentZone ? n => n.zoneId === currentZone.id : undefined);
     const currentLane = currentNode?.lane ?? laneFromPosition(controllerPos.x);
     const laneAssignments = this.buildLaneAssignments(controller.id);
-    this.squadTaskByEnemyId.delete(controller.id);
-
     const knowledge = hasDirectSight
       ? this.createContactEstimate(playerTarget.position, "visual", 1.2, 1.0, controller.id, true, false)
       : this.pickKnowledge(
@@ -2408,32 +2499,51 @@ export class EnemyManager {
         tierProfile,
         pressureProfile,
       );
-    const searchBelief = !knowledge && this.searchPhase !== "caution"
-      ? this.pickSearchBelief(controller.id, activeRole, currentNode?.zoneId ?? null)
+    const fallingBack = controller.isReloading()
+      || (tierProfile.mandatoryReloadFallback && controller.getMag() <= 6 && controller.getReserve() > 0);
+    const previousTask = this.squadTaskByEnemyId.get(controller.id);
+    this.squadTaskByEnemyId.delete(controller.id);
+    const searchBelief = !fallingBack && !knowledge && this.searchPhase !== "caution"
+      ? this.pickSearchBelief(controller.id, activeRole, currentNode, controllerPos, previousTask)
       : null;
+    const report = this.sharedKnowledgeByEnemyId.get(controller.id);
+    const supported = knowledge && report?.zoneId === knowledge.zoneId && this.isHeldPosition(report);
+    const flank = !fallingBack && knowledge && currentNode && (supported || previousTask?.entryId)
+      ? this.pickFlankEntry(controller.id, activeRole, currentNode, knowledge, previousTask, report?.sourceEnemyId)
+      : null;
+    // Reserve one direct approach and one flank. The other shooters
+    // can hold their angles without crowding the same point.
+    const advance = !fallingBack && !flank && supported && !this.closingWave
+      && distanceM(controllerPos.x, controllerPos.z, report.x, report.z) > 7
+      && this.leadsApproach(controller.id, report);
+    const overwatch = !advance && !flank && !pressureProfile.fullHunt && hasDirectSight
+      && playerDistance > pressureProfile.overwatchRangeM && activeRole !== "flanker";
     const knowledgeAgeS = knowledge ? this.waveElapsedS - knowledge.timeS : Number.POSITIVE_INFINITY;
     const scoringMode = knowledge
       ? this.resolveScoringMode(knowledge, hasDirectSight, pressureProfile, knowledgeAgeS)
       : searchBelief
         ? (searchBelief.phase === "probe" ? "search" : searchBelief.phase === "sweep" ? "contain" : "collapse")
         : "caution";
-    const contactZoneDistances = knowledge?.zoneId
-      ? this.buildZoneDistanceMap(knowledge.zoneId)
-      : searchBelief?.zoneId
-        ? this.buildZoneDistanceMap(searchBelief.zoneId)
-        : null;
+    const contactZoneDistances = knowledge?.zoneId ? this.buildZoneDistanceMap(knowledge.zoneId) : null;
 
     let selection: NodeSelection;
-    if (controller.isReloading() || (tierProfile.mandatoryReloadFallback && controller.getMag() <= 6 && controller.getReserve() > 0)) {
+    if (fallingBack) {
       selection = this.pickFallbackNode(controllerPos.x, controllerPos.z, knowledge);
-    } else if (
-      !pressureProfile.fullHunt
-      && hasDirectSight
-      && playerDistance > pressureProfile.overwatchRangeM
-      && activeRole !== "flanker"
-      && currentNode
-    ) {
+    } else if (overwatch && currentNode) {
       selection = { node: currentNode, score: 999 };
+    } else if (flank) {
+      selection = { node: flank, score: 100 };
+    } else if ((advance || (this.closingWave && !hasDirectSight)) && knowledge?.zoneId && this.tacticalGraph) {
+      const node = findNearestTacticalNode(this.tacticalGraph, knowledge.x, knowledge.z, n => n.zoneId === knowledge.zoneId);
+      if (advance && node) {
+        this.squadTaskByEnemyId.set(controller.id, {
+          enemyId: controller.id, kind: "clear", zoneId: node.zoneId, lane: node.lane,
+          reason: "confirmed approach", advancing: true, untilS: this.waveElapsedS + 2,
+        });
+      }
+      selection = { node, score: 90 };
+    } else if (searchBelief) {
+      selection = { node: searchBelief.destination, score: searchBelief.score };
     } else {
       selection = this.pickRoleNode(
         activeRole,
@@ -2442,7 +2552,6 @@ export class EnemyManager {
         controllerPos.x,
         controllerPos.z,
         knowledge,
-        searchBelief,
         laneAssignments,
         tierProfile,
         pressureProfile,
@@ -2475,15 +2584,10 @@ export class EnemyManager {
     const effectiveCollapse = tierProfile.collapse || pressureProfile.collapseWeight >= 0.58 || scoringMode === "collapse";
     const pairSwingReady = tierProfile.pairSwing || pressureProfile.normalized >= 0.7;
 
-    if (controller.isReloading() || (tierProfile.mandatoryReloadFallback && controller.getMag() <= 6 && controller.getReserve() > 0)) {
+    if (fallingBack) {
       state = atTargetNode ? "RELOAD" : "FALLBACK";
       debugReason = "reload fallback";
-    } else if (
-      !pressureProfile.fullHunt
-      && hasDirectSight
-      && playerDistance > pressureProfile.overwatchRangeM
-      && activeRole !== "flanker"
-    ) {
+    } else if (overwatch) {
       state = atTargetNode ? "OVERWATCH" : "ROTATE";
       allowFire = atTargetNode;
       debugReason = "direct long sight overwatch";
@@ -2576,7 +2680,7 @@ export class EnemyManager {
       && (knowledge || searchBelief)
       && this.waveElapsedS - previous.startedAtS >= pressureProfile.overdueCollapseS,
     );
-    if (previous && this.waveElapsedS < previous.commitUntilS && !forceHuntReplan) {
+    if (previous && !searchBelief && !previousTask && !flank && !advance && this.waveElapsedS < previous.commitUntilS && !forceHuntReplan) {
       const sameNode = previous.targetNodeId === targetNode?.id;
       const scoreImprovedEnough = targetScore >= previous.score + SCORE_IMPROVEMENT_THRESHOLD;
       const criticalOverride =
@@ -2609,13 +2713,18 @@ export class EnemyManager {
     // Keep following the chosen waypoint until arrival. Re-anchoring to the
     // nearest node mid-edge can select a portal whose path goes back through
     // the previous zone center, making the bot reverse forever between them.
-    const previousMoveNode = previous?.targetNodeId === targetNode?.id && previous?.moveNodeId
+    // Successive footsteps can change the destination every few metres.
+    // Finish the current leg before changing course, even if a new report
+    // changed the final goal. Sight, reloads and a new flank take priority.
+    const continueLeg = previous?.state === "ROTATE" && !hasDirectSight && !fallingBack && !flank
+      && previous.moveNodeId !== previous.targetNodeId;
+    const previousMoveNode = previous?.moveNodeId && (previous.targetNodeId === targetNode?.id || continueLeg)
       ? this.tacticalGraph?.nodeById.get(previous.moveNodeId) ?? null
       : null;
     const atPreviousMoveNode = previousMoveNode
       && distanceM(controllerPos.x, controllerPos.z, previousMoveNode.x, previousMoveNode.z) <= ENEMY_MIN_NODE_RADIUS_M;
     const pathStart = previousMoveNode ?? currentNode;
-    const path = this.findTacticalPathCached(pathStart?.id ?? null, targetNode?.id ?? null);
+    const path = this.findTacticalPathCached(pathStart?.id ?? null, targetNode?.id ?? null, Boolean(flank));
     // Distinct portal and zone nodes can occupy the same position. Skip those
     // zero-length steps instead of pointing at an already-reached waypoint.
     const nextMoveNodeId = path.slice(1).find((id) => {
@@ -2627,7 +2736,16 @@ export class EnemyManager {
       : nextMoveNodeId ? this.tacticalGraph?.nodeById.get(nextMoveNodeId) ?? null : targetNode;
     const holdPoint = targetNode ? { x: targetNode.x, z: targetNode.z } : null;
     const movePoint = moveNode ? { x: moveNode.x, z: moveNode.z } : holdPoint;
-    const focusPoint = this.resolveFocusPoint(targetNode, knowledge);
+    // A sweep around the final hold point can drive straight through a
+    // wall. Follow each intermediate doorway before sweeping the room.
+    if (moveNode && (moveNode !== targetNode || ((advance || flank) && !atTargetNode))
+      && state !== "RELOAD" && state !== "FALLBACK") {
+      state = "ROTATE";
+    }
+    if (flank) debugReason = "alternate entrance";
+    const focusPoint = !knowledge && searchBelief && moveNode && state === "ROTATE"
+      ? { x: moveNode.x, y: moveNode.y, z: moveNode.z }
+      : this.resolveFocusPoint(targetNode, knowledge);
     const changedDirective =
       previous?.targetNodeId !== targetNode?.id
       || previous?.state !== state;
@@ -2646,16 +2764,6 @@ export class EnemyManager {
       commitUntilS,
       hadDirectSight: hasDirectSight,
     });
-    this.registerSearchProgress(
-      controller.id,
-      searchBelief,
-      targetNode?.zoneId ?? null,
-      atTargetNode,
-      hasDirectSight,
-      state,
-      startedAtS,
-    );
-
     return {
       role: activeRole,
       state,
@@ -2669,7 +2777,7 @@ export class EnemyManager {
       peekOffsetM: activeRole === "anchor" ? 0.7 : activeRole === "flanker" ? 1.1 : 0.9,
       tacticalAllowFire: allowFire,
       allowFire,
-      aggressive: state === "PRESSURE" || (pressureProfile.fullHunt && state === "INVESTIGATE"),
+      aggressive: state === "PRESSURE" || (this.closingWave && state === "ROTATE" && !hasDirectSight),
       hasDirectSight,
       directiveAgeS: this.waveElapsedS - startedAtS,
       debugReason,
@@ -2726,13 +2834,12 @@ export class EnemyManager {
         belief: 0,
         reason: zoneSearchSeedReason("caution", "idle"),
         lastClearedAtS: null,
-        lastAssignedAtS: null,
-        lastAssignedEnemyId: null,
       });
     }
   }
 
   private resolveSearchPhase(timing: EnemyPressureTiming): SearchPhase {
+    if (this.closingWave && this.waveElapsedS < timing.fullPressureS) return "collapse";
     if (this.waveElapsedS < timing.searchStartS) return "caution";
     const pressureDurationS = Math.max(0.001, timing.fullPressureS - timing.searchStartS);
     const normalizedPressure = Math.min(
@@ -2751,11 +2858,8 @@ export class EnemyManager {
     const spawnDistances = this.assumedPlayerSpawnZoneId
       ? this.buildZoneDistanceMap(this.assumedPlayerSpawnZoneId)
       : null;
-    const recentContact = [this.blackboard.lastSeenPlayer, this.blackboard.lastHeardPlayer]
-      .filter((contact): contact is BlackboardContact => Boolean(contact))
-      .sort((a, b) => b.timeS - a.timeS)[0] ?? null;
-    const contactDistances = recentContact?.zoneId ? this.buildZoneDistanceMap(recentContact.zoneId) : null;
-
+    // Global search covers the map. Only local perception or a delivered
+    // radio report can point an individual bot at a particular contact.
     for (const state of this.zoneSearchStateByZoneId.values()) {
       const zone = this.tacticalGraph.zoneById.get(state.zoneId);
       if (!zone) continue;
@@ -2788,21 +2892,6 @@ export class EnemyManager {
       if (zone.type === "side_hall") belief += this.searchPhase === "probe" ? 0.12 : this.searchPhase === "sweep" || this.searchPhase === "collapse" ? 0.34 : 0.26;
       if (zone.type === "cut") belief += this.searchPhase === "collapse" || this.searchPhase === "pinch" ? 0.12 : 0.02;
 
-      if (recentContact && contactDistances) {
-        const age = this.waveElapsedS - recentContact.timeS;
-        const freshness = clamp01(1 - age / (recentContact.source === "visual" ? 12 : 18));
-        const stepsToContact = contactDistances.get(state.zoneId) ?? Number.POSITIVE_INFINITY;
-        const contactScore = Math.max(0, 1.15 - stepsToContact * 0.34) * freshness * (recentContact.confidence + (recentContact.source === "visual" ? 0.2 : 0));
-        belief += contactScore;
-        if (contactScore > 0.12) {
-          reason = zoneSearchSeedReason(this.searchPhase, recentContact.source);
-        }
-      }
-
-      if (state.lastAssignedAtS !== null && this.waveElapsedS - state.lastAssignedAtS < 6) {
-        belief += 0.14;
-      }
-
       if (state.lastClearedAtS !== null) {
         const clearAgeS = this.waveElapsedS - state.lastClearedAtS;
         if (clearAgeS < 18) {
@@ -2820,109 +2909,170 @@ export class EnemyManager {
     }
   }
 
+  // Let the closest available responder take the direct approach. Claiming
+  // this job in update order can leave everyone waiting on a distant bot.
+  private leadsApproach(enemyId: string, report: BlackboardContact): boolean {
+    if (!report.zoneId || !this.tacticalGraph) return false;
+    for (const task of this.squadTaskByEnemyId.values()) {
+      if (task.advancing && task.zoneId === report.zoneId) return false;
+    }
+    const steps = this.buildZoneDistanceMap(report.zoneId);
+    let best = Infinity;
+    let leader = "";
+    for (const other of this.controllers) {
+      if (other.isDead() || other.isReloading() || this.blackboard.assignedRoleByEnemyId.get(other.id) === "anchor") continue;
+      const task = this.squadTaskByEnemyId.get(other.id);
+      if (task?.entryId) continue;
+      const info = this.sharedKnowledgeByEnemyId.get(other.id);
+      if (info?.zoneId !== report.zoneId || !this.isHeldPosition(info)) continue;
+      const pos = other.getPosition();
+      const zone = findZoneForPoint(this.tacticalGraph, pos.x, pos.z);
+      const distance = distanceM(pos.x, pos.z, report.x, report.z);
+      if (!zone || distance <= 7) continue;
+      const score = distance + (steps.get(zone.id) ?? Infinity) * 4;
+      if (score < best) {
+        best = score;
+        leader = other.id;
+      }
+    }
+    return enemyId === leader;
+  }
+
+  private isHeldPosition(report: BlackboardContact): boolean {
+    return this.waveElapsedS - report.timeS <= 2
+      && report.timeS - (report.observedSinceS ?? report.timeS) >= HELD_POSITION_S;
+  }
+
+  // A sustained contact can draw one supporting bot around a different
+  // entrance. Reserve that door and route to it from OUTSIDE the room.
+  private pickFlankEntry(
+    enemyId: string, role: EnemyRole, current: TacticalNode,
+    lead: BlackboardContact, previous: SquadTask | undefined, witnessId: string | undefined,
+  ): TacticalNode | null {
+    const graph = this.tacticalGraph;
+    const room = lead.zoneId;
+    if (!graph || !room || current.zoneId === room) return null;
+    if (previous?.entryId && previous.zoneId === room && previous.untilS > this.waveElapsedS) {
+      this.squadTaskByEnemyId.set(enemyId, previous);
+      return graph.nodeById.get(previous.entryId) ?? null;
+    }
+    if (role !== "flanker" && role !== "roamer" && !this.closingWave) return null;
+    for (const task of this.squadTaskByEnemyId.values()) {
+      if (task.zoneId === room && task.entryId) return null;
+    }
+    const partner = this.controllers.find(bot => !bot.isDead() && bot.id === witnessId);
+    if (!partner) return null;
+    const entries = graph.zoneNodes.get(room)?.filter(n => n.tags.includes("entry-node")) ?? [];
+    if (entries.length < 2) return null;
+    const pos = partner.getPosition();
+    const ally = findNearestTacticalNode(graph, pos.x, pos.z);
+    const path = this.findTacticalPathCached(ally?.id ?? null, graph.zoneCenterNodeIds.get(room) ?? null);
+    const main = entries.find(n => path.includes(n.id)) ?? entries.reduce((a, b) =>
+      distanceSq(pos.x, pos.z, a.x, a.z) <= distanceSq(pos.x, pos.z, b.x, b.z) ? a : b);
+    let best: TacticalNode | null = null;
+    let limit = distanceM(current.x, current.z, lead.x, lead.z) + 28;
+    for (const entry of entries) {
+      if (entry.id === main.id) continue;
+      const route = this.findTacticalPathCached(current.id, entry.id, true);
+      if (route.at(-1) !== entry.id) continue;
+      let length = 0;
+      let from = current;
+      for (const id of route) {
+        const to = graph.nodeById.get(id)!;
+        length += distanceM(from.x, from.z, to.x, to.z);
+        from = to;
+      }
+      if (length >= limit) continue;
+      best = entry;
+      limit = length;
+    }
+    if (!best) return null;
+    this.squadTaskByEnemyId.set(enemyId, {
+      enemyId, zoneId: room, kind: "flank", reason: "alternate entrance", entryId: best.id,
+      lane: best.lane, untilS: this.waveElapsedS + 12,
+    });
+    return best;
+  }
+
   private pickSearchBelief(
     enemyId: string,
     role: EnemyRole,
-    currentZoneId: string | null,
+    current: TacticalNode | null,
+    position: { x: number; z: number },
+    previous: SquadTask | undefined,
   ): SearchBelief | null {
-    if (!this.tacticalGraph || this.searchPhase === "caution") return null;
+    const graph = this.tacticalGraph;
+    if (!graph || !current) return null;
+    const centerOf = (id: string) => graph.nodeById.get(graph.zoneCenterNodeIds.get(id)!);
+    const assign = (task: SquadTask, destination: TacticalNode, score: number): SearchBelief => {
+      this.squadTaskByEnemyId.set(enemyId, task);
+      return { destination, score, phase: this.searchPhase, taskKind: task.kind, reason: task.reason };
+    };
 
-    const ranked = Array.from(this.zoneSearchStateByZoneId.values())
-      .filter((zone) => zone.belief >= 0.16)
-      .sort((a, b) => b.belief - a.belief || a.zoneId.localeCompare(b.zoneId));
-    if (ranked.length === 0) return null;
-
-    const primary = ranked[0]!;
-    const primaryZone = this.tacticalGraph.zoneById.get(primary.zoneId);
-    const primaryLane = primaryZone ? laneFromPosition(zoneCenter(primaryZone).x) : laneFromPosition(25);
-    const existingTasks = Array.from(this.squadTaskByEnemyId.values());
-    const primaryDistances = this.buildZoneDistanceMap(primary.zoneId);
-
-    let chosen = primary;
-    let taskKind: SquadTask["kind"] = role === "anchor" ? "contain" : role === "flanker" ? "flank" : "clear";
-
-    let bestScore = Number.NEGATIVE_INFINITY;
-    for (const candidate of ranked.slice(0, 6)) {
-      const zone = this.tacticalGraph.zoneById.get(candidate.zoneId);
-      if (!zone) continue;
-      const lane = laneFromPosition(zoneCenter(zone).x);
-      const zoneTaskCount = existingTasks.filter((task) => task.zoneId === candidate.zoneId).length;
-      const laneTaskCount = existingTasks.filter((task) => task.lane === lane).length;
-      const stepFromPrimary = primaryDistances.get(candidate.zoneId) ?? Number.POSITIVE_INFINITY;
-      const candidateTaskKind: SquadTask["kind"] = role === "anchor" ? "contain" : role === "flanker" ? "flank" : "clear";
-
-      let score = candidate.belief;
-      score -= zoneTaskCount * 0.42;
-      score -= laneTaskCount * 0.18;
-
-      if (role === "anchor") {
-        if (stepFromPrimary === 1) score += 0.32;
-        if (candidate.zoneId === primary.zoneId) score -= 0.18;
-      } else if (role === "flanker") {
-        if (lane !== primaryLane) score += 0.28;
-        if (candidate.zoneId === currentZoneId) score -= 0.22;
-      } else {
-        if (candidate.zoneId === primary.zoneId) score += 0.18;
-        if (stepFromPrimary === 1) score += 0.08;
-      }
-
-      if (candidate.zoneId === currentZoneId) score -= 0.08;
-      if (score > bestScore) {
-        bestScore = score;
-        chosen = candidate;
-        taskKind = candidateTaskKind;
+    // A destination stays reserved while the bot crosses intermediate
+    // zones. Do not count passing a doorway as inspecting the whole room.
+    if (previous && !previous.entryId && !previous.advancing && previous.untilS > this.waveElapsedS) {
+      const goal = centerOf(previous.zoneId);
+      const zone = this.zoneSearchStateByZoneId.get(previous.zoneId);
+      if (goal && zone) {
+        if (distanceM(position.x, position.z, goal.x, goal.z) <= 1.2) previous.arrivedAtS ??= this.waveElapsedS;
+        if (previous.arrivedAtS === undefined
+          || this.waveElapsedS - previous.arrivedAtS < (this.closingWave ? 0.35 : 0.9)) {
+          return assign(previous, goal, zone.belief);
+        }
+        zone.lastClearedAtS = this.waveElapsedS;
       }
     }
 
-    const zone = this.tacticalGraph.zoneById.get(chosen.zoneId);
-    if (!zone) return null;
-    const center = zoneCenter(zone);
-    const lane = laneFromPosition(center.x);
-    this.squadTaskByEnemyId.set(enemyId, {
-      enemyId,
-      kind: taskKind,
-      zoneId: chosen.zoneId,
-      lane,
-      reason: chosen.reason,
-    });
-    chosen.lastAssignedAtS = this.waveElapsedS;
-    chosen.lastAssignedEnemyId = enemyId;
-
-    return {
-      zoneId: chosen.zoneId,
-      lane,
-      x: center.x,
-      z: center.z,
-      score: chosen.belief,
-      reason: chosen.reason,
-      phase: this.searchPhase,
-      taskKind,
-    };
-  }
-
-  private registerSearchProgress(
-    enemyId: string,
-    searchBelief: SearchBelief | null,
-    targetZoneId: string | null,
-    atTargetNode: boolean,
-    hasDirectSight: boolean,
-    state: EnemyState,
-    startedAtS: number,
-  ): void {
-    if (!searchBelief || !targetZoneId) return;
-    const zoneState = this.zoneSearchStateByZoneId.get(targetZoneId);
-    if (!zoneState) return;
-
-    zoneState.lastAssignedEnemyId = enemyId;
-    zoneState.lastAssignedAtS = this.waveElapsedS;
-
-    if (hasDirectSight || !atTargetNode) return;
-    if (state !== "INVESTIGATE" && state !== "ROTATE" && state !== "HOLD") return;
-    if (this.waveElapsedS - startedAtS < 1.35) return;
-    if (zoneState.lastClearedAtS !== null && this.waveElapsedS - zoneState.lastClearedAtS < 4) return;
-
-    zoneState.lastClearedAtS = this.waveElapsedS;
-    zoneState.reason = zoneSearchSeedReason(this.searchPhase, "cleared");
+    // Keep two independent patrols on the outer circuits. The rest of
+    // the squad fans out around the likely approach, including mid.
+    const laneUse = createLaneUsageMap();
+    const reserved = new Set<string>();
+    for (const task of this.squadTaskByEnemyId.values()) {
+      laneUse.set(task.lane, (laneUse.get(task.lane) ?? 0) + 1);
+      reserved.add(task.zoneId);
+    }
+    const scout = role === "roamer" && !this.closingWave;
+    const patrolLane = this.blackboard.roleRankByEnemyId.get(enemyId) === 0 ? "west" : "east";
+    const distances = this.buildZoneDistanceMap(current.zoneId);
+    let best = -Infinity;
+    let destination: TacticalNode | null = null;
+    for (const zone of this.zoneSearchStateByZoneId.values()) {
+      const node = centerOf(zone.zoneId);
+      if (!node || node.zoneId === current.zoneId) continue;
+      const steps = distances.get(node.zoneId);
+      if (steps === undefined) continue;
+      const room = graph.zoneById.get(node.zoneId)!;
+      const large = room.rect.w * room.rect.h >= 50;
+      const outer = large && node.tags.includes("garden-circuit");
+      const recentlyChecked = zone.lastClearedAtS !== null && this.waveElapsedS - zone.lastClearedAtS < 18;
+      let score = zone.belief + (large ? 0.19 : 0);
+      if (scout && outer && node.lane === patrolLane) score += 1.6;
+      if (this.closingWave) {
+        // Without a lead, cross the busiest junctions instead of repeatedly
+        // clearing neighbouring rooms on the same side of the map.
+        if (node.lane !== current.lane) score += 0.45;
+        if (room.type === "main_lane_segment") score += 0.42;
+        score += Math.min(4, graph.zoneAdjacency.get(node.zoneId)?.length ?? 0) * 0.14;
+      } else if (node.lane === current.lane) score += 0.23;
+      if (role === "rifler" && node.lane === "main") score += 0.18;
+      score -= (laneUse.get(node.lane) ?? 0) * 0.21;
+      score -= steps * (this.closingWave ? 0.07 : 0.055);
+      if (recentlyChecked) score -= 1.8;
+      if (reserved.has(node.zoneId)) score -= 2.5;
+      if (score > best) {
+        best = score;
+        destination = node;
+      }
+    }
+    if (!destination) return null;
+    const zone = this.zoneSearchStateByZoneId.get(destination.zoneId)!;
+    return assign({
+      enemyId, zoneId: destination.zoneId, lane: destination.lane,
+      kind: role === "anchor" ? "contain" : "clear",
+      reason: scout ? "outer patrol" : zone.reason,
+      untilS: this.waveElapsedS + (this.closingWave ? 12 : 24),
+    }, destination, best);
   }
 
   private resolvePressureProfile(huntPressure: number): PressureProfile {
@@ -2933,7 +3083,6 @@ export class EnemyManager {
       sharedTrust: 0.24 + huntPressure * 0.68,
       collapseWeight: huntPressure,
       commitScale: 1 - huntPressure * 0.58,
-      certaintyFloor: 0.64 - huntPressure * 0.44,
       radioDelayScale: 1 - huntPressure * 0.45,
       overdueCollapseS: 3.25 - huntPressure * 1.85,
       searchRadiusBonusM: 2 + huntPressure * 12,
@@ -2969,7 +3118,7 @@ export class EnemyManager {
 
     return {
       x: precise ? position.x : proxyNode?.x ?? fallbackCenter.x,
-      y: position.y,
+      y: precise ? position.y : proxyNode?.y ?? 0,
       z: precise ? position.z : proxyNode?.z ?? fallbackCenter.z,
       timeS: this.waveElapsedS,
       zoneId: supportedZoneId,
@@ -2990,14 +3139,12 @@ export class EnemyManager {
     contact: BlackboardContact,
   ): void {
     const existing = map.get(enemyId);
-    if (
-      !existing
-      || contact.timeS > existing.timeS
-      || contact.confidence >= existing.confidence + 0.08
-      || (contact.source === "visual" && existing.source !== "visual")
-    ) {
-      map.set(enemyId, contact);
-    }
+    if (existing && (existing.timeS > contact.timeS
+      || (existing.timeS === contact.timeS && existing.confidence >= contact.confidence))) return;
+    const continuous = existing && existing.zoneId === contact.zoneId && contact.timeS - existing.timeS <= 2;
+    map.set(enemyId, {
+      ...contact, observedSinceS: continuous ? existing.observedSinceS ?? existing.timeS : contact.timeS,
+    });
   }
 
   private flushSharedReports(): void {
@@ -3023,11 +3170,16 @@ export class EnemyManager {
     contact: BlackboardContact,
     pressureProfile: PressureProfile,
   ): void {
+    if (this.waveElapsedS - (this.lastReportAtS.get(sourceEnemyId) ?? -Infinity) < RADIO_INTERVAL_S) return;
+    this.lastReportAtS.set(sourceEnemyId, this.waveElapsedS);
+    const estimate = contact.precise
+      ? this.createContactEstimate(contact, "radio", contact.radiusM, contact.confidence, sourceEnemyId, false, true)
+      : contact;
     for (const controller of this.controllers) {
       if (controller.isDead() || controller.id === sourceEnemyId) continue;
       const controllerPos = controller.getPosition();
       const role = this.blackboard.assignedRoleByEnemyId.get(controller.id) ?? "rifler";
-      const relayDistance = distanceM(controllerPos.x, controllerPos.z, contact.x, contact.z);
+      const relayDistance = distanceM(controllerPos.x, controllerPos.z, estimate.x, estimate.z);
       const roleDelayS =
         role === "anchor"
           ? 0.42
@@ -3038,7 +3190,7 @@ export class EnemyManager {
               : 0.28;
       const delayS = (roleDelayS + Math.min(0.85, relayDistance * 0.015)) * pressureProfile.radioDelayScale;
       const relayedContact: BlackboardContact = {
-        ...contact,
+        ...estimate,
         timeS: contact.timeS,
         radiusM: Math.max(contact.radiusM + 2.8 + relayDistance * 0.025, 4.5),
         confidence: clamp01(contact.confidence * (0.58 + pressureProfile.sharedTrust * 0.28) - (role === "anchor" ? 0.06 : 0)),
@@ -3062,7 +3214,8 @@ export class EnemyManager {
   ): BlackboardContact | null {
     if (!contact) return null;
     const age = this.waveElapsedS - contact.timeS;
-    if (age < 0 || age > maxAgeS) return null;
+    const lifetime = contact.source === "footstep" ? FOOTSTEP_LIFETIME_S : CONTACT_LIFETIME_S;
+    if (age < 0 || age >= Math.min(maxAgeS, lifetime)) return null;
 
     const freshness = clamp01(1 - age / Math.max(0.001, maxAgeS));
     const confidence = clamp01(contact.confidence * (0.2 + freshness * 0.8));
@@ -3084,66 +3237,29 @@ export class EnemyManager {
     tierProfile: ReturnType<typeof resolveEnemyTierProfile>,
     pressureProfile: PressureProfile,
   ): BlackboardContact | null {
-    const local = this.pickFreshKnowledge(
-      this.localKnowledgeByEnemyId.get(enemyId),
-      tierProfile.memoryS * (1.05 + pressureProfile.normalized * 0.75),
-      Math.max(0.14, pressureProfile.certaintyFloor * 0.86),
+    const local = this.localKnowledgeByEnemyId.get(enemyId);
+    const shared = this.sharedKnowledgeByEnemyId.get(enemyId);
+    const heard = local?.source === "footstep" || local?.source === "gunshot";
+    const recent = this.pickFreshKnowledge(
+      local, heard ? (local.source === "footstep" ? FOOTSTEP_LIFETIME_S : 6) : tierProfile.memoryS,
+      heard ? 0.18 : 0.16,
     );
-    if (local) return local;
+    if (recent && (!shared || recent.timeS >= shared.timeS)) return recent;
 
-    const shared = this.pickFreshKnowledge(
-      this.sharedKnowledgeByEnemyId.get(enemyId),
-      tierProfile.memoryS * (1.15 + pressureProfile.normalized * 1.2),
-      Math.max(0.12, pressureProfile.certaintyFloor - pressureProfile.sharedTrust * 0.22),
-    );
-    if (shared) {
-      const distanceToKnowledge = distanceM(currentX, currentZ, shared.x, shared.z);
-      if (this.shouldUseSharedKnowledge(role, currentLane, shared.lane, distanceToKnowledge, tierProfile, pressureProfile, shared.confidence)) {
-        return shared;
-      }
+    const report = this.pickFreshKnowledge(shared, CONTACT_LIFETIME_S, 0.15);
+    if (report && (this.isHeldPosition(report)
+      || this.shouldUseSharedKnowledge(role, currentLane, report.lane,
+        distanceM(currentX, currentZ, report.x, report.z), tierProfile, pressureProfile, report.confidence))) {
+      return report;
     }
+    if (recent) return recent;
 
-    return this.pickHuntFallbackKnowledge(enemyId, pressureProfile);
-  }
-
-  private pickHuntFallbackKnowledge(
-    enemyId: string,
-    pressureProfile: PressureProfile,
-  ): BlackboardContact | null {
-    if (pressureProfile.normalized <= 0) return null;
-
-    const candidates = [
-      this.localKnowledgeByEnemyId.get(enemyId) ?? null,
-      this.sharedKnowledgeByEnemyId.get(enemyId) ?? null,
-      this.blackboard.lastSeenPlayer,
-      this.blackboard.lastHeardPlayer,
-    ]
-      .filter((candidate): candidate is BlackboardContact => Boolean(candidate))
-      .sort((a, b) => (b.timeS + b.confidence * 4) - (a.timeS + a.confidence * 4));
-    const candidate = candidates[0] ?? null;
-    if (!candidate) return null;
-
-    const age = this.waveElapsedS - candidate.timeS;
-    const maxStaleAgeS = 10 + pressureProfile.normalized * 48;
-    if (age > maxStaleAgeS) return null;
-
-    const confidence = clamp01(
-      candidate.confidence * (0.46 + pressureProfile.sharedTrust * 0.34)
-      - (age / Math.max(0.001, maxStaleAgeS)) * 0.18,
-    );
-    if (confidence < Math.max(0.1, pressureProfile.certaintyFloor - pressureProfile.sharedTrust * 0.5)) {
-      return null;
-    }
-
-    return {
-      ...candidate,
-      confidence,
-      radiusM: candidate.radiusM + age * (1.05 + pressureProfile.normalized * 0.95) + pressureProfile.searchRadiusBonusM,
-      source: "hunt",
-      kind: "hunt",
-      precise: false,
-      shared: true,
-    };
+    // After losing sight, finish checking the recorded area. A stale clue
+    // never refreshes its own timestamp, even at the highest pressure.
+    const clue = this.pickFreshKnowledge(local, CONTACT_LIFETIME_S, 0.15);
+    if (!clue || clue.source !== "visual") return null;
+    const estimate = this.createContactEstimate(clue, "hunt", clue.radiusM + 2, clue.confidence, enemyId);
+    return { ...estimate, observedSinceS: clue.observedSinceS ?? clue.timeS, timeS: clue.timeS };
   }
 
   private shouldUseSharedKnowledge(
@@ -3156,10 +3272,10 @@ export class EnemyManager {
     confidence: number,
   ): boolean {
     if (!Number.isFinite(distanceToKnowledgeM)) return false;
-    if (confidence < Math.max(0.12, pressureProfile.certaintyFloor - pressureProfile.sharedTrust * 0.18)) return false;
+    if (confidence < 0.16) return false;
 
-    const sharedRangeM = tierProfile.sharedAlertRadiusM * (0.75 + pressureProfile.sharedTrust * 0.95);
-    if (tierProfile.collapse || pressureProfile.fullHunt) return true;
+    const sharedRangeM = tierProfile.sharedAlertRadiusM * (1 + pressureProfile.sharedTrust);
+    if (this.closingWave || tierProfile.collapse || pressureProfile.fullHunt) return true;
     if (distanceToKnowledgeM <= sharedRangeM) return true;
     if (role === "anchor") {
       return currentLane === knowledgeLane && distanceToKnowledgeM <= sharedRangeM * 1.18;
@@ -3221,12 +3337,12 @@ export class EnemyManager {
    * memoized until setTacticalContext rebuilds the graph. Callers must treat
    * the returned path as read-only.
    */
-  private findTacticalPathCached(startNodeId: string | null, goalNodeId: string | null): readonly string[] {
+  private findTacticalPathCached(startNodeId: string | null, goalNodeId: string | null, viaGate = false): readonly string[] {
     if (!this.tacticalGraph || !startNodeId || !goalNodeId) return [];
-    const key = `${startNodeId}\u0000${goalNodeId}`;
+    const key = `${startNodeId}\u0000${goalNodeId}\u0000${viaGate}`;
     const cached = this.tacticalPathCache.get(key);
     if (cached) return cached;
-    const path = findTacticalPath(this.tacticalGraph, startNodeId, goalNodeId);
+    const path = findTacticalPath(this.tacticalGraph, startNodeId, goalNodeId, viaGate);
     this.tacticalPathCache.set(key, path);
     return path;
   }
@@ -3279,7 +3395,6 @@ export class EnemyManager {
     currentX: number,
     currentZ: number,
     knowledge: BlackboardContact | null,
-    searchBelief: SearchBelief | null,
     laneAssignments: Map<TacticalLane, number>,
     tierProfile: ReturnType<typeof resolveEnemyTierProfile>,
     pressureProfile: PressureProfile,
@@ -3288,9 +3403,9 @@ export class EnemyManager {
   ): NodeSelection {
     if (!this.tacticalGraph) return { node: null, score: Number.NEGATIVE_INFINITY };
 
-    const playerLane = knowledge?.lane ?? searchBelief?.lane ?? currentLane;
+    const playerLane = knowledge?.lane ?? currentLane;
     const dynamicLaneStack = tierProfile.maxLaneStack + (pressureProfile.collapseWeight >= 0.82 ? 1 : 0);
-    const contactZoneId = knowledge?.zoneId ?? searchBelief?.zoneId ?? null;
+    const contactZoneId = knowledge?.zoneId ?? null;
     const currentZoneDistance = currentZoneId && contactZoneDistances
       ? contactZoneDistances.get(currentZoneId) ?? Number.POSITIVE_INFINITY
       : Number.POSITIVE_INFINITY;
@@ -3362,31 +3477,6 @@ export class EnemyManager {
           if (entryNode || node.tags.includes("connector") || node.tags.includes("cut")) score += 1.2;
           if (adjacentZone) score += 0.9;
         }
-      } else if (searchBelief) {
-        if (Number.isFinite(zoneDistance)) {
-          score += progressTowardContact * (searchBelief.phase === "probe" ? 1.0 : searchBelief.phase === "sweep" ? 1.35 : 1.8);
-          if (sameZone) score += searchBelief.phase === "probe" ? 0.85 : searchBelief.phase === "sweep" ? 1.45 : 2.05;
-          if (adjacentZone) score += searchBelief.phase === "probe" ? 0.6 : 0.95;
-          if (entryNode && (sameZone || adjacentZone)) score += searchBelief.taskKind === "clear" ? 1.15 : 0.8;
-        }
-        score += searchBelief.score * 0.9;
-        score += entryControl * (searchBelief.taskKind === "contain" ? 1.25 : 0.95);
-        score += cutoffValue * (searchBelief.taskKind === "contain" ? 1.25 : 0.65);
-
-        if (role === "anchor") {
-          if (searchBelief.taskKind === "contain" && adjacentZone) score += 1.15;
-          if (sameZone && searchBelief.phase !== "pinch") score -= 0.35;
-          if (node.nodeType === "spawn_cover" && searchBelief.phase === "probe") score += 0.85;
-        } else if (role === "rifler") {
-          if (node.lane === playerLane || node.lane === "main") score += 0.9;
-          if (entryNode) score += 0.45;
-        } else if (role === "flanker") {
-          if (node.lane !== playerLane && node.lane !== "main") score += 1.55;
-          if (entryNode || node.tags.includes("cut") || node.tags.includes("side_hall")) score += 1.45;
-        } else {
-          if (entryNode || node.tags.includes("connector") || node.tags.includes("cut")) score += 1.15;
-          if (adjacentZone) score += 0.85;
-        }
       } else {
         if (role === "anchor" && node.nodeType === "spawn_cover") score += 2.4;
         if (role === "roamer" && (node.tags.includes("connector") || node.tags.includes("cut") || node.tags.includes("entry-node"))) score += 1.5;
@@ -3440,6 +3530,7 @@ export class EnemyManager {
     this.localKnowledgeByEnemyId.clear();
     this.sharedKnowledgeByEnemyId.clear();
     this.pendingSharedReports.length = 0;
+    this.lastReportAtS.clear();
     this.squadTaskByEnemyId.clear();
     this.initializeSearchState();
     this.refreshSearchBeliefs();
@@ -3502,6 +3593,7 @@ export class EnemyManager {
       visual.dispose(scene);
     }
     this.visuals = [];
+    this.labels.length = 0;
     this.controllers = [];
     this.aabbScratch.length = 0;
     this.targetsScratch.length = 0;
@@ -3518,6 +3610,8 @@ export class EnemyManager {
     this.localKnowledgeByEnemyId.clear();
     this.sharedKnowledgeByEnemyId.clear();
     this.pendingSharedReports.length = 0;
+    this.lastReportAtS.clear();
+    this.closingWave = false;
     this.lastSpawnTelemetry = null;
     this.spawnDebugByEnemyId.clear();
     this.attackTokenHolders.clear();

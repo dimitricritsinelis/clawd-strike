@@ -592,13 +592,13 @@ export function* ak47ShotVariantSteps(
       return out;
     });
 
-    // A different take and a thinner lower midrange separate opponents
-    // from the player's broad stereo body, even when both sounds overlap.
+    // Let a little of the recorded low midrange carry the enemy attack.
+    // Keep it mono and offset the take so it still separates from the player.
     const enemy = attack(index + 2);
     const air = slice(tailMono, tailOnset + frames(.119 + recipe.bodyOffsetS), frames(.103));
     fade(air, frames(.004), frames(.061));
     mixInto(enemy, air, frames(.009), .55);
-    biquadInPlace(enemy, sampleRate, "highpass", 235);
+    biquadInPlace(enemy, sampleRate, "highpass", 150);
     biquadInPlace(enemy, sampleRate, "highshelf", 3100, Math.SQRT1_2, 3);
     fade(enemy, 0, frames(.012));
     shapeAttack(player, sampleRate, .66);

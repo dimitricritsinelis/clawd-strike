@@ -18,13 +18,11 @@ export class HeadshotBanner {
   private phase: BannerPhase = "hidden";
   private phaseTimerS = 0;
 
-  constructor(mountEl: HTMLElement) {
+  constructor(mountEl: HTMLElement, mobile: boolean) {
     this.root = document.createElement("div");
+    this.root.className = "combat-hud hud-headshot";
+    if (mobile) this.root.classList.add("hud-touch");
     Object.assign(this.root.style, {
-      position: "absolute",
-      top: "54px",
-      left: "50%",
-      width: "min(360px, calc(100vw - 64px))",
       transform: "translateX(-50%) translateY(-6px) scale(0.92)",
       transformOrigin: "center top",
       opacity: "0",

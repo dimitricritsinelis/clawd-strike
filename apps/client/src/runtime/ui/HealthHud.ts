@@ -1,4 +1,3 @@
-import { SANS_FONT } from "../../shared/uiFonts";
 export type HealthHudSnapshot = {
   health: number;    // 0–maxHealth
   maxHealth?: number; // defaults to 100
@@ -6,9 +5,9 @@ export type HealthHudSnapshot = {
   overshield?: number;
 };
 
-const COLOR_HEALTHY = "#6ee87a";
+const COLOR_HEALTHY = "#88f5c1";
 const COLOR_WOUNDED = "#f5b24a";
-const COLOR_CRITICAL = "#ff5f5f";
+const COLOR_CRITICAL = "#ff6459";
 const COLOR_SHIELD = "#bfe3ff";
 
 function healthColor(hp: number): string {
@@ -19,8 +18,6 @@ function healthColor(hp: number): string {
 
 export class HealthHud {
   readonly root: HTMLDivElement;
-  private readonly barFill: HTMLDivElement;
-  private readonly shieldFill: HTMLDivElement;
   private readonly numericEl: HTMLDivElement;
   private readonly godModeEl: HTMLDivElement;
 
@@ -31,101 +28,26 @@ export class HealthHud {
 
   constructor(mountEl: HTMLElement) {
     this.root = document.createElement("div");
-    this.root.style.position = "absolute";
-    this.root.style.left = "22px";
-    this.root.style.bottom = "20px";
-    this.root.style.padding = "12px 14px 10px";
-    this.root.style.pointerEvents = "none";
-    this.root.style.zIndex = "22";
-    this.root.style.borderRadius = "10px";
-    this.root.style.border = "1px solid rgba(230, 238, 248, 0.2)";
-    this.root.style.background = "rgba(6, 10, 16, 0.56)";
-    this.root.style.boxShadow = "0 8px 24px rgba(0, 0, 0, 0.33)";
-    this.root.style.backdropFilter = "blur(1.5px)";
-    this.root.style.display = "block";
-    this.root.style.minWidth = "110px";
+    this.root.className = "combat-hud hud-health";
+    this.root.setAttribute("aria-label", "Health");
 
-    // Label row
-    const labelEl = document.createElement("div");
-    labelEl.style.fontFamily = SANS_FONT;
-    labelEl.style.fontSize = "11px";
-    labelEl.style.fontWeight = "600";
-    labelEl.style.letterSpacing = "0.12em";
-    labelEl.style.color = "rgba(180, 200, 220, 0.65)";
-    labelEl.style.textTransform = "uppercase";
-    labelEl.style.marginBottom = "6px";
-    labelEl.textContent = "HP";
-
-    // Numeric display
-    this.numericEl = document.createElement("div");
-    this.numericEl.style.minWidth = "52px";
-    this.numericEl.style.textAlign = "left";
-    this.numericEl.style.fontFamily = SANS_FONT;
-    this.numericEl.style.fontSize = "42px";
-    this.numericEl.style.fontWeight = "780";
-    this.numericEl.style.lineHeight = "0.95";
-    this.numericEl.style.letterSpacing = "0.02em";
-    this.numericEl.style.fontVariantNumeric = "tabular-nums";
-    this.numericEl.style.fontFeatureSettings = '"tnum"';
-    this.numericEl.style.color = COLOR_HEALTHY;
-    this.numericEl.style.marginBottom = "8px";
-    this.numericEl.textContent = "100";
-
-    // Bar track
-    const barTrack = document.createElement("div");
-    barTrack.style.position = "relative";
-    barTrack.style.height = "4px";
-    barTrack.style.width = "100%";
-    barTrack.style.borderRadius = "999px";
-    barTrack.style.background = "rgba(173, 193, 217, 0.22)";
-    barTrack.style.overflow = "hidden";
-
-    this.barFill = document.createElement("div");
-    this.barFill.style.position = "absolute";
-    this.barFill.style.left = "0";
-    this.barFill.style.top = "0";
-    this.barFill.style.bottom = "0";
-    this.barFill.style.width = "100%";
-    this.barFill.style.transformOrigin = "left center";
-    this.barFill.style.transform = "scaleX(1)";
-    this.barFill.style.background = COLOR_HEALTHY;
-    this.barFill.style.boxShadow = "0 0 8px rgba(110, 232, 122, 0.45)";
-
-    // Overshield segment, drawn directly after the health fill
-    this.shieldFill = document.createElement("div");
-    this.shieldFill.style.position = "absolute";
-    this.shieldFill.style.top = "0";
-    this.shieldFill.style.bottom = "0";
-    this.shieldFill.style.left = "100%";
-    this.shieldFill.style.width = "0";
-    this.shieldFill.style.background = COLOR_SHIELD;
-    this.shieldFill.style.boxShadow = "0 0 8px rgba(191, 227, 255, 0.6)";
-
-    // GOD MODE label (hidden by default)
     this.godModeEl = document.createElement("div");
-    this.godModeEl.style.position = "absolute";
-    this.godModeEl.style.left = "0";
-    this.godModeEl.style.bottom = "100%";
-    this.godModeEl.style.marginBottom = "8px";
-    this.godModeEl.style.fontFamily = SANS_FONT;
-    this.godModeEl.style.fontSize = "18px";
-    this.godModeEl.style.fontWeight = "780";
-    this.godModeEl.style.letterSpacing = "0.08em";
-    this.godModeEl.style.lineHeight = "1";
-    this.godModeEl.style.color = "#ff6b6b";
-    this.godModeEl.style.textTransform = "uppercase";
-    this.godModeEl.style.textShadow = "0 2px 8px rgba(255, 55, 55, 0.5)";
-    this.godModeEl.style.whiteSpace = "nowrap";
+    this.godModeEl.className = "hud-god-mode";
     this.godModeEl.textContent = "GOD MODE";
-    this.godModeEl.style.display = "none";
+    this.godModeEl.hidden = true;
 
-    barTrack.append(this.barFill, this.shieldFill);
-    this.root.append(this.godModeEl, labelEl, this.numericEl, barTrack);
+    const row = document.createElement("div");
+    row.className = "hud-readout";
+    this.numericEl = document.createElement("div");
+    this.numericEl.textContent = "100";
+    row.append(this.numericEl);
+
+    this.root.append(this.godModeEl, row);
     mountEl.append(this.root);
   }
 
   setGodModeEnabled(enabled: boolean): void {
-    this.godModeEl.style.display = enabled ? "block" : "none";
+    this.godModeEl.hidden = !enabled;
   }
 
   setVisible(visible: boolean): void {
@@ -151,26 +73,13 @@ export class HealthHud {
     if (key === this.lastRenderedKey) return;
     this.lastRenderedKey = key;
 
-    // The shield extends the bar past full health; the track rescales so
-    // 100 HP + 30 shield fills it, with the shield as its own segment.
-    const barCapacity = Math.max(maxHealth, renderedHealth + renderedShield);
-    const healthFraction = renderedHealth / barCapacity;
-    const shieldFraction = renderedShield / barCapacity;
     // Color thresholds follow real health; the shield never masks low HP.
     const pct = renderedHealth / maxHealth * 100;
     const color = healthColor(pct);
 
-    this.barFill.style.transform = `scaleX(${healthFraction.toFixed(3)})`;
-    this.barFill.style.background = color;
-    this.barFill.style.boxShadow = pct > 60
-      ? "0 0 8px rgba(110, 232, 122, 0.45)"
-      : pct > 30
-        ? "0 0 8px rgba(245, 178, 74, 0.45)"
-        : "0 0 8px rgba(255, 95, 95, 0.55)";
-    this.shieldFill.style.left = `${(healthFraction * 100).toFixed(2)}%`;
-    this.shieldFill.style.width = `${(shieldFraction * 100).toFixed(2)}%`;
+    this.root.style.setProperty("--health", renderedShield > 0 && pct > 60 ? COLOR_SHIELD : color);
     this.numericEl.textContent = String(renderedHealth + renderedShield);
-    this.numericEl.style.color = renderedShield > 0 && pct > 60 ? COLOR_SHIELD : color;
+    this.numericEl.style.color = pct > 60 && renderedShield === 0 ? "" : "var(--health)";
   }
 
   dispose(): void {

@@ -1,3 +1,5 @@
+import { buildNow, type BuildSteps } from "../world/sceneBuild";
+import { onGate } from "../sections/gardenOpenings";
 import {
   BoxGeometry,
   BufferGeometry,
@@ -17,6 +19,7 @@ import {
   RepeatWrapping,
   SphereGeometry,
   TubeGeometry,
+  Uint32BufferAttribute,
   Vector3,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
@@ -26,7 +29,9 @@ import { DeterministicRng } from "../../utils/Rng";
 import { buildDecorativePalms } from "../props/buildDecorativePalms";
 import type { RuntimeAnchorsSpec } from "../spec/types";
 import atmosphereJson from "./atmosphere.json";
-import { buildMarketDressing, type MarketDressing } from "./buildMarketDressing";
+import { buildCourtShade } from "./courtShade";
+import { buildDistrictSteps, dressDistricts } from "./buildDistricts";
+import { buildMarketDressingSteps, type MarketDressing } from "./buildMarketDressing";
 
 /**
  * Builds render-only street dressing from the frozen atmosphere.json records.
@@ -60,7 +65,19 @@ export type StreetAtmosphere = {
   market?: MarketDressing;
 };
 
-export const STREET_ATMOSPHERE = atmosphereJson as unknown as StreetAtmosphere;
+const original = atmosphereJson as unknown as StreetAtmosphere;
+// The two former roof palms stood in what is now the copper workshop.
+// Exclude displaced wall-foot records here so the CC0 model loader and the
+// procedural dressing pass always see the same ten open thresholds.
+export const STREET_ATMOSPHERE: StreetAtmosphere = {
+  ...original,
+  palms: original.palms.filter(p => !p.id.startsWith("R8_PALM_SPICE_DYERS_")),
+  clutter: original.clutter.filter(c => !onGate(...c.wallPoint, 0.85)),
+  rooftop: original.rooftop.map(r => {
+    if (!r.id.includes("BG-") || (r.pos[0] > 0 && r.pos[0] < 56)) return r;
+    return { ...r, pos: [r.pos[0] + (r.pos[0] <= 0 ? -20 : 20), r.pos[1], r.pos[2]] };
+  }),
+};
 
 /** Wall-pack materials whose photographs feed the R8 close-range detail layer. */
 export const STREET_DETAIL_MATERIAL_IDS = { plaster: "ph_worn_plaster_sun", stone: "ph_sandstone_blocks_06" } as const;
@@ -99,9 +116,14 @@ export function wallFrame(origin: Vector3, inward: Vec2): Matrix4 {
 export class Batches {
   private readonly parts = new Map<string, BufferGeometry[]>();
 
-  add(key: string, geometry: BufferGeometry, matrix?: Matrix4): void {
-    const g = geometry.index ? geometry.toNonIndexed() : geometry;
-    if (g !== geometry) geometry.dispose();
+  add(key: string, g: BufferGeometry, matrix?: Matrix4): void {
+    // Keep shared vertices on curves and woven panels. mergeGeometries
+    // needs a consistent index convention across the entire draw.
+    if (!g.index) {
+      const indices = new Uint32Array(g.getAttribute("position").count);
+      for (let i = 0; i < indices.length; i++) indices[i] = i;
+      g.setIndex(new Uint32BufferAttribute(indices, 1));
+    }
     if (matrix) g.applyMatrix4(matrix);
     for (const name of Object.keys(g.attributes)) {
       if (!["position", "normal", "uv", "color"].includes(name)) g.deleteAttribute(name);
@@ -122,8 +144,7 @@ export class Batches {
     list.push(g);
   }
 
-  tinted(key: string, geometry: BufferGeometry, color: Color, matrix?: Matrix4): void {
-    const g = geometry.index ? geometry.toNonIndexed() : geometry;
+  tinted(key: string, g: BufferGeometry, color: Color, matrix?: Matrix4): void {
     const count = g.getAttribute("position").count;
     const colors = new Float32Array(count * 3);
     for (let i = 0; i < count; i += 1) {
@@ -223,8 +244,8 @@ function buildAwning(batches: Batches, a: Awning): void {
     const x = -half + u * a.widthM;
     const z = v * a.depthM;
     const sagAcross = Math.sin(u * Math.PI) * 0.035;
-    const sagDown = Math.sin(v * Math.PI) * 0.05;
-    const y = a.topZ + (a.frontZ - a.topZ) * v - sagAcross * v - sagDown;
+    // Both sewn edges meet their bars, with tension along the side hems.
+    const y = a.topZ + (a.frontZ - a.topZ) * v - (0.025 + sagAcross) * Math.sin(v * Math.PI);
     const band = stripe && Math.floor((x + half) / 0.24) % 2 === 1;
     const c = (band ? stripe! : base).clone().multiplyScalar(0.92 + 0.08 * v);
     return [new Vector3(x, y, z), c];
@@ -247,7 +268,7 @@ function buildAwning(batches: Batches, a: Awning): void {
   // Valance with a scalloped hem.
   const top: Vector3[] = [];
   const bottom: Vector3[] = [];
-  const valCols = cols * 2;
+  const valCols = cols * 4;
   for (let i = 0; i <= valCols; i += 1) {
     const x = -half + (i / valCols) * a.widthM;
     const y = a.frontZ;
@@ -256,13 +277,16 @@ function buildAwning(batches: Batches, a: Awning): void {
     bottom.push(new Vector3(x, y - a.valanceM + scallop, a.depthM + 0.02));
   }
   batches.tinted("cloth", ribbon(top, bottom), (stripe ?? base).clone().multiplyScalar(0.88), frame);
-  // Front bar, wall ledger, short knee brackets and closed side cheeks.
+  const braid = bottom.map(p => p.clone().add(new Vector3(0, 0.041, 0.002)));
+  const seam = bottom.map(p => p.clone().add(new Vector3(0, 0.019, 0.003)));
+  batches.tinted("cloth", ribbon(braid, seam), srgb("#e5bf7e"), frame);
+  // A brace connects each wall plate directly to the load-bearing bar.
   batches.add("iron", box(a.widthM + 0.04, 0.035, 0.035, 0, a.frontZ, a.depthM), frame);
   batches.add("timber", box(a.widthM + 0.08, 0.09, 0.07, 0, a.topZ + 0.03, 0.035), frame);
   for (const side of [-1, 1]) {
     const x = side * (half - 0.05);
     const from = new Vector3(x, a.topZ - 0.42, 0.02);
-    const to = new Vector3(x, a.topZ - (a.topZ - a.frontZ) * 0.62, a.depthM * 0.62);
+    const to = new Vector3(x, a.frontZ - 0.012, a.depthM);
     const len = from.distanceTo(to);
     const knee = box(0.035, len, 0.035);
     const mid = new Vector3().addVectors(from, to).multiplyScalar(0.5);
@@ -324,19 +348,29 @@ function buildSpan(batches: Batches, s: Span): void {
     const widthM = banners ? rng.range(0.9, 1.5) : rng.range(0.3, 0.7);
     const t1 = Math.min(0.94, t + widthM / length);
     const drop = banners ? s.dropM * rng.range(0.8, 1.0) : s.dropM * rng.range(0.55, 1.0);
-    const cols = 6;
+    const cols = banners ? 16 : 8;
     const top: Vector3[] = [];
     const bottom: Vector3[] = [];
     for (let i = 0; i <= cols; i += 1) {
       const tt = t + (t1 - t) * (i / cols);
       const p = ropeAt(tt);
       top.push(p);
-      const hem = banners ? Math.sin((i / cols) * Math.PI) * 0.06 : 0;
-      bottom.push(p.clone().add(new Vector3(0, -drop + hem, 0)).addScaledVector(side, Math.sin((i / cols) * Math.PI * 2) * 0.03));
+      const u = i / cols;
+      const fold = Math.sin(u * Math.PI * 4 + t * 7);
+      const hem = banners ? 0.078 * (1 + Math.cos(u * 2 * Math.PI)) : 0.014;
+      bottom.push(p.clone().add(new Vector3(0, -drop + hem + 0.012 * fold, 0))
+        .addScaledVector(side, fold * 0.057 + 0.092 * Math.sin(t * 21) + 0.069 * u));
     }
-    const palette = banners ? ["#c9652c", "#d98a3a", "#b85a2c", "#e0a54a", "#c07a36"] : LAUNDRY_COLORS;
+    const palette = banners ? ["#b54728", "#cf903c", "#a43928", "#cd9b53", "#2f6d68"] : LAUNDRY_COLORS;
     const color = srgb(palette[rng.int(0, palette.length)]!);
-    batches.tinted("cloth", ribbon(top, bottom), color);
+    if (banners) {
+      const stitch = (t: number) => top.map((p,i) => p.clone().lerp(bottom[i]!, t));
+      const neck = stitch(0.07), hem = stitch(0.83), trim = stitch(0.89);
+      batches.tinted("cloth", ribbon(top, neck), color.clone().multiplyScalar(0.61));
+      batches.tinted("cloth", ribbon(neck, hem), color);
+      batches.tinted("cloth", ribbon(hem, trim), srgb("#f3d192"));
+      batches.tinted("cloth", ribbon(trim, bottom), color.clone().multiplyScalar(0.81));
+    } else batches.tinted("cloth", ribbon(top, bottom), color);
     t = t1 + (banners ? rng.range(0.04, 0.12) : rng.range(0.03, 0.1));
   }
 }
@@ -687,26 +721,49 @@ export type BuildStreetAtmosphereOptions = {
   palmQuality: WallTextureQuality;
   floorTopY: number;
   data?: StreetAtmosphere;
+  circuit?: boolean;
 };
 
+// The new cover pieces remain visible on the untextured touch profile.
+export function* buildMobileCircuitSteps(root: Group): BuildSteps<void> {
+  const factory = atmosphereMaterialFactory(null, "1k", 0);
+  const cloth = factory.std("gardenTextile", "#ffffff", 0.95, 0, { side: DoubleSide });
+  yield* buildDistrictSteps(root, factory, cloth, "circuit");
+}
+
 export function buildStreetAtmosphere(options: BuildStreetAtmosphereOptions): Group {
-  const data = options.data ?? STREET_ATMOSPHERE;
+  return buildNow(buildStreetAtmosphereSteps(options));
+}
+
+export function* buildStreetAtmosphereSteps(options: BuildStreetAtmosphereOptions): BuildSteps<Group> {
+  const data = options.data ?? dressDistricts(STREET_ATMOSPHERE);
   const root = new Group();
   root.name = "r8-atmosphere";
   const batches = new Batches();
   for (const a of data.awnings) buildAwning(batches, a);
+  yield;
   for (const s of data.spans) buildSpan(batches, s);
+  yield;
   for (const k of data.wallKit) buildWallKit(batches, k);
   for (const d of data.decals ?? []) buildDecal(batches, d);
+  yield;
   for (const r of data.rooftop) buildRooftop(batches, r);
   for (const c of data.clutter) if (!c.model) buildClutterProcedural(batches, c);
+  yield;
   const materials = materialSet(options.wallMaterials, options.wallQuality, options.floorTopY);
+  if (!options.data) {
+    buildCourtShade(batches);
+    yield;
+    yield* buildDistrictSteps(root, atmosphereMaterialFactory(options.wallMaterials, options.wallQuality, options.floorTopY), materials["cloth"]!, options.circuit ? "all" : "original");
+  }
   batches.build(root, materials, new Set(["cloth", "appliance", "metalBox", "tank", "roomPlaster", "roomTrim", "panel", "dish", "iron", "brick", "concrete", "timber", "void"]));
 
+  yield;
   if (data.market) {
-    root.add(buildMarketDressing(data.market, atmosphereMaterialFactory(options.wallMaterials, options.wallQuality, options.floorTopY)));
+    root.add(yield* buildMarketDressingSteps(data.market, atmosphereMaterialFactory(options.wallMaterials, options.wallQuality, options.floorTopY)));
   }
 
+  yield;
   if (data.palms.length > 0) {
     const anchors: RuntimeAnchorsSpec = {
       mapId: "bazaar-map",

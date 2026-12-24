@@ -1,3 +1,4 @@
+import type { Steering } from "./RaiderFormation";
 import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import { clamp01 } from "../utils/math";
 import { Vector3 } from "three";
@@ -460,7 +461,7 @@ export type EnemyHitReaction = Readonly<{
 
 export class EnemyController {
   readonly id: EnemyId;
-  readonly name: string;
+  name: string;
 
   private readonly gameplayTuning: GameplayTuning;
   private readonly position: MutablePosition;
@@ -572,7 +573,8 @@ export class EnemyController {
     return meanS * this.rng.range(0.75, 1.25);
   }
 
-  reset(spawnX: number, spawnZ: number, seed: number, spawnY = 0): void {
+  reset(spawnX: number, spawnZ: number, seed: number, spawnY = 0, name = this.name): void {
+    this.name = name;
     this.position.x = spawnX;
     this.position.y = spawnY;
     this.position.z = spawnZ;
@@ -649,6 +651,7 @@ export class EnemyController {
     enemyAabbs: readonly EnemyAabb[],
     onEnemyShot: (targetId: string, damage: number) => void,
     onPerception?: (event: EnemyPerceptionEvent) => void,
+    steering?: Steering,
   ): void {
     if (this.dead) return;
 
@@ -748,10 +751,7 @@ export class EnemyController {
       }
     }
 
-    if (!visibleTarget && !this.reloading && this.reserve > 0 && this.mag <= ENEMY_RELOAD_DECISION_MAG) {
-      this.reloading = true;
-      this.reloadTimer = 0;
-    }
+    if (!visibleTarget && this.mag <= ENEMY_RELOAD_DECISION_MAG) this.startReload();
 
     const turnTarget = this.applyDirectiveMovement(directive, visibleTarget);
     if (turnTarget) {
@@ -764,6 +764,7 @@ export class EnemyController {
     const stepDt = clampedDt / stepCount;
     const preX = this.position.x;
     const preZ = this.position.z;
+    if (steering && this.stuckEscapeTimerS <= 0) this.steerAroundRaiders(steering);
     const commandedSpeedMps = Math.hypot(this.desiredVX, this.desiredVZ);
     // Steer the command before acceleration. Collision can reset velocity to
     // zero each frame; rotating that clipped velocity never builds enough
@@ -914,6 +915,35 @@ export class EnemyController {
     this.getAabb();
   }
 
+  private steerAroundRaiders(steering: Steering): void {
+    const speed = Math.hypot(this.desiredVX, this.desiredVZ);
+    let vx = this.desiredVX, vz = this.desiredVZ;
+    if (speed > 0 && !this.directSight && !this.reloading && this.state !== "FALLBACK") {
+      vx += steering.x;
+      vz += steering.z;
+    }
+    // Leave space before body collision. On opposing paths both raiders
+    // pass to their own right. Never speed up beyond the current order.
+    const spacing = this.gameplayTuning.enemy.movement.formationSpacingM;
+    for (const { x, z, distance, passing, receding } of steering.contacts) {
+      const toward = vx * x + vz * z;
+      const limit = receding + (distance - spacing * .76) * 3.3;
+      if (toward <= limit) continue;
+      const brake = Math.min(toward - limit, Math.max(.7, speed * .82));
+      vx -= x * brake;
+      vz -= z * brake;
+      if (passing && toward > speed * .55 && speed > 0) {
+        const dodge = Math.min(speed * .4, brake) * (vx * -z + vz * x < -.12 ? -1 : 1);
+        vx -= z * dodge;
+        vz += x * dodge;
+      }
+    }
+    const length = Math.hypot(vx, vz);
+    const scale = Math.min(1, Math.max(.65, speed) / Math.max(length, .001));
+    this.desiredVX = vx * scale;
+    this.desiredVZ = vz * scale;
+  }
+
   private clipRaiderMotion(delta: number, axis: "x" | "z", bodies: readonly EnemyAabb[]): number {
     const otherAxis = axis === "x" ? "z" : "x";
     const separation = ENEMY_HALF_WIDTH_M * 2;
@@ -971,6 +1001,8 @@ export class EnemyController {
   getMag(): number { return this.mag; }
   getReserve(): number { return this.reserve; }
   isReloading(): boolean { return this.reloading; }
+  getReloadElapsedS(): number { return this.reloadTimer; }
+  hasDirectSight(): boolean { return this.directSight; }
   isGrounded(): boolean { return this.grounded; }
   getTeam(): EnemyTeam { return this.team; }
   getPosition(): Readonly<MutablePosition> { return this.position; }
@@ -1068,6 +1100,14 @@ export class EnemyController {
     return this.hasLineOfSight(target.position, target.aimHeightM, world, enemyAabbs);
   }
 
+  private startReload(): void {
+    // A cached RELOAD order can outlive the refill, including on the tick
+    // that finishes it. The current magazine decides whether it can start.
+    if (this.reloading || this.reserve <= 0 || this.mag >= this.gameplayTuning.enemy.combat.magazineCapacity) return;
+    this.reloading = true;
+    this.reloadTimer = 0;
+  }
+
   private applyDirectiveMovement(
     directive: EnemyDirective,
     visibleTarget: EnemyTarget | null,
@@ -1087,7 +1127,9 @@ export class EnemyController {
 
     switch (effectiveState) {
       case "ROTATE":
-        this.moveTowardPoint(directive.movePoint, ENEMY_ROTATE_SPEED_MPS);
+        // The last few searchers use their existing pressure pace between
+        // rooms, still following every door and respecting acceleration.
+        this.moveTowardPoint(directive.movePoint, directive.aggressive ? ENEMY_PRESSURE_SPEED_MPS : ENEMY_ROTATE_SPEED_MPS);
         break;
       case "INVESTIGATE":
         if (anchorPoint && focus) {
@@ -1115,13 +1157,10 @@ export class EnemyController {
       case "FALLBACK":
       case "RELOAD":
         this.moveTowardPoint(directive.movePoint ?? directive.holdPoint, ENEMY_FALLBACK_SPEED_MPS);
-        if (effectiveState === "RELOAD" && !this.reloading && this.reserve > 0) {
+        if (effectiveState === "RELOAD") {
           const holdPoint = directive.holdPoint ?? directive.movePoint;
           const settled = !holdPoint || Math.hypot(holdPoint.x - this.position.x, holdPoint.z - this.position.z) <= 1.1;
-          if (settled) {
-            this.reloading = true;
-            this.reloadTimer = 0;
-          }
+          if (settled) this.startReload();
         }
         break;
       case "OVERWATCH":
@@ -1387,10 +1426,7 @@ export class EnemyController {
   ): boolean {
     if (this.reloading) return false;
     if (this.mag <= 0) {
-      if (this.reserve > 0) {
-        this.reloading = true;
-        this.reloadTimer = 0;
-      }
+      this.startReload();
       return false;
     }
 
@@ -1470,10 +1506,7 @@ export class EnemyController {
     }
 
     this.mag -= 1;
-    if (this.mag <= 0 && this.reserve > 0) {
-      this.reloading = true;
-      this.reloadTimer = 0;
-    }
+    if (this.mag <= 0) this.startReload();
 
     if (bestHitId !== null) {
       onEnemyShot(bestHitId, this.gameplayTuning.enemy.combat.damagePerHit);

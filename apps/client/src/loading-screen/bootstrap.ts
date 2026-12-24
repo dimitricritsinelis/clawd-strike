@@ -2,12 +2,11 @@ import { parseLoadingUrlParams } from "../runtime/utils/UrlParams";
 import { RUNTIME_TEXT_API_VERSION } from "../shared/runtimeTextApi";
 import { LoadingAmbientAudio } from "./audio";
 import {
-  OVERLAY_PRELOAD_TIMEOUT_MS,
   getLoadingScreenAmbientAudioSources,
   preloadLoadingScreenAssets,
 } from "./assets";
 import type { LoadingAmbientAudioOptions } from "./audio";
-import type { LoadingScreenHandoff, LoadingScreenInitialNameEntry, LoadingScreenMode } from "./types";
+import type { LoadingScreenHandoff, LoadingScreenInitialNameEntry, LoadingScreenMode, RuntimeLaunchSelection } from "./types";
 import { createLoadingScreenUI } from "./ui";
 import { getSharedChampionSnapshot, loadSharedChampion } from "../shared/sharedChampionClient";
 import {
@@ -21,7 +20,7 @@ import { isMobileDevice } from "../runtime/input/MobileDetect";
 export type BootstrapLoadingScreenOptions = {
   handoff?: LoadingScreenHandoff;
   audio?: Partial<LoadingAmbientAudioOptions>;
-  initialNameEntry?: LoadingScreenInitialNameEntry | null;
+  initialNameEntry?: LoadingScreenInitialNameEntry | RuntimeLaunchSelection | null;
 };
 
 export type LoadingScreenHandle = {
@@ -39,7 +38,6 @@ const DEFAULT_AUDIO: LoadingAmbientAudioOptions = {
   startDelayMs: 0,
 };
 
-const OVERLAY_LOADING_BANNER = "Loading menu art...";
 const OVERLAY_FAILURE_BANNER = "Menu art unavailable";
 
 export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = {}): LoadingScreenHandle {
@@ -71,6 +69,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
       : resolveGameplayProfileIdentity({ controlMode: "human", isMobile: true }).identity;
   };
 
+  // Keep the public observation for the selected profile current even while the menu is open.
   const previewLoadingBoard = (mode: LoadingScreenMode, forceLoad = false): void => {
     const nextIdentity = resolveLoadingIdentity(mode);
     const identityChanged = nextIdentity !== loadingProfileIdentity;
@@ -78,12 +77,10 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
 
     loadingProfileIdentity = nextIdentity;
     sharedChampionSnapshot = getSharedChampionSnapshot(loadingProfileIdentity);
-    ui.setSharedChampion(sharedChampionSnapshot);
     const requestSerial = ++championLoadSerial;
     void loadSharedChampion({ profileIdentity: loadingProfileIdentity }).then((snapshot) => {
       if (disposed || requestSerial !== championLoadSerial) return;
       sharedChampionSnapshot = snapshot;
-      ui.setSharedChampion(snapshot);
     });
   };
 
@@ -107,6 +104,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
     onPreviewMode: (mode) => {
       if (disposed) return;
       previewLoadingBoard(mode);
+      options.handoff?.onPreviewMode?.(mode);
     },
     onSelectMode: (mode, playerName) => {
       if (disposed) return;
@@ -161,7 +159,6 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
     : audioForced === "0" || isAutomatedClient() || runtimeUrlIsAgent;
   loadingAmbient.setMuted(ambientMuted);
   ui.setMuteState(loadingAmbient.isMuted());
-  ui.setSharedChampion(sharedChampionSnapshot);
   ui.show();
   ui.setBackgroundReady(false);
   ui.setAssetReady(false);
@@ -180,17 +177,11 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
       return backgroundPreload;
     });
     const mainMenuSurfacePromise = ui.prepareMainMenuSurface();
-
-    let overlayTimedOut = false;
-    const overlayTimeoutId = window.setTimeout(() => {
-      overlayTimedOut = true;
-      if (disposed) return;
-      console.warn(`[loading-screen] overlay assets still loading after ${OVERLAY_PRELOAD_TIMEOUT_MS}ms`);
-      ui.showBanner(OVERLAY_LOADING_BANNER, { persist: true });
-    }, OVERLAY_PRELOAD_TIMEOUT_MS);
+    // Queue the tiny text field before the map texture requests compete for
+    // the browser's network and image decoder slots.
+    void ui.prepareNameEntrySurface();
 
     const mainMenuReady = await mainMenuSurfacePromise;
-    window.clearTimeout(overlayTimeoutId);
     if (disposed) return;
 
     await backgroundPreloadPromise;
@@ -201,10 +192,8 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
       return;
     }
 
-    if (overlayTimedOut) {
-      ui.hideBanner();
-    }
     ui.setAssetReady(true);
+    options.handoff?.onMenuReady?.();
     ui.warmLazyAssets();
   })();
 

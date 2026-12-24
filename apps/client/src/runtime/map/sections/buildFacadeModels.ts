@@ -1,3 +1,5 @@
+import { buildNow, type BuildSteps } from "../world/sceneBuild";
+import { openGardenGates } from "./gardenOpenings";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { Box3, Group, Mesh, type Material, type MeshStandardMaterial, type Object3D } from "three";
 import { applyWallShaderTweaks } from "../../render/materials/applyWallShaderTweaks";
@@ -112,13 +114,86 @@ function rebindPackMaterials(
   });
 }
 
+// A section batches unrelated objects by finish. Retire whole triangles
+// within the measured section-local box, leaving the shared template alone.
+// Coordinates are local east, height, north. The tests use the installed GLBs.
+type Fitting = {
+  materials: string[];
+  bounds: [number, number, number, number, number, number];
+  replacement?: boolean;
+};
+const fittings: Record<string, Fitting[]> = {
+  section_unit_fountain_court: [{
+    materials: ["bz06_fine_linen", "bz04_craft_dark_iron", "bz09_fountain_timber"],
+    bounds: [-0.002, 4.79, 9.16, 0.211, 7.18, 10.14],
+  }],
+  section_unit_textile_arcade: [
+    { materials: ["bz06_fine_linen", "bz04_craft_dark_iron", "bz10_textile_timber"],
+      bounds: [10.78, 3.34, 14.90, 11.002, 5.48, 15.80] },
+    { materials: ["bz06_cream_woven_cloth", "bz10_textile_cloth"], replacement: true,
+      bounds: [10.96, 0.939, 1.26, 11.24, 2.30, 2.65] },
+  ],
+  section_unit_covered_souk: [{
+    materials: ["bz21_souk_cloth"], replacement: true,
+    bounds: [11.96, 0.939, 1.98, 12.24, 2.30, 3.37],
+  }],
+  section_unit_tea_terrace: [{
+    materials: ["bz17_tea_porcelain"], replacement: true,
+    bounds: [9.7, 1.38, 1.42, 9.88, 2.12, 2.6],
+  }],
+  section_unit_caravan_court: [{
+    materials: ["bz14_caravan_cloth"], replacement: true,
+    bounds: [-1.84, 1.47, 13.54, -1.66, 2.41, 15.14],
+  }],
+  section_unit_spawn_a_courtyard: [{
+    materials: ["bz04_craft_ceramic"], replacement: true,
+    bounds: [6.04, 1.15, -0.21, 6.85, 1.71, 0.06],
+  }],
+  section_unit_spawn_b_courtyard: [{
+    materials: ["bz05_b_ceramic", "bz12_stock_ceramic_pot", "bz06_fine_linen"], replacement: true,
+    bounds: [2.9, 0.939, 13.83, 4.47, 1.15, 14.56],
+  }, {
+    materials: ["bz06_cream_woven_cloth", "bz06_fine_linen"], replacement: true,
+    bounds: [21.88, 0.939, 11.38, 22.39, 1.65, 12.81],
+  }],
+};
+
+export function retireSectionFittings(section: Group, modelId: string, textured: boolean): void {
+  const records = fittings[modelId];
+  if (!records) return;
+  section.traverse(node => {
+    if (!(node instanceof Mesh) || Array.isArray(node.material)) return;
+    const fittings = records.filter(item => (!item.replacement || textured) && item.materials.includes(node.material.name));
+    if (!fittings.length) return;
+    const geometry = node.geometry;
+    const indices = geometry.getIndex();
+    if (!indices) return;
+    const p = geometry.getAttribute("position");
+    const inside = (i: number, { bounds: [left, bottom, south, right, top, north] }: Fitting) =>
+      p.getX(i) >= left && p.getX(i) <= right && p.getY(i) >= bottom && p.getY(i) <= top
+      && p.getZ(i) >= south && p.getZ(i) <= north;
+    const kept: number[] = [];
+    for (let i = 0; i < indices.count; i += 3) {
+      const a = indices.getX(i), b = indices.getX(i + 1), c = indices.getX(i + 2);
+      if (!fittings.some(part => inside(a, part) && inside(b, part) && inside(c, part))) kept.push(a, b, c);
+    }
+    if (kept.length === indices.count) return;
+    if (kept.length === 0) node.visible = false;
+    else node.geometry = geometry.clone().setIndex(kept);
+  });
+}
+
 /**
  * Mounts authored zone section GLBs. Authoring frame (assets/source/facade_kit.py
  * Frame): plan x east, plan y north, origin at the zone rect's south-west corner
  * on the zone floor, exported Y-up with plan north along glTF -Z, which the
  * design-to-world mapping turns into +Z north with no rotation here.
  */
-export function buildSectionModels(models: readonly RuntimeSectionModel[], library: PropModelLibrary, binding: PackMaterialBinding): Group {
+export function buildSectionModels(models: readonly RuntimeSectionModel[], library: PropModelLibrary, binding: PackMaterialBinding, textured = false, circuit = false): Group {
+  return buildNow(buildSectionModelSteps(models, library, binding, textured, circuit));
+}
+
+export function* buildSectionModelSteps(models: readonly RuntimeSectionModel[], library: PropModelLibrary, binding: PackMaterialBinding, textured: boolean, circuit: boolean): BuildSteps<Group> {
   const root = new Group();
   root.name = "map-section-models";
   for (const section of models) {
@@ -128,6 +203,7 @@ export function buildSectionModels(models: readonly RuntimeSectionModel[], libra
     }
     const model = library.instantiate(section.modelId);
     model.name = `section:${section.zoneId}`;
+    retireSectionFittings(model, section.modelId, textured);
     _bbox.setFromObject(model);
     const declared = model.userData.bz04VisualBounds;
     if (declared) validateSectionBounds(model, section.modelId);
@@ -142,8 +218,10 @@ export function buildSectionModels(models: readonly RuntimeSectionModel[], libra
     }
     const origin = designToWorldVec3(section.origin);
     model.position.set(origin.x, origin.y, origin.z);
+    if (circuit) openGardenGates(model, section.zoneId, origin.x, origin.z);
     rebindPackMaterials(model, binding, origin.y);
     root.add(model);
+    yield;
   }
   return root;
 }

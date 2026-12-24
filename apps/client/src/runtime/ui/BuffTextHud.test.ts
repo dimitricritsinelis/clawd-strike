@@ -3,7 +3,7 @@ import test from "node:test";
 import type { ActiveBuffSnapshot } from "../buffs/BuffManager";
 import { DESKTOP_HUMAN_GAMEPLAY_TUNING } from "../tuning/gameplayTuning";
 import { createBuffDisplayCopy } from "./BuffDisplayCopy";
-import { getDisplayedBuffTypes } from "./BuffTextHud";
+import { buffCaption, getDisplayedBuffTypes } from "./BuffTextHud";
 
 function active(type: ActiveBuffSnapshot["type"]): ActiveBuffSnapshot {
   return { type, remainingS: 15, durationS: 15, persistent: false };
@@ -20,21 +20,17 @@ test("buff effect text matches the shared gameplay baseline", () => {
   });
   assert.deepEqual(copy.detailedEffects, {
     speed_boost: "+20% movement speed",
-    rapid_fire: "0.08 s fire interval, 1.35\u00D7 reload speed",
-    unlimited_ammo: "Reloads never drain reserve ammo",
-    health_boost: "+30 bonus health, lasts until shot off (absorbs damage first)",
+    rapid_fire: "+25% fire rate, +35% reload speed",
+    unlimited_ammo: "Reloads use no reserve ammo",
+    health_boost: "30 shield points absorb damage first",
   });
   assert.equal(copy.standardDurationLabel, "10s");
   assert.deepEqual(copy.durationLabels, {
     speed_boost: "10s",
     rapid_fire: "10s",
     unlimited_ammo: "10s",
-    health_boost: "Until broken",
+    health_boost: "Until depleted",
   });
-  assert.equal(
-    copy.perfectWaveDescription,
-    "Score 10 headshot kills in a single wave to activate all four buffs simultaneously (Iron Skin lasts until broken) for 15 seconds at the start of the next wave.",
-  );
 });
 
 test("buff copy follows a future profile tuning instead of retaining baseline numbers", () => {
@@ -49,7 +45,6 @@ test("buff copy follows a future profile tuning instead of retaining baseline nu
       freeReloads: false,
       shieldHealth: 25,
       shieldPersistsUntilBroken: false,
-      perfectWave: { mode: "all-four" as const, durationS: 12 },
     },
   };
   const copy = createBuffDisplayCopy(divergentTuning);
@@ -60,14 +55,11 @@ test("buff copy follows a future profile tuning instead of retaining baseline nu
   assert.equal(copy.compactEffects.health_boost, "+25 HP");
   assert.equal(copy.detailedEffects.health_boost, "+25 overshield (absorbs damage first)");
   assert.equal(copy.standardDurationLabel, "8s");
+  assert.equal(copy.detailedEffects.rapid_fire, "+11.1% fire rate, +20% reload speed");
   assert.equal(copy.durationLabels.health_boost, "8s");
-  assert.equal(
-    copy.perfectWaveDescription,
-    "Score 10 headshot kills in a single wave to activate all four buffs simultaneously for 12 seconds at the start of the next wave.",
-  );
 });
 
-test("single-buff Rallying Cry displays its actual selected buff instead of all four effects", () => {
+test("a single pickup displays only its own effect", () => {
   assert.deepEqual(getDisplayedBuffTypes([active("rapid_fire")]), ["rapid_fire"]);
 });
 
@@ -80,4 +72,13 @@ test("displayed active effects stay unique and follow canonical HUD order", () =
     ]),
     ["speed_boost", "health_boost"],
   );
+});
+
+test("buff captions round up active seconds and show remaining shield instead of an expiry", () => {
+  const speed = active("speed_boost");
+  assert.equal(buffCaption("+20% Speed", { ...speed, remainingS: 7.1 }, 0), "+20% Speed  8s");
+  assert.equal(buffCaption("+20% Speed", { ...speed, remainingS: 0.01 }, 0), "+20% Speed  1s");
+  const ironSkin = { ...active("health_boost"), persistent: true, remainingS: 0 };
+  assert.equal(buffCaption("+30 HP", ironSkin, 17), "+17 HP");
+  assert.equal(buffCaption("+30 HP", active("health_boost"), 0), "+30 HP  15s");
 });

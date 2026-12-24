@@ -1,4 +1,3 @@
-import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import {
   AdditiveBlending,
   CanvasTexture,
@@ -13,13 +12,14 @@ import {
   SphereGeometry,
   Sprite,
   SpriteMaterial,
-  SRGBColorSpace,
   Vector3,
   type AnimationClip,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { clone as cloneSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { disposeObjectRoot } from "../utils/disposeObjectRoot";
+import { EnemyNameplate } from "./EnemyNameplate";
+import type { RaiderPose } from "./RaiderPosture";
 import type { TraversalSurfaceResolver } from "../sim/TraversalSurfaceResolver";
 import {
   FLINCH_PITCH_RAD,
@@ -34,7 +34,7 @@ const MODEL_URL = "/assets/models/characters/enemy_raider_next/raider.glb";
 // Budget ratchet for future asset swaps: at 10 enemies per wave, a model above
 // this leaves the whole wave near half the map's remaining tri headroom.
 //
-// Pinned just above the shipping Raider_Low plus rifle count (7,814 tris) so a
+// Pinned just above the shipping Raider_Low plus rifle count so a
 // heavier re-export actually trips it. Keep this in step with the asset: a
 // threshold at or above whatever ships can never fire and protects nothing,
 // which is exactly how the earlier 30,000 sat uselessly above a 24,986-tri
@@ -49,7 +49,6 @@ const HEAD_Y_OFFSET = 1.4;
 const FALLBACK_MUZZLE_X_OFFSET = 0.24;
 const FALLBACK_MUZZLE_Y_OFFSET = 1.1;
 const FALLBACK_MUZZLE_Z_OFFSET = 0.38;
-const NAME_Y_OFFSET = 2.2;
 
 const BODY_COLOR = 0x2a2e2a;
 const HEAD_COLOR = 0x3a2e28;
@@ -168,8 +167,20 @@ function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader): Promise<EnemyMode
       // Three clamps this to the device's supported anisotropy at upload.
       gltf.scene.traverse((child) => {
         if (!(child instanceof Mesh)) return;
+        // Keep the same atlas and shader at distance. Reduce the fine weave's
+        // specular breakup as it approaches subpixel scale on the far mesh.
+        if (child.name === "Raider_Low" && child.material instanceof MeshStandardMaterial) {
+          child.material = child.material.clone();
+          child.material.normalScale.multiplyScalar(.68);
+        }
         for (const material of Array.isArray(child.material) ? child.material : [child.material]) {
           if (!(material instanceof MeshStandardMaterial)) continue;
+          if ((child.name === "Raider_High" || child.name === "Raider_Low") && material.roughnessMap) {
+            // The garment bake packs local occlusion into the existing ORM
+            // red channel. Only attenuate indirect light in recessed areas.
+            material.aoMap = material.roughnessMap;
+            material.aoMapIntensity = .82;
+          }
           for (const texture of [material.map, material.normalMap, material.roughnessMap, material.metalnessMap]) {
             if (texture) texture.anisotropy = 4;
           }
@@ -185,39 +196,6 @@ function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader): Promise<EnemyMode
 
   enemyModelTemplate = promise;
   return promise;
-}
-
-function createNameTagTexture(name: string): CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 64;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    // Dark pill background
-    ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
-    ctx.beginPath();
-    const maybeRoundRect = (ctx as CanvasRenderingContext2D & {
-      roundRect?: (x: number, y: number, w: number, h: number, r: number) => void;
-    }).roundRect;
-    if (typeof maybeRoundRect === "function") {
-      maybeRoundRect.call(ctx, 4, 4, 248, 56, 10);
-    } else {
-      ctx.rect(4, 4, 248, 56);
-    }
-    ctx.fill();
-
-    // Name text
-    ctx.fillStyle = "#e8f4ff";
-    ctx.font = "bold 30px Arial, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(name, 128, 34);
-  }
-
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = SRGBColorSpace;
-  texture.needsUpdate = true;
-  return texture;
 }
 
 function createMuzzleFlashTexture(): CanvasTexture {
@@ -255,11 +233,8 @@ export class EnemyVisual {
   private readonly fallbackMotion = new RaiderMotion();
   private footstep = false;
   private disposed = false;
-  private readonly nameSprite: Sprite;
-  private namesVisible = true;
+  readonly nameSprite: EnemyNameplate;
   private renderVisible = true;
-  private readonly nameTexture: CanvasTexture;
-  private readonly nameMaterial: SpriteMaterial;
   private readonly muzzleAnchor: Group;
 
   // Death fall
@@ -323,16 +298,7 @@ export class EnemyVisual {
     this.trackFlash(this.bodyMat);
     this.trackFlash(this.headMat);
 
-    // Name tag sprite
-    this.nameTexture = createNameTagTexture(name);
-    this.nameMaterial = new SpriteMaterial({
-      map: this.nameTexture,
-      transparent: true,
-      depthTest: false,
-    });
-    this.nameSprite = new Sprite(this.nameMaterial);
-    this.nameSprite.position.y = NAME_Y_OFFSET;
-    this.nameSprite.scale.set(1.2, 0.3, 1.0);
+    this.nameSprite = new EnemyNameplate(name, this.headMesh, HEAD_RADIUS_M);
     this.root.add(this.nameSprite);
 
     this.muzzleAnchor = new Group();
@@ -385,7 +351,8 @@ export class EnemyVisual {
 
         this.bodyMesh.visible = false;
         this.headMesh.visible = false;
-        this.nameSprite.position.y = Math.max(NAME_Y_OFFSET, ENEMY_HEIGHT_M + 0.4);
+        this.nameSprite.head = modelInstance.getObjectByName("Head") ?? this.headMesh;
+        this.nameSprite.crownOffset = 0.25;
       }).catch((error: unknown) => {
         // Model load failed — fallback body/head remain visible.
         console.warn("[enemy-visual] model load failed", error);
@@ -396,7 +363,7 @@ export class EnemyVisual {
   }
 
   update(x: number, y: number, z: number, yaw: number, isAlive: boolean,
-    dt = 0, grounded = true, surfaces?: TraversalSurfaceResolver, viewerDistanceM = 0): void {
+    dt = 0, grounded = true, surfaces?: TraversalSurfaceResolver, viewerDistanceM = 0, pose?: RaiderPose): void {
     this.footstep = false;
     // When fading out, only update position so the corpse stays in place.
     // Visibility and yaw are controlled by the fade logic.
@@ -411,7 +378,7 @@ export class EnemyVisual {
     this.root.position.set(x, y, z);
     this.root.rotation.set(0, yaw, 0);
     if (this.animation) {
-      this.animation.update(this.root.position, yaw, dt, grounded, surfaces, viewerDistanceM);
+      this.animation.update(this.root.position, yaw, dt, grounded, surfaces, viewerDistanceM, pose);
       this.footstep = this.animation.stepped;
     } else {
       this.footstep = this.fallbackMotion.update(this.root.position, yaw, dt, grounded) && this.fallbackMotion.stepped;
@@ -463,21 +430,15 @@ export class EnemyVisual {
     this.hitFlashFresh = false;
     this.applyHitFlash();
     this.root.visible = this.renderVisible;
-    this.nameSprite.visible = this.namesVisible;
+    this.nameSprite.visible = false;
 
     this.bodyMat.opacity = 1;
     this.headMat.opacity = 1;
-    this.nameMaterial.opacity = 1;
 
     this.muzzleTimerS = 0;
     this.muzzleBaseScale = 1;
     if (this.muzzleFlash) this.muzzleFlash.visible = false;
     if (this.muzzleFlashMat) this.muzzleFlashMat.opacity = 0;
-  }
-
-  setNameVisible(visible: boolean): void {
-    this.namesVisible = visible;
-    if (!this.fadingOut) this.nameSprite.visible = visible;
   }
 
   setRenderVisible(visible: boolean): void {
@@ -571,8 +532,7 @@ export class EnemyVisual {
       this.modelRoot = null;
     }
     disposeObjectRoot(this.root);
-    this.nameTexture.dispose();
-    this.nameMaterial.dispose();
+    this.nameSprite.disposeTextures();
     if (this.muzzleFlashTex) {
       this.muzzleFlashTex.dispose();
       this.muzzleFlashTex = null;

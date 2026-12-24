@@ -26,6 +26,7 @@
     "smoke:loading-screen-perf": "node scripts/loading-screen-perf-smoke.mjs",
     "smoke:wave-ammo-reset": "node scripts/wave-ammo-reset-smoke.mjs",
     "verify:skills": "node scripts/verify-skills-contract.mjs",
+    "capture:details": "node scripts/capture-bazaar-details.mjs",
     "capture:shots": "node scripts/capture-map-shots.mjs",
     "qa:completion": "node scripts/qa-completion-gate.mjs",
     "assets:loading-screen": "node scripts/optimize-loading-screen-assets.mjs",

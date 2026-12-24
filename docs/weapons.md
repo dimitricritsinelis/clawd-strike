@@ -63,6 +63,18 @@ Compare singles and bursts at matched loudness, then listen with the market and 
 
 Reload sounds use a softer contact underneath the main accents and a longer layer of fabric movement. A separate gain envelope lowers the market dialogue by 3.6 dB during a reload and releases it on completion, pause or cancellation. Wind and footstep levels stay unchanged.
 
+### Bazaar and squad sound
+
+[BazaarAmbience](../apps/client/src/runtime/audio/BazaarAmbience.ts) fades the wind, market and six locally synthesized details as the player changes districts. Water follows the placed fountain. Covered areas soften the wind, while the souk keeps its crowd. Two isolated calls in the original crowd recording sounded like nearby enemies, so the decoder crossfades those moments into quieter portions of the same recording. Check the 12-second wind seam and 48-second market loop after any edit.
+
+[EnemyCalls](../apps/client/src/runtime/enemies/EnemyCalls.ts) reacts to sightings, hits, firing, reloads and movement orders. Starts are at least three seconds apart. A nearby teammate with a different voice can answer once inside that gap, at most once per ten seconds. The reply waits for the first clip’s duration on the simulation clock and checks life, separation and audibility again before playback. A confirming spotter must still see the player. Speaker and category cooldowns are ten seconds. The speech never changes targeting or movement. Radio reports stay silent.
+
+[Landmark calls](../apps/client/src/runtime/enemies/CalloutLocations.ts) use the actual sighting position and authored geometry. The fountain and gate lines are local to their landmarks. The left arch depends on the approach. The call to check stalls refers to the speaker’s own surroundings. Recheck these conditions after changes to Bazaar geometry.
+
+[Squad takes](../apps/client/src/runtime/audio/squadTakes.ts) assigns the Easygoing or Rough and Ready voice by stable enemy ID, independently of the rotating callsign. The two voices cover all 24 selected lines and additional reactions in 58 recordings. They replace the original three voices throughout combat. The [clip table](../apps/client/src/runtime/audio/squadClips.ts) uses variable lengths in milliseconds so short calls can get prompt replies. Keep the table and [provenance](../assets/source/audio/squad-calls.provenance.json) synchronized with the MP3. Voice loading is independent of the rifle and missed calls are discarded. Check all cuts with the [squad mix](../apps/client/playwright/squad-audio.spec.ts) at 44.1 kHz alongside the weapon spec at 48 kHz.
+
+Shots, steps, magazine releases and calls share listener direction and wall checks. The enemy rifle carries more low midrange and uses stronger attenuation before its limiter so cover remains audible at close range. The kill sound has a 12 dB trim before compression for approximately 8 dB less output. Empty trigger sounds have a 6 dB trim. Recheck both if compressor settings change.
+
 ## Verification
 
 Run the relevant weapon unit tests and both focused browser specs. The viewmodel spec measures thumb contact, magazine visibility, glove intersection, trigger framing and cancel/restart continuity. Listen to shots, reload interruptions and ambient balance after audio edits. These specs run outside the CI smoke subset. [Viewmodel spec](../apps/client/playwright/weapon-viewmodel.spec.ts) · [Audio spec](../apps/client/playwright/weapon-audio.spec.ts) · [Test commands](development.md#focused-browser-checks)

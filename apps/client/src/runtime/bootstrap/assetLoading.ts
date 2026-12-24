@@ -5,16 +5,16 @@ import { FACADE_MANIFEST_URL, FLOOR_MANIFEST_URL, PROP_MANIFEST_URL, WALL_MANIFE
 import { plannedFloorMaterialIds, plannedPropModelIds, plannedWallMaterialIds,
   qaFloorMaterialRequestId, qaPropModelRequestId, qaWallMaterialRequestId,
   type QaAssetPlan, type QaAssetReadinessTracker } from "../qa/assetReadiness";
+import { facadeModelIds } from "./modelWarmup";
 import type { RuntimeMapAssets } from "../map/spec/types";
 import type { RuntimeWarmupAssets } from "../warmup";
 import type { RuntimeFloorQuality, RuntimeUrlParams } from "../utils/UrlParams";
 
 export async function loadRuntimeMaterials({
-  runtimeParams, performanceSafeFallback, mobile, warmupAssets, mapAssets,
-  qaAssetPlan, qaAssetTracker, effectiveFloorQuality, appendWarning,
+  runtimeParams, mobile, warmupAssets, mapAssets,
+  qaAssetPlan, qaAssetTracker, effectiveFloorQuality, appendWarning, signal,
 }: {
   runtimeParams: RuntimeUrlParams;
-  performanceSafeFallback: boolean;
   mobile: boolean;
   warmupAssets: RuntimeWarmupAssets | null;
   mapAssets: RuntimeMapAssets;
@@ -22,9 +22,10 @@ export async function loadRuntimeMaterials({
   qaAssetTracker: QaAssetReadinessTracker | null;
   effectiveFloorQuality: RuntimeFloorQuality;
   appendWarning: (message: string) => void;
+  signal?: AbortSignal;
 }) {
   let resolvedFloorMode = runtimeParams.floorMode;
-  if (performanceSafeFallback || mobile) {
+  if (mobile) {
     resolvedFloorMode = "blockout";
   }
   let floorMaterials: FloorMaterialLibrary | null = null;
@@ -76,7 +77,7 @@ export async function loadRuntimeMaterials({
   }
 
   let resolvedWallMode = runtimeParams.wallMode;
-  if (performanceSafeFallback || mobile) {
+  if (mobile) {
     resolvedWallMode = "blockout";
   }
   let wallMaterials: WallMaterialLibrary | null = null;
@@ -128,6 +129,8 @@ export async function loadRuntimeMaterials({
     }
   }
 
+  signal?.throwIfAborted();
+  const warmed = qaAssetTracker ? null : await warmupAssets?.models?.claim(signal);
   let propModels: PropModelLibrary | null = null;
   const qaPropRequestIds = qaAssetPlan?.propModelIds.map(qaPropModelRequestId) ?? [];
   try {
@@ -142,11 +145,14 @@ export async function loadRuntimeMaterials({
     } else {
       // Mobile has never loaded the R8 wall-foot clutter models; buildR8Clutter
       // skips records whose model is absent.
-      propModels = await PropModelLibrary.load(PROP_MANIFEST_URL, {
+      propModels = warmed?.props ?? await PropModelLibrary.load(PROP_MANIFEST_URL, {
         modelIds: new Set(plannedPropModelIds(mapAssets, !mobile)),
+        concurrency: mobile ? 1 : 2,
+        ...(signal ? { signal } : {}),
       });
     }
   } catch (error) {
+    signal?.throwIfAborted();
     if (qaAssetTracker) {
       for (const requestId of qaPropRequestIds) qaAssetTracker.fail(requestId, error);
       qaAssetTracker.fail("prop-model-pack", error);
@@ -165,18 +171,17 @@ export async function loadRuntimeMaterials({
   // profile (mobile included); without them the map falls back to flat
   // blockout walls. Collision never depends on these models.
   let facadeModels: PropModelLibrary | null = null;
-  const facadeModelIds = new Set([
-    ...(mapAssets.blockout.sectionModels ?? []).map((section) => section.modelId),
-    ...(mapAssets.blockout.authoredPlacements ?? []).map((placement) => placement.modelId),
-  ]);
-  if (facadeModelIds.size > 0) {
+  const facadeIds = facadeModelIds(mapAssets);
+  if (facadeIds.size > 0) {
     try {
-      facadeModels = await PropModelLibrary.load(FACADE_MANIFEST_URL, {
-        modelIds: facadeModelIds,
-        concurrency: 4,
+      facadeModels = warmed?.facades ?? await PropModelLibrary.load(FACADE_MANIFEST_URL, {
+        modelIds: facadeIds,
+        concurrency: mobile && !qaAssetTracker ? 2 : 4,
+        ...(signal ? { signal } : {}),
         ...(qaAssetTracker ? { requestObserver: qaAssetTracker.observer } : {}),
       });
     } catch (error) {
+      signal?.throwIfAborted();
       const message = error instanceof Error ? error.message : String(error);
       if (qaAssetTracker) {
         throw new Error(`[qa-assets] facade model pack failed; capture is blocked: ${message}`);

@@ -9,6 +9,7 @@ export class CountdownHud {
 
   constructor(mountEl: HTMLElement) {
     this.root = document.createElement("div");
+    this.root.className = "hud-countdown";
     Object.assign(this.root.style, {
       position: "absolute",
       inset: "0",

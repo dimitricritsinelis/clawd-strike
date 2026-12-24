@@ -1,6 +1,8 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import {
   advanceRuntime,
+  buildRuntimeUrl,
+  waitForRuntimeReady,
   gotoAgentRuntimeViaUi,
   readDocumentedAgentState,
 } from "../scripts/lib/runtimePlaywright.mjs";
@@ -16,14 +18,6 @@ import {
 const STATS_ADMIN_TOKEN = process.env.STATS_ADMIN_TOKEN ?? "clawd-strike-dev-stats-admin-token";
 const SHARED_CHAMPION_ADMIN_TOKEN = process.env.SHARED_CHAMPION_ADMIN_TOKEN
   ?? "clawd-strike-playwright-shared-champion-admin-token";
-
-function formatScore(score: number): string {
-  return score.toLocaleString("en-US");
-}
-
-function formatLoadingScore(score: number): string {
-  return score.toLocaleString("en-US");
-}
 
 function createChampion(
   holderName: string,
@@ -885,7 +879,7 @@ test("validated run stats store only accepted finishes", async ({ request }, tes
   expect(acceptedOverview.body.overview.totalRuns).toBe(1);
 });
 
-test("shows the same shared champion across loading, HUD, and death surfaces", async ({ browser, request }, testInfo) => {
+test("preserves champion data across loading, play and death without displaying a scoreboard", async ({ browser, request }, testInfo) => {
   const baseUrl = testInfo.project.use.baseURL as string;
   const current = await readSharedChampion(request, baseUrl, DESKTOP_AGENT_IDENTITY);
   const currentScore = typeof current.champion?.score === "number" ? current.champion.score : 0;
@@ -914,19 +908,22 @@ test("shows the same shared champion across loading, HUD, and death surfaces", a
     await pageA.getByTestId("agent-mode").click();
     await pageB.getByTestId("agent-mode").click();
 
-    await expect(pageA.getByTestId("loading-world-champion-name")).toHaveText(holderName.toUpperCase());
-    await expect(pageB.getByTestId("loading-world-champion-name")).toHaveText(holderName.toUpperCase());
-    await expect(pageA.getByTestId("loading-world-champion-score")).toHaveText(formatLoadingScore(nextRun.score));
-    await expect(pageB.getByTestId("loading-world-champion-score")).toHaveText(formatLoadingScore(nextRun.score));
+    const checkBoard = async (page: Page) => {
+      await expect.poll(async () => (await readDocumentedAgentState(page)).sharedChampion).toMatchObject({
+        holderName, score: nextRun.score, controlMode: "agent",
+      });
+      await expect(page.getByText(holderName, { exact: false })).toHaveCount(0);
+      await expect(page.locator('[data-testid*="world-champion"]')).toHaveCount(0);
+    };
+    await checkBoard(pageA);
+    await checkBoard(pageB);
 
     await gotoAgentRuntimeViaUi(pageA, {
       baseUrl,
       agentName: "ChampionProbe",
     });
 
-    await expect(pageA.getByTestId("hud-world-champion-name")).toHaveText(holderName.toUpperCase());
-    await expect(pageA.getByTestId("hud-world-champion-score")).toHaveText(formatScore(nextRun.score));
-    await expect(pageA.getByTestId("hud-world-champion-mode")).toHaveText("AGENT");
+    await checkBoard(pageA);
 
     for (let step = 0; step < 120; step += 1) {
       const state = await readDocumentedAgentState(pageA);
@@ -953,9 +950,9 @@ test("shows the same shared champion across loading, HUD, and death surfaces", a
       return state.gameplay?.gameOverVisible === true;
     }, { timeout: 20_000 }).toBe(true);
 
-    await expect(pageA.getByTestId("death-world-champion-name")).toHaveText(holderName.toUpperCase());
-    await expect(pageA.getByTestId("death-world-champion-score")).toHaveText(formatScore(nextRun.score));
-    await expect(pageA.getByTestId("death-world-champion-mode")).toHaveText("AGENT");
+    await checkBoard(pageA);
+    await expect(pageA.getByTestId("game-over")).toBeVisible();
+    await expect(pageA.getByText(/session best/i)).toHaveCount(0);
   } finally {
     await contextA.close();
     await contextB.close();
@@ -997,7 +994,8 @@ test("automated localhost runtime reads its profile board without competitive wr
     agentName: "AutomationProbe",
   });
 
-  await expect(page.getByTestId("hud-world-champion-name")).toHaveText("AUTORECORD");
+  await expect.poll(async () => (await readDocumentedAgentState(page)).sharedChampion).toEqual(agentChampion);
+  await expect(page.getByText("AUTORECORD", { exact: false })).toHaveCount(0);
   await forcePositiveScoreViaDebug(page);
   await driveUntilDeath(page);
 
@@ -1014,8 +1012,8 @@ test("keeps the game bootable when the shared champion API is unavailable", asyn
   await page.route("**/api/high-score*", (route) => route.abort());
 
   await page.goto(new URL("/", baseUrl).toString(), { waitUntil: "domcontentloaded" });
-  await expect(page.getByTestId("loading-world-champion-name")).toHaveText("RECORD OFFLINE");
-  await expect(page.getByTestId("loading-world-champion-score")).toHaveText("N/A");
+  await expect(page.locator('[data-testid*="world-champion"]')).toHaveCount(0);
+
 
   await gotoAgentRuntimeViaUi(page, {
     baseUrl,
@@ -1025,8 +1023,10 @@ test("keeps the game bootable when the shared champion API is unavailable", asyn
   const state = await readDocumentedAgentState(page);
   expect(state.runtimeReady).toBe(true);
   expect(state.sharedChampion).toBeNull();
-  await expect(page.getByTestId("hud-world-champion-name")).toHaveText("Unavailable");
-  await expect(page.getByTestId("hud-world-champion-mode")).toHaveText("OFFLINE");
+  await expect(page.locator('[data-testid*="world-champion"]')).toHaveCount(0);
+  await openRecords(page, baseUrl);
+  await expect(page.getByText("World record unavailable offline.", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("world-champion-score")).toBeHidden();
 });
 
 test("treats malformed shared champion payloads as no champion instead of Unknown", async ({ page }, testInfo) => {
@@ -1054,8 +1054,8 @@ test("treats malformed shared champion payloads as no champion instead of Unknow
   });
 
   await page.goto(new URL("/", baseUrl).toString(), { waitUntil: "domcontentloaded" });
-  await expect(page.getByTestId("loading-world-champion-name")).toHaveText("CLAIM THE CROWN");
-  await expect(page.getByTestId("loading-world-champion-score")).toHaveText("9999");
+  await expect(page.locator('[data-testid*="world-champion"]')).toHaveCount(0);
+
 
   await gotoAgentRuntimeViaUi(page, {
     baseUrl,
@@ -1065,6 +1065,32 @@ test("treats malformed shared champion payloads as no champion instead of Unknow
   const state = await readDocumentedAgentState(page);
   expect(state.runtimeReady).toBe(true);
   expect(state.sharedChampion).toBeNull();
-  await expect(page.getByTestId("hud-world-champion-name")).toHaveText("No champion yet");
-  await expect(page.getByTestId("hud-world-champion-mode")).toHaveText("OPEN");
+  await expect(page.locator('[data-testid*="world-champion"]')).toHaveCount(0);
+  await openRecords(page, baseUrl);
+  await expect(page.getByText("No world champion yet.", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("world-champion-score")).toBeHidden();
+});
+
+async function openRecords(page: Page, baseUrl: string) {
+  await page.goto(buildRuntimeUrl(baseUrl, {
+    autostart: "human", agentName: "RecordProbe", extraSearchParams: { god: 1, qa: 1, floorRes: "1k" },
+  }));
+  await waitForRuntimeReady(page);
+  await expect(page.locator('[data-testid*="world-champion"]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Records" }).click();
+  await expect(page.getByRole("dialog", { name: "Records" })).toBeVisible();
+}
+
+test("only Pause Records displays the champion and the session best", async ({ page }, testInfo) => {
+  const champion = createChampion("Noura", 1520, "human", "2026-03-07T12:05:00.000Z");
+  await page.route("**/api/high-score*", route => route.fulfill({ json: { champion } }));
+  await openRecords(page, testInfo.project.use.baseURL as string);
+  await expect(page.getByTestId("world-champion-name")).toHaveText("Noura");
+  await expect(page.getByTestId("world-champion-score")).toHaveText("1,520");
+  await expect(page.getByTestId("session-best-score")).toHaveText("0");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("world-champion-name")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });

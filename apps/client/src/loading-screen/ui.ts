@@ -1,4 +1,4 @@
-import type { LoadingScreenInitialNameEntry, LoadingScreenMode } from "./types";
+import type { LoadingScreenInitialNameEntry, LoadingScreenMode, RuntimeLaunchSelection } from "./types";
 import {
   getDeviceVariant,
   getLoadingScreenFallbackAssetUrl,
@@ -7,9 +7,6 @@ import {
   type LoadingScreenImageAssetKey,
 } from "./assets";
 import { isMobileDevice } from "../runtime/input/MobileDetect";
-import {
-  type SharedChampionSnapshot,
-} from "../../../shared/highScore";
 import {
   clampPlayerNameInput,
   validatePlayerName,
@@ -30,7 +27,7 @@ type BannerOptions = {
 export type LoadingScreenUI = {
   show: () => void;
   dispose: () => void;
-  primeNameEntry: (state: LoadingScreenInitialNameEntry) => void;
+  primeNameEntry: (state: LoadingScreenInitialNameEntry | RuntimeLaunchSelection) => void;
   setBackgroundReady: (ready: boolean) => void;
   setAssetReady: (ready: boolean) => void;
   setTransitioning: (active: boolean) => void;
@@ -38,11 +35,9 @@ export type LoadingScreenUI = {
   prepareNameEntrySurface: () => Promise<boolean>;
   prepareInfoSurface: () => Promise<boolean>;
   warmLazyAssets: () => void;
-  setSharedChampion: (snapshot: SharedChampionSnapshot) => void;
   setMuteState: (muted: boolean) => void;
   flashMuteToggle: () => void;
   showBanner: (message: string, options?: BannerOptions) => void;
-  hideBanner: () => void;
   getState: () => {
     startVisible: boolean;
     bannerVisible: boolean;
@@ -91,11 +86,6 @@ function clearDocumentSelection(): void {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0) return;
   selection.removeAllRanges();
-}
-
-function formatLoadingChampionScore(value: number): string {
-  if (!Number.isFinite(value)) return "0";
-  return Math.max(0, Math.round(value)).toLocaleString("en-US");
 }
 
 function getPreferredPictureSource(image: HTMLImageElement): string | null {
@@ -246,10 +236,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   const modeBanner = getRequiredEl<HTMLDivElement>("#mode-banner");
   const playerNameInput = getRequiredEl<HTMLInputElement>("#player-name-input");
   const nameEntry = getRequiredEl<HTMLDivElement>(".name-entry");
-  const sharedChampionCard = getRequiredEl<HTMLElement>("#shared-champion-card");
-  const sharedChampionNameEl = getRequiredEl<HTMLElement>("#shared-champion-name");
-  const sharedChampionScoreEl = getRequiredEl<HTMLElement>("#shared-champion-score");
-  const enterGameBtn = document.getElementById("enter-game-btn");
+  const enterGameBtn = getRequiredEl<HTMLButtonElement>("#enter-game-btn");
   const agentModeSupported = !isMobileDevice();
 
   let disposed = false;
@@ -340,10 +327,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     if (mainMenuSurfacePromise) return mainMenuSurfacePromise;
 
     const overlayImages = hydrateDeferredSources(loadingScreenOverlay);
-    mainMenuSurfacePromise = Promise.all([
-      waitForHydratedImages(overlayImages),
-      loadDeferredBackgroundImage(sharedChampionCard),
-    ]).then(([imagesReady, championReady]) => imagesReady && championReady);
+    mainMenuSurfacePromise = waitForHydratedImages(overlayImages);
     return mainMenuSurfacePromise;
   }
 
@@ -560,7 +544,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   }
 
   function onSelectHuman() {
-    if (disposed) return;
+    if (disposed || start.dataset.transitioning === "true") return;
     callbacks.onPreviewMode("human");
     void revealNameEntryWhenReady("human");
   }
@@ -581,7 +565,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   }
 
   function onNameInputKeyDown(event: KeyboardEvent) {
-    if (disposed) return;
+    if (disposed || start.dataset.transitioning === "true") return;
     if (event.key === "Escape") {
       event.preventDefault();
       hideNameEntry();
@@ -616,7 +600,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   }
 
   function onGlobalKeyDown(event: KeyboardEvent) {
-    if (disposed || event.key !== "Escape") return;
+    if (disposed || start.dataset.transitioning === "true" || event.key !== "Escape") return;
     if (start.dataset.infoVisible === "true") {
       event.preventDefault();
       closeInfoScreen();
@@ -650,36 +634,6 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     submitPendingModeSelection();
   });
 
-  function setSharedChampion(snapshot: SharedChampionSnapshot) {
-    if (disposed) return;
-
-    const champion = snapshot.champion;
-    if (snapshot.status === "unavailable") {
-      sharedChampionCard.dataset.state = "unavailable";
-      sharedChampionNameEl.textContent = "RECORD OFFLINE";
-      sharedChampionScoreEl.textContent = "N/A";
-      return;
-    }
-
-    if (champion) {
-      sharedChampionCard.dataset.state = "ready";
-      sharedChampionNameEl.textContent = champion.holderName.toUpperCase();
-      sharedChampionScoreEl.textContent = formatLoadingChampionScore(champion.score);
-      return;
-    }
-
-    if (snapshot.status === "loading" || snapshot.status === "idle") {
-      sharedChampionCard.dataset.state = "loading";
-      sharedChampionNameEl.textContent = "SCANNING LEGENDS";
-      sharedChampionScoreEl.textContent = "...";
-      return;
-    }
-
-    sharedChampionCard.dataset.state = "empty";
-    sharedChampionNameEl.textContent = "CLAIM THE CROWN";
-    sharedChampionScoreEl.textContent = "9999";
-  }
-
   return {
     show() {
       start.style.display = "grid";
@@ -691,9 +645,10 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       }
       void revealNameEntryWhenReady(state.mode, {
         prefillValue: state.playerName,
+        shouldFocus: "validationReason" in state,
       }).then((revealed) => {
         if (!revealed || disposed || pendingMode !== state.mode) return;
-        setNameInputValidationState(state.validationReason);
+        if ("validationReason" in state) setNameInputValidationState(state.validationReason);
       });
     },
     setBackgroundReady(ready) {
@@ -715,11 +670,10 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       if (start.dataset.transitioning === nextValue) return;
       start.dataset.transitioning = nextValue;
       start.setAttribute("aria-busy", nextValue);
-      if (active) {
-        showBanner("Loading game...", { persist: true });
-      } else {
-        hideBanner();
-      }
+      enterGameBtn.disabled = active;
+      playerNameInput.readOnly = active;
+      loadingScreenOverlay.inert = active;
+      hideBanner();
     },
     prepareMainMenuSurface() {
       return prepareMainMenuSurface();
@@ -733,7 +687,6 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     warmLazyAssets() {
       queueLazyAssetWarmup();
     },
-    setSharedChampion,
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -759,7 +712,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       muteToggleBtn.classList.toggle("is-muted", muted);
       muteToggleBtn.classList.toggle("is-unmuted", !muted);
       muteToggleBtn.setAttribute("aria-pressed", muted ? "true" : "false");
-      muteToggleBtn.setAttribute("aria-label", muted ? "Unmute loading ambience" : "Mute loading ambience");
+      muteToggleBtn.setAttribute("aria-label", muted ? "Unmute lobby ambience" : "Mute lobby ambience");
     },
     flashMuteToggle() {
       muteToggleBtn.classList.remove("flash");
@@ -768,9 +721,6 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     },
     showBanner(message, options) {
       showBanner(message, options);
-    },
-    hideBanner() {
-      hideBanner();
     },
     getState() {
       return {
