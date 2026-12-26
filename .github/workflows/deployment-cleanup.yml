@@ -1,0 +1,86 @@
+name: Deployment cleanup
+
+on:
+  repository_dispatch:
+    types: [vercel.deployment.success, vercel.deployment.promoted]
+  schedule:
+    # The museum uses standalone static uploads and has no Git integration.
+    - cron: "37 * * * *"
+    - cron: "13 6 * * *"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Remove superseded deployments after live checks
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clawd-deployment-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: >-
+      github.repository == 'dimitricritsinelis/clawd-strike' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'repository_dispatch' ||
+       (github.event.sender.login == 'vercel[bot]' &&
+        github.event.client_payload.project.id == 'prj_hIZDDdIJH3sAKX2ljzf7hNHOVydW' &&
+        github.event.client_payload.environment == 'production'))
+    strategy:
+      fail-fast: false
+      matrix:
+        site: ${{ fromJSON(github.event_name == 'repository_dispatch' && '["game"]' || github.event.schedule == '37 * * * *' && '["museum"]' || '["game","museum"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: deployment-cleanup
+      deployment: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Identify live deployment and list obsolete builds
+        id: plan
+        env:
+          CLEANUP_TOKEN: ${{ secrets[matrix.site == 'game' && 'VERCEL_GAME_CLEANUP' || 'VERCEL_MUSEUM_CLEANUP'] }}
+        run: |
+          if [[ -z "$CLEANUP_TOKEN" && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            echo "::warning::Cleanup inactive for ${{ matrix.site }}. Configure its project token in deployment-cleanup."
+            exit 0
+          fi
+          node scripts/ops/deployment-cleanup.mjs "${{ matrix.site }}" --plan
+
+      - uses: pnpm/action-setup@v6
+        if: steps.plan.outputs.live
+      - name: Install browser for live verification
+        if: steps.plan.outputs.live
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm --filter @clawd-strike/client exec playwright install --with-deps chromium
+
+      - name: Verify public gameplay, firing and leaderboard
+        if: steps.plan.outputs.live && matrix.site == 'game'
+        env:
+          BASE_URL: https://clawd-strike.vercel.app/
+        run: |
+          curl -fsS --max-time 20 "${BASE_URL}api/high-score" | jq -e 'has("champion")' >/dev/null
+          pnpm smoke:public
+
+      - name: Verify live museum scenes
+        if: steps.plan.outputs.live && matrix.site == 'museum'
+        run: pnpm --filter @clawd-strike/client smoke:museum
+
+      - name: Revalidate domain and delete by deployment ID
+        if: steps.plan.outputs.live && (github.event_name != 'workflow_dispatch' || inputs.apply)
+        env:
+          CLEANUP_TOKEN: ${{ secrets[matrix.site == 'game' && 'VERCEL_GAME_CLEANUP' || 'VERCEL_MUSEUM_CLEANUP'] }}
+          VERIFIED_ID: ${{ steps.plan.outputs.live }}
+        run: node scripts/ops/deployment-cleanup.mjs "${{ matrix.site }}" --apply

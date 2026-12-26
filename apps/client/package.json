@@ -21,6 +21,7 @@
     "test:e2e:traversal:focused": "BAZAAR_TRAVERSAL_SCOPE=focused node scripts/run-qa.mjs test playwright/bazaar-v3-traversal.spec.ts --workers=1",
     "smoke:bots": "node scripts/run-qa.mjs bots",
     "smoke:public": "node scripts/no-context-agent-smoke.mjs",
+    "smoke:museum": "node scripts/smoke-museum.mjs",
     "smoke:headshot-kill-perf": "node scripts/headshot-kill-perf-smoke.mjs",
     "smoke:orb-scaling-perf": "node scripts/orb-scaling-perf-smoke.mjs",
     "smoke:loading-screen-perf": "node scripts/loading-screen-perf-smoke.mjs",
