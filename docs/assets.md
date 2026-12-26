@@ -62,6 +62,8 @@ Desktop color maps use WebP up to 2048 px on the long edge. Normal maps use up t
 
 Run `pnpm test apps/client/scripts/sceneDelivery.test.mjs apps/client/src/runtime/render/sceneDelivery.test.ts` after changing delivery. Compare a built Human launch with and without cached files. Include game audio with `?audio=1`. Check stonework, fabric, paving at grazing angles and the nearest weapon details at matching camera poses. Inspect the original textures alongside the built versions before reducing sizes further. Use browser transfer counts for the download budget because build output includes the fallback files.
 
+Blender uses the [stained glass panel](../assets/source/stained_glass_panel_001/SOURCE.md) when exporting facade models. Keep these source images outside the public directory. The exported facades carry the runtime materials. Revisit this if the renderer starts loading a panel directly.
+
 ## Attribution
 
 Get owner approval before shipping new AI-generated meshes or images and include provenance and a notice entry. Record each shipped asset’s source URL or tracked repository path, author when known, license evidence, modifications and checksums in its catalog or provenance file. Add third-party credits to [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The [owner declaration](../assets/source/owner-created.provenance.json) covers the named character donor, audio and loading-screen assets. The rifle used by both character and viewmodel has its own license.

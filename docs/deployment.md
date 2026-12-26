@@ -34,6 +34,12 @@ Filter runtime logs for `[play-performance]` on `/api/performance` and compare e
 - The [client](../apps/client/src/runtime/bootstrap/playPerformance.ts) sends at most one combined success and one failure per page. Only desktop human menu launches on the [public origin](../apps/shared/playPerformance.ts) qualify. Local, preview, automated, agent, autostart, QA, diagnostic and graphics override visits are excluded, as are Do Not Track and Global Privacy Control opt-outs.
 - The [endpoint](../api/performance.ts) accepts only approved categories. Requests omit cookies and referrers. The game logs no player, device, URL, identifier or raw error. The host still handles ordinary network metadata. There is no database or custom analytics plan dependency. Logs follow host retention and are capped at 120 reports per minute per instance. Reports can be blocked, forged or lost, especially on early exits. Use them for trends only.
 
+## Deployment storage
+
+The game and the [museum](https://clawd-strike-museum.vercel.app) share the Hobby storage allowance. Test changes locally and combine work into one PR preview before release. Avoid separate CLI uploads of each experiment. The museum has its own project and only needs publishing when its static build changes.
+
+Both projects use seven days for preview retention and 30 days for production. Vercel can keep recent deployments and active aliases beyond those periods. For a release where only the latest builds should remain, verify the live domain and gameplay before removing superseded builds by ID. Keep the source commits. Removing older production builds gives up immediate rollback to those builds. See [deployment retention](https://vercel.com/docs/deployment-retention).
+
 ## From pull request to production
 
 1. On a PR, GitHub runs the [CI job](../.github/workflows/ci.yml) and Vercel builds a preview. The required GitHub check on `main` is `build`.
