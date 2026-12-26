@@ -70,7 +70,11 @@ export async function cleanup(site, request, { verifiedId, now = Date.now() } = 
     assert.equal(detail.target, row.target);
     assert.equal(detail.readyState, row.readyState);
     assert.equal(detail.createdAt, row.createdAt);
-    assert(!detail.alias?.includes(domain), "Candidate now serves production");
+    // The deployment detail retains historical aliases even after promotion.
+    // Check actual assignments instead, then resolve the live domain afresh.
+    const active = await request("/v2/deployments/" + row.uid + "/aliases");
+    assert(Array.isArray(active.aliases) && !active.pagination?.next);
+    assert(!active.aliases.some(entry => entry.alias === domain), "Candidate now serves production");
     assert.equal((await live()).id, verifiedId, "Domain changed during cleanup");
     const deleted = await request(path, "DELETE");
     assert.equal(deleted.uid, row.uid);
