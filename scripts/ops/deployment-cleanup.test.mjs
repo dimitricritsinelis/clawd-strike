@@ -26,10 +26,13 @@ function fixture(projectId = game) {
     if (path === "/v6/deployments?projectId=" + projectId + "&limit=100&until=123") {
       return { deployments: rows.slice(1), pagination: { next: null } };
     }
+    if (rows.some(row => path === "/v2/deployments/" + row.uid + "/aliases")) {
+      return { aliases: [] };
+    }
     const row = rows.find(r => path === "/v13/deployments/" + r.uid);
     assert(row, "Unexpected API request");
     if (method === "DELETE") removed.push(row.uid);
-    return { ...row, id: row.uid, alias: [] };
+    return { ...row, id: row.uid, alias: [domain], aliasAssigned: true };
   };
   return { live, old, rows, removed, request };
 }
@@ -40,7 +43,7 @@ test("only main is opted into automatic Git deployments", () => {
 });
 
 for (const [site, project] of [["game", game], ["museum", museum]]) {
-  test(site + " plans without writing, then prunes old builds across pages", async () => {
+  test(site + " prunes superseded builds with historical aliases across pages only after verification", async () => {
     const f = fixture(project);
     f.rows.push(
       { ...f.old, uid: "dpl_preview", target: null },
@@ -98,9 +101,9 @@ test("rechecks both domain and deployment detail immediately before deletion", a
       if (path.endsWith("/dpl_old")) {
         if (scenario === "promotion") f.live.id = "dpl_old";
         if (scenario === "foreign") data.projectId = museum;
-        if (scenario === "alias") data.alias = f.live.alias;
         if (scenario === "api failure") throw new Error("API unavailable");
       }
+      if (scenario === "alias" && path.endsWith("/aliases")) data.aliases = [{ alias: f.live.alias[0] }];
       return data;
     }, apply));
     assert.deepEqual(f.removed, []);
