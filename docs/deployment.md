@@ -14,6 +14,8 @@ Vite's development middleware uses an in-memory store. The deployed API uses Pos
 
 Production privacy hashing requires a `PRIVACY_HASH_SECRET` of at least 32 characters. Set `STATS_ADMIN_TOKEN` to enable admin stats. Public run submission defaults to enabled and can be disabled with `SHARED_CHAMPION_ENABLE_PUBLIC_RUNS`. Use a disposable local database for [integration tests](development.md#real-postgresql-integration). Configure and verify backups and point-in-time recovery with the database provider.
 
+Cold starts run schema setup under a transaction-scoped advisory lock. A connection pooler can assign consecutive standalone queries to different PostgreSQL sessions, leaving a session lock behind. Keep the lock and schema changes in one transaction. A five-second lock wait fails the attempt so a later request can retry cleanly.
+
 ## Operations
 
 Inspect options with `pnpm <command> -- --help` before selecting a target. For the database commands, an explicit `--env-file` overrides ambient environment values. [Operations scripts](../scripts/ops/)

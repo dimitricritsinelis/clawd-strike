@@ -94,6 +94,20 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
   };
   const claim = (tokenHash: string) => store.consumeRunToken({ tokenHash, clientIpFingerprint: null, userAgentFingerprint: null });
   try {
+    await t.test("failed cold-start maintenance rolls back partial schema and releases its lock for retry", async () => {
+      // Force a failure after the score table has been created in the disposable database.
+      await control.query("CREATE TABLE champion_submissions_log (id integer)");
+      try {
+        await assert.rejects(store.getChampion(human), { code: "42703" });
+        const partial = await control.query("SELECT to_regclass('shared_champion_scores') AS scores");
+        assert.equal(partial.rows[0].scores, null);
+        const lock = await control.query("SELECT pg_try_advisory_xact_lock(8140512003) AS acquired");
+        assert.equal(lock.rows[0].acquired, true);
+      } finally {
+        await control.query("DROP TABLE champion_submissions_log");
+      }
+      assert.equal(await store.getChampion(human), null);
+    });
     await t.test("schema initializes and token claims have one concurrent winner", async () => {
       assert.equal(await store.getChampion(human), null);
       const tokenHash = await issue("Atomic Claim");

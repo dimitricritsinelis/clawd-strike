@@ -1,5 +1,6 @@
 import {
   type PoolConfig,
+  type PoolClient,
   Pool,
 } from "pg";
 import {
@@ -220,6 +221,21 @@ export function getPool(kind: PoolKind): Pool {
   attachDatabasePool(pool);
   pools[kind] = pool;
   return pool;
+}
+
+export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await getPool("write").connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export function hasConfiguredSharedChampionDatabase(kind: PoolKind = "write"): boolean {

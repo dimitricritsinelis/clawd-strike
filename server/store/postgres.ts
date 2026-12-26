@@ -1,8 +1,6 @@
 import {
-  type PoolClient,
-} from "pg";
-import {
   getPool,
+  withTransaction,
 } from "./connection.js";
 import {
   type ResolvedSharedChampionStatsFilters,
@@ -68,21 +66,6 @@ const RETENTION_SWEEP_PROBABILITY = 1 / 500;
 
 function shouldRunRetentionSweep(): boolean {
   return Math.random() < RETENTION_SWEEP_PROBABILITY;
-}
-
-async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool("write").connect();
-  try {
-    await client.query("BEGIN");
-    const result = await fn(client);
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
 }
 
 function applyRunFiltersSql(
