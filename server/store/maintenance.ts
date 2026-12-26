@@ -59,7 +59,7 @@ import {
   type SharedChampionConnectionEnvKey,
   resolveSharedChampionReconcileConnectionSelection,
   normalizePgConnectionString,
-  getPool,
+  withTransaction,
 } from "./connection.js";
 import {
   Pool,
@@ -682,23 +682,13 @@ export async function ensureSchemaReady(): Promise<void> {
     return schemaReadyPromise;
   }
 
-  schemaReadyPromise = (async () => {
-    const client = await getPool("write").connect();
-    try {
-      // Serialize schema maintenance across instances. Without this, two cold
-      // starts race the same CREATE/ALTER statements and one of them surfaces a
-      // duplicate-object error as a 500 to whichever player triggered it.
-      await client.query("SELECT pg_advisory_lock($1);", [SCHEMA_MAINTENANCE_LOCK_KEY]);
-      try {
-        await runSharedChampionSchemaMaintenance(client);
-      } finally {
-        await client.query("SELECT pg_advisory_unlock($1);", [SCHEMA_MAINTENANCE_LOCK_KEY])
-          .catch(() => {});
-      }
-    } finally {
-      client.release();
-    }
-  })().catch((error) => {
+  schemaReadyPromise = withTransaction(async (client) => {
+    // Transaction poolers can switch backends between standalone statements.
+    // Pin the lock and all DDL to one backend and release both on rollback.
+    await client.query("SET LOCAL lock_timeout = '5s'");
+    await client.query("SELECT pg_advisory_xact_lock($1);", [SCHEMA_MAINTENANCE_LOCK_KEY]);
+    await runSharedChampionSchemaMaintenance(client);
+  }).catch((error) => {
     schemaReadyPromise = null;
     throw error;
   });
