@@ -165,6 +165,30 @@ export function setEnemyVisualModelStreamingEnabled(enabled: boolean): void {
   enemyVisualModelStreamingEnabled = enabled;
 }
 
+// Three submits the programs synchronously, then waits for linking. Use one
+// clone for the fade variants while its squadmates compile the opaque ones.
+// Restore the materials before the first draw, even if submission fails.
+export function withRaiderFadeWarmup(scene: Scene, compile: () => Promise<void>): Promise<void> {
+  const changed = new Set<MeshStandardMaterial>();
+  try {
+    for (const name of ["Raider_High", "Raider_Low", "Raider_Rifle"]) {
+      const mesh = scene.getObjectByName(name);
+      if (!(mesh instanceof Mesh)) continue;
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (!(material instanceof MeshStandardMaterial) || material.transparent) continue;
+        changed.add(material);
+        material.transparent = true;
+      }
+    }
+    return compile();
+  } finally {
+    for (const material of changed) {
+      material.transparent = false;
+      material.needsUpdate = true;
+    }
+  }
+}
+
 function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader): Promise<EnemyModelTemplate> {
   if (enemyModelTemplate) return enemyModelTemplate;
 

@@ -12,6 +12,7 @@ import {
   instanceEnemyMaterials,
   resolveDeathPose,
   setEnemyVisualModelStreamingEnabled,
+  withRaiderFadeWarmup,
 } from "./EnemyVisual";
 
 const noop: any = new Proxy(function () {}, {
@@ -27,6 +28,27 @@ const noop: any = new Proxy(function () {}, {
 };
 // Headless: exercise the capsule fallback, which uses the root-tilt flinch.
 setEnemyVisualModelStreamingEnabled(false);
+
+test("shader warmup covers both Raider fade and opaque programs without changing the first draw", async () => {
+  const scene = new Scene();
+  const parts = ["Raider_High", "Raider_Low", "Raider_Rifle"];
+  const squad = [0, 1].map(() => parts.map(name => {
+    const mesh = new Mesh(new BoxGeometry(), new MeshStandardMaterial());
+    mesh.name = name;
+    scene.add(mesh);
+    return mesh.material;
+  }));
+  const pending = withRaiderFadeWarmup(scene, async () => {
+    assert.ok(squad[0]!.every(m => m.transparent));
+    assert.ok(squad[1]!.every(m => !m.transparent));
+  });
+  assert.ok(squad.flat().every(m => !m.transparent && m.opacity === 1));
+  await pending;
+  assert.throws(() => withRaiderFadeWarmup(scene, () => { throw new Error("compile failed"); }), /compile failed/);
+  assert.ok(squad.flat().every(m => !m.transparent));
+  assert.ok(squad[0]!.every(m => m.version === 2));
+  assert.ok(squad[1]!.every(m => m.version === 0));
+});
 
 function createVisual(): { visual: EnemyVisual; root: Object3D; bodyMat: MeshStandardMaterial } {
   const scene = new Scene();

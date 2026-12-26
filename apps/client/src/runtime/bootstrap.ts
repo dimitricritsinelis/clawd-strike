@@ -9,7 +9,7 @@ import { createViewModelLighting } from "./weapons/viewModelLighting";
 import { DEFAULT_FIRE_INTERVAL_S } from "./weapons/Ak47FireController";
 import { BuffImpactFx } from "./buffs/BuffImpactFx";
 import { PerfHud } from "./debug/PerfHud";
-import { preloadEnemyVisualAssets, setEnemyVisualModelStreamingEnabled } from "./enemies/EnemyVisual";
+import { preloadEnemyVisualAssets, setEnemyVisualModelStreamingEnabled, withRaiderFadeWarmup } from "./enemies/EnemyVisual";
 import { isMovementGesture, PointerLockController } from "./input/PointerLock";
 import { loadMap } from "./map/spec/loadMap";
 import { resolveShot } from "./map/spec/shots";
@@ -975,10 +975,10 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       // Three submits the shaders synchronously. While the hardware driver
       // links them, feed it the already resolved textures in small batches.
       const compilation = waitForStartup(waitForWarmupBeforeDeadline(
-        renderer.compileSceneAsync(
+        withRaiderFadeWarmup(game.scene, () => renderer.compileSceneAsync(
           game.scene, game.camera, viewModel?.viewModelScene ?? null,
           viewModel?.viewModelCamera ?? null, viewModelVisible,
-        ).then(() => true),
+        )).then(() => true),
         MAP_SCENE_COMPILE_TIMEOUT_MS,
       ), signal);
       const webgl = renderer.getWebGLRenderer();

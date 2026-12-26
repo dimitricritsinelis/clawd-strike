@@ -24,6 +24,8 @@ Early uploads shorten cold starts most. On a repeat visit, cached assets arrive 
 
 Compile the world against its actual render target and the first-person weapon against the canvas. [First draw verification](../apps/client/src/runtime/render/sceneReadiness.ts) requires a submitted world frame and GPU completion before a human game can start its countdown. A compile timeout alone is recoverable if that draw succeeds.
 
+During shader submission, [one Raider](../apps/client/src/runtime/enemies/EnemyVisual.ts) uses the transparent body and rifle variants while the rest of the squad supplies the opaque variants. Restore its materials before drawing. Waiting until the first death fade caused a 145 ms frame during 1440p combat. Recheck this warmup if the squad starts with one model, the rig names change or Three changes how it submits programs.
+
 A failed start releases its resources and leaves the name form available. A context lost during play stops simulation, cancels the interrupted competitive run and returns to the form with the name filled in. Require a deliberate retry even for direct links. Resuming with the same scene would require restoring all generated GPU targets, including shadows and sky lighting. [Browser regressions](../apps/client/playwright/graphics-launch.spec.ts)
 
 The FPS display and local runtime state use wall time between live frame submissions, including skipped frames. Start at zero and clear the sample on a visibility change. Manual QA steps and the simulation’s capped time step cannot establish a display cadence.
