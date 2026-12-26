@@ -1,3 +1,4 @@
+import { loadPropMap } from "../../render/sceneDelivery";
 import {
   Color,
   CylinderGeometry,
@@ -258,14 +259,21 @@ function loadTexture(
   colorSpace: Texture["colorSpace"],
   repeat: Vector2 | null,
 ): Texture {
-  const cacheKey = `${url}|${colorSpace}|${repeat ? `${repeat.x}:${repeat.y}` : "none"}`;
+  const cacheKey = `${url}|${colorSpace}|${repeat ? "repeat" : "clamp"}`;
   const cached = textureCache.get(cacheKey);
   if (cached) {
+    // The planter body and rim sample the same stone with different tiling.
+    // Share the Source and GPU allocation while keeping both UV transforms.
+    if (repeat && !cached.repeat.equals(repeat)) {
+      const tiled = cached.clone();
+      tiled.repeat.copy(repeat);
+      return tiled;
+    }
     return cached;
   }
 
   // Unit tests exercise the complete batching contract without a DOM image loader.
-  const texture = typeof document === "undefined" ? new Texture() : textureLoader.load(url);
+  const texture = typeof document === "undefined" ? new Texture() : loadPropMap(textureLoader, url);
   texture.name = url;
   texture.colorSpace = colorSpace;
   if (repeat) {
@@ -280,6 +288,14 @@ function loadTexture(
 
 function resolveTextureVariant(variants: PalmTextureVariants, quality: PalmTextureQuality): PalmTextureSet {
   return variants[quality] ?? variants["1k"];
+}
+
+/** Begin the same cached image requests used by street assembly. */
+export function preloadPalmMaterials(quality: PalmTextureQuality): void {
+  getTrunkMaterial(quality);
+  getFrondMaterial(quality);
+  getPlanterBodyMaterial(quality);
+  getPlanterCopingMaterial(quality);
 }
 
 function getTrunkMaterial(quality: PalmTextureQuality): MeshStandardMaterial {

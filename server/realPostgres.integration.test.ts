@@ -63,7 +63,9 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
   const { createPostgresSharedChampionStore, validateSharedChampionConstraints } = await import("./highScoreStoreImpl.js");
   const { getPool } = await import("./store/connection.js");
   const { GAMEPLAY_PROFILE_IDENTITIES } = await import("../apps/shared/gameplayProfile.js");
-  const { deriveSharedChampionBoardKey } = await import("../apps/shared/highScore.js");
+  const { deriveSharedChampionBoardKey, parseSharedChampionGetResponse, parseSharedChampionRunFinishResponse } =
+    await import("../apps/shared/highScore.js");
+  const { handleSharedChampionRequest } = await import("./highScoreApi.js");
   const { sha256Hex, fingerprintClientIp } = await import("./highScoreSecurity.js");
   const { handleSharedChampionRunStartRequest, handleSharedChampionRunFinishRequest } = await import("./highScoreRunApi.js");
   const store = createPostgresSharedChampionStore();
@@ -184,6 +186,85 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
         assert.ok(warnings.every((warning) => !warning.includes("postgres:") && !warning.includes("postgresql:")));
         if (url.password) assert.ok(warnings.every((warning) => !warning.includes(decodeURIComponent(url.password))));
       } finally { console.warn = warn; }
+    });
+    await t.test("the published r8 champion carries forward until a strictly higher validated score", async () => {
+      // Use the literal released format so an accidental change to the compatibility
+      // lookup cannot also silently change the fixture.
+      const revision = "desktop-human-baseline-ae7e6e5c23ae-r8";
+      const legacyKey = "profile-v1:wave-score-v4-k5-wi2-hs2x-b10:preseason-2026-08:desktop-human:" + revision;
+      const when = "2026-12-24T05:44:43.873Z";
+      await control.query(`
+        INSERT INTO shared_champion_scores
+          (board_key, score, holder_name, holder_mode, ruleset, balance_season, profile_id, tuning_revision, updated_at)
+        VALUES ($1, 1020, 'bosy', 'human', 'wave-score-v4-k5-wi2-hs2x-b10', 'preseason-2026-08', 'desktop-human', $2, $3)
+      `, [legacyKey, revision, when]);
+
+      const response = await handleSharedChampionRequest(
+        new Request("http://integration.test/api/high-score?" + new URLSearchParams({ ...human })), store,
+      );
+      assert.equal(response.status, 200);
+      const incumbent = parseSharedChampionGetResponse(await response.json())?.champion;
+      assert.equal(incumbent?.holderName, "bosy");
+      assert.equal(incumbent.score, 1020);
+      assert.equal(incumbent.updatedAt, when);
+      assert.equal(incumbent.tuningRevision, revision);
+      assert.equal(incumbent.boardKey, deriveSharedChampionBoardKey(human));
+      assert.equal(await store.getChampion(GAMEPLAY_PROFILE_IDENTITIES["mobile-human"]), null);
+      assert.equal((await store.getChampion(agent))?.score, 5);
+      assert.equal(await store.getChampion({ ...human, balanceSeason: "next" }), null);
+
+      const finish = async (playerName: string, kills: number, headshotsPerWave: number[], finalScore: number) => {
+        const start = await handleSharedChampionRunStartRequest(request("/api/run/start", {
+          ...human, playerName, controlMode: "human", mapId: "bazaar-map",
+        }), store);
+        assert.equal(start.status, 200);
+        const { runToken } = await start.json() as { runToken: string };
+        await control.query("UPDATE shared_champion_run_tokens SET issued_at=NOW()-INTERVAL '5 minutes' WHERE token_hash=$1", [sha256Hex(runToken)]);
+        const end = await handleSharedChampionRunFinishRequest(request("/api/run/finish", {
+          ...human, runToken,
+          summary: { ...summary(kills), survivalTimeS: 290, headshotsPerWave, finalScore,
+            headshots: headshotsPerWave.reduce((n, h) => n + h, 0) },
+        }), store);
+        assert.equal(end.status, 200);
+        const result = parseSharedChampionRunFinishResponse(await end.json());
+        assert.equal(result?.accepted, true);
+        return result;
+      };
+
+      const lower = await finish("Lower", 80, [0, 0, 0, 0, 0, 0, 0, 0], 960);
+      const tie = await finish("Tied", 80, [0, 0, 0, 0, 0, 4, 0, 0], 1020);
+      for (const run of [lower, tie]) {
+        assert.equal(run.updated, false);
+        assert.deepEqual(run.champion, incumbent);
+      }
+      const higher = await finish("New Leader", 81, [8, 0, 0, 0, 0, 0, 0, 0, 0], 1021);
+      assert.equal(higher.updated, true);
+      assert.equal(higher.champion?.holderName, "New Leader");
+      assert.equal(higher.champion.score, 1021);
+      assert.equal(higher.champion.tuningRevision, human.tuningRevision);
+      assert.deepEqual(await store.getChampion({ ...human, tuningRevision: "future" }), higher.champion);
+      const old = await control.query("SELECT score, holder_name FROM shared_champion_scores WHERE board_key=$1", [legacyKey]);
+      assert.deepEqual(old.rows, [{ score: 1020, holder_name: "bosy" }]);
+    });
+    await t.test("a losing first submission cannot create a new board over the released record", async () => {
+      const mobile = GAMEPLAY_PROFILE_IDENTITIES["mobile-human"];
+      const revision = "mobile-human-baseline-ae7e6e5c23ae-r8";
+      const oldKey = "profile-v1:wave-score-v4-k5-wi2-hs2x-b10:preseason-2026-08:mobile-human:" + revision;
+      await control.query(`
+        INSERT INTO shared_champion_scores
+          (board_key, score, holder_name, holder_mode, ruleset, balance_season, profile_id, tuning_revision)
+        VALUES ($1, 10, 'Keeper', 'human', 'wave-score-v4-k5-wi2-hs2x-b10', 'preseason-2026-08', 'mobile-human', $2)
+      `, [oldKey, revision]);
+      const tokenRecord = (await claim(await issue("Runner", mobile))).record!;
+      const result = await store.finalizeValidatedRun({
+        tokenRecord, summary: summary(), score: 5, elapsedMs: 10_000,
+        clientIpFingerprint: null, userAgentFingerprint: null,
+      });
+      assert.equal(result.updated, false);
+      assert.equal(result.run.championUpdated, false);
+      assert.equal(result.champion?.holderName, "Keeper");
+      assert.equal((await control.query("SELECT 1 FROM shared_champion_scores WHERE board_key=$1",
+        [deriveSharedChampionBoardKey(mobile)])).rowCount, 0);
     });
     t.diagnostic(`Retained disposable database: ${database}`);
   } finally { await Promise.all([getPool("read").end(), getPool("write").end(), control.end()]); }

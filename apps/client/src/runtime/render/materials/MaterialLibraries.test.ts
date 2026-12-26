@@ -3,8 +3,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { Texture, TextureLoader } from "three";
 import { resolveAuthoredWallShaderProfile, resolveWallShaderProfile } from "../../map/walls/wallShaderProfiles";
 import {
+  FloorMaterialLibrary,
   parseFloorMaterialManifest,
   resolveFloorTextureSetForQuality,
 } from "./FloorMaterialLibrary";
@@ -59,6 +61,22 @@ function wallEntry(overrides: Record<string, unknown> = {}): Record<string, unkn
     ...overrides,
   };
 }
+
+test("all floor finishes keep ARM occlusion and roughness without sampling metalness at zero", async t => {
+  Object.assign(globalThis, { window: { location: FLOOR_MANIFEST_URL } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+  t.mock.method(globalThis, "fetch", async () => Response.json(readJson(FLOOR_MANIFEST_URL)));
+  t.mock.method(TextureLoader.prototype, "loadAsync", async () => new Texture());
+  const floors = await FloorMaterialLibrary.load(FLOOR_MANIFEST_URL.href);
+  await floors.preloadAllTextures("2k");
+  for (const id of floors.getMaterialIds()) {
+    const material = floors.createStandardMaterial(id, "2k");
+    assert.ok(material.aoMap, id);
+    assert.equal(material.roughnessMap, material.aoMap, id);
+    assert.equal(material.metalness, 0, id);
+    assert.equal(material.metalnessMap, null, id);
+  }
+});
 
 test("production manifests expose truthful 1k QA variants and distinct facade families", () => {
   const floors = parseFloorMaterialManifest(readJson(FLOOR_MANIFEST_URL));

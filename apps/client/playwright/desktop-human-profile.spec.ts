@@ -60,14 +60,20 @@ test("desktop-human profile freezes its five-second intermission and continues o
   const roundOverlay = page.getByRole("dialog", { name: "Wave summary" });
   const roundComplete = page.getByRole("heading", { name: "Wave 1 cleared" });
   const continueButton = page.getByTestId("continue-next-wave");
+  const frozenAtStart = await readRuntimeState(page);
+  await expect(page.locator(".hud-wave")).toHaveText(/Wave 1\s*0 left/i);
+  await expect(roundComplete).toBeHidden();
+  await advanceRuntime(page, 400);
+  await expect(roundComplete).toBeHidden();
+  await expect(page.getByTestId("score-hud")).toBeVisible();
+  await advanceRuntime(page, 150);
   await expect(roundComplete).toBeVisible();
   await expect(roundOverlay.getByText("5s", { exact: true })).toBeVisible();
   await expect(roundOverlay.locator(".arena-results b")).toHaveText([/^00:/, "100", "10 / 10", "10 · 100%", "0", "—"]);
   await expect(page.getByTestId("score-hud")).toBeHidden();
   await expect(continueButton).toBeHidden();
 
-  const frozenAtStart = await readRuntimeState(page);
-  await advanceRuntime(page, 1_800);
+  await advanceRuntime(page, 1_250);
   const frozenBeforeContinue = await readRuntimeState(page);
   expect(frozenBeforeContinue.bots.waveNumber).toBe(1);
   expect(frozenBeforeContinue.bots.waveElapsedS).toBe(frozenAtStart.bots.waveElapsedS);
@@ -97,6 +103,7 @@ test("desktop-human profile freezes its five-second intermission and continues o
 
   await page.keyboard.press("Enter");
   await advanceRuntime(page, 100);
+  await expect(page.locator(".hud-wave")).toHaveText(/Wave 2\s*10 left/i);
   const afterDuplicateContinue = await readRuntimeState(page);
   expect(afterDuplicateContinue.bots.waveNumber).toBe(2);
   expect(

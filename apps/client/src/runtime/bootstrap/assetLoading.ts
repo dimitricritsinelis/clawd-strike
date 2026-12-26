@@ -16,7 +16,7 @@ export async function loadRuntimeMaterials({
 }: {
   runtimeParams: RuntimeUrlParams;
   mobile: boolean;
-  warmupAssets: RuntimeWarmupAssets | null;
+  warmupAssets: Pick<RuntimeWarmupAssets, "floorMaterials" | "wallMaterials" | "models"> | null;
   mapAssets: RuntimeMapAssets;
   qaAssetPlan: QaAssetPlan | null;
   qaAssetTracker: QaAssetReadinessTracker | null;
@@ -28,7 +28,8 @@ export async function loadRuntimeMaterials({
   if (mobile) {
     resolvedFloorMode = "blockout";
   }
-  let floorMaterials: FloorMaterialLibrary | null = null;
+  let floorMaterials = warmupAssets?.floorMaterials ? await warmupAssets.floorMaterials : null;
+  signal?.throwIfAborted();
   const qaFloorRequestIds = qaAssetPlan?.floorMaterialIds.map(qaFloorMaterialRequestId) ?? [];
   if (resolvedFloorMode === "pbr") {
     try {
@@ -52,13 +53,15 @@ export async function loadRuntimeMaterials({
           urls: resolution.urls,
         })));
         for (const requestId of qaFloorRequestIds) qaAssetTracker.complete(requestId);
-      } else {
-        floorMaterials = warmupAssets?.floorMaterials ?? await FloorMaterialLibrary.load(FLOOR_MANIFEST_URL);
+      } else if (!floorMaterials) {
+        floorMaterials = await FloorMaterialLibrary.load(FLOOR_MANIFEST_URL);
+        signal?.throwIfAborted();
         await floorMaterials.preloadAllTextures(effectiveFloorQuality, {
-          materialIds: new Set(plannedFloorMaterialIds(mapAssets)),
+          materialIds: new Set(plannedFloorMaterialIds(mapAssets, null)),
         });
       }
     } catch (error) {
+      signal?.throwIfAborted();
       if (qaAssetTracker) {
         for (const requestId of qaFloorRequestIds) qaAssetTracker.fail(requestId, error);
         qaAssetTracker.fail("floor-material-pack", error);
@@ -76,11 +79,13 @@ export async function loadRuntimeMaterials({
     }
   }
 
+  signal?.throwIfAborted();
   let resolvedWallMode = runtimeParams.wallMode;
   if (mobile) {
     resolvedWallMode = "blockout";
   }
-  let wallMaterials: WallMaterialLibrary | null = null;
+  let wallMaterials = warmupAssets?.wallMaterials ? await warmupAssets.wallMaterials : null;
+  signal?.throwIfAborted();
   const qaWallRequestIds = qaAssetPlan?.wallMaterialIds.map(qaWallMaterialRequestId) ?? [];
   if (resolvedWallMode === "pbr") {
     try {
@@ -105,13 +110,15 @@ export async function loadRuntimeMaterials({
           urls: resolution.urls,
         })));
         for (const requestId of qaWallRequestIds) qaAssetTracker.complete(requestId);
-      } else {
-        wallMaterials = warmupAssets?.wallMaterials ?? await WallMaterialLibrary.load(WALL_MANIFEST_URL);
+      } else if (!wallMaterials) {
+        wallMaterials = await WallMaterialLibrary.load(WALL_MANIFEST_URL);
+        signal?.throwIfAborted();
         await wallMaterials.preloadAllTextures(wallQuality, {
-          materialIds: new Set(plannedWallMaterialIds(mapAssets)),
+          materialIds: new Set(plannedWallMaterialIds(mapAssets, null)),
         });
       }
     } catch (error) {
+      signal?.throwIfAborted();
       if (qaAssetTracker) {
         for (const requestId of qaWallRequestIds) qaAssetTracker.fail(requestId, error);
         qaAssetTracker.fail("wall-material-pack", error);
@@ -131,7 +138,8 @@ export async function loadRuntimeMaterials({
 
   signal?.throwIfAborted();
   const warmed = qaAssetTracker ? null : await warmupAssets?.models?.claim(signal);
-  let propModels: PropModelLibrary | null = null;
+  let propModels = warmed?.props ?? null;
+  let facadeModels = warmed?.facades ?? null;
   const qaPropRequestIds = qaAssetPlan?.propModelIds.map(qaPropModelRequestId) ?? [];
   try {
     if (qaAssetTracker && qaAssetPlan) {
@@ -142,16 +150,20 @@ export async function loadRuntimeMaterials({
         requestObserver: qaAssetTracker.observer,
       });
       for (const requestId of qaPropRequestIds) qaAssetTracker.complete(requestId);
-    } else {
+    } else if (!propModels) {
       // Mobile has never loaded the R8 wall-foot clutter models; buildR8Clutter
       // skips records whose model is absent.
-      propModels = warmed?.props ?? await PropModelLibrary.load(PROP_MANIFEST_URL, {
+      signal?.throwIfAborted();
+      propModels = await PropModelLibrary.load(PROP_MANIFEST_URL, {
         modelIds: new Set(plannedPropModelIds(mapAssets, !mobile)),
         concurrency: mobile ? 1 : 2,
         ...(signal ? { signal } : {}),
       });
     }
   } catch (error) {
+    // claim() handed off both packs. If a retry is interrupted, bootstrap
+    // never receives the successful sibling to release it.
+    if (signal?.aborted) facadeModels?.dispose();
     signal?.throwIfAborted();
     if (qaAssetTracker) {
       for (const requestId of qaPropRequestIds) qaAssetTracker.fail(requestId, error);
@@ -170,17 +182,18 @@ export async function loadRuntimeMaterials({
   // Authored section and facade GLBs render every frontage. Loaded on every
   // profile (mobile included); without them the map falls back to flat
   // blockout walls. Collision never depends on these models.
-  let facadeModels: PropModelLibrary | null = null;
   const facadeIds = facadeModelIds(mapAssets);
-  if (facadeIds.size > 0) {
+  if (facadeIds.size > 0 && !facadeModels) {
     try {
-      facadeModels = warmed?.facades ?? await PropModelLibrary.load(FACADE_MANIFEST_URL, {
+      signal?.throwIfAborted();
+      facadeModels = await PropModelLibrary.load(FACADE_MANIFEST_URL, {
         modelIds: facadeIds,
         concurrency: mobile && !qaAssetTracker ? 2 : 4,
         ...(signal ? { signal } : {}),
         ...(qaAssetTracker ? { requestObserver: qaAssetTracker.observer } : {}),
       });
     } catch (error) {
+      if (signal?.aborted || qaAssetTracker) propModels?.dispose();
       signal?.throwIfAborted();
       const message = error instanceof Error ? error.message : String(error);
       if (qaAssetTracker) {

@@ -165,6 +165,13 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.equal(tuning.buffs.rapidFireIntervalS, 0.08);
   assert.equal(tuning.buffs.rapidReloadSpeedMultiplier, 1.35);
   assert.equal(tuning.buffs.freeReloads, true);
+  assert.equal(tuning.buffs.vampireKillHeal, 30);
+  assert.equal(tuning.buffs.chainRadiusM, 8);
+  assert.equal(tuning.buffs.chainDamage, 60);
+  assert.equal(tuning.buffs.splashRadiusM, 4);
+  assert.equal(tuning.buffs.splashDamage, 40);
+  assert.equal(tuning.buffs.enemyTimeScale, 0.4);
+  assert.equal(tuning.buffs.killExtensionS, 2);
   assert.equal(tuning.buffs.shieldHealth, 30);
   assert.equal(tuning.buffs.shieldPersistsUntilBroken, true);
   assert.equal(tuning.buffs.standardDurationS, 10);
@@ -230,7 +237,7 @@ test("baseline fingerprint forces every competitive revision to move with mechan
     assert.match(
       tuning.identity.tuningRevision,
       new RegExp(`-baseline-${actualFingerprint}-r\\d+$`),
-      `${tuning.identity.profileId} must create a new board when the baseline fingerprint changes`,
+      `${tuning.identity.profileId} must use the current baseline fingerprint in its run revision`,
     );
   }
 });

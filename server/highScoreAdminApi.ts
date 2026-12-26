@@ -24,7 +24,7 @@ function statsHandler<T>(query: (store: SharedChampionStore, url: URL) => Promis
       return errorResponse(503, "Shared champion storage is unavailable. Configure supported Postgres write/read env vars.");
     }
     const auth = authorizeStatsAdminRequest(request);
-    if (!auth.ok) return errorResponse(auth.status, auth.error);
+    if (auth.ok !== true) return errorResponse(auth.status, auth.error);
 
     try {
       return jsonResponse(await query(store, new URL(request.url)));

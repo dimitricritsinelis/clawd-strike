@@ -29,6 +29,8 @@
     "capture:details": "node scripts/capture-bazaar-details.mjs",
     "capture:shots": "node scripts/capture-map-shots.mjs",
     "qa:completion": "node scripts/qa-completion-gate.mjs",
+    "perf:check": "node scripts/check-performance.mjs",
+    "perf:device": "node scripts/check-performance.mjs --device",
     "assets:loading-screen": "node scripts/optimize-loading-screen-assets.mjs",
     "assets:loading-screen:verify": "node scripts/verify-loading-screen-assets.mjs"
   },

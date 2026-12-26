@@ -2,9 +2,11 @@
 
 The game uses separate modules for ammunition and reload state, firing cadence, first-person animation and visual motion. Wave ammunition comes from the gameplay profile. Use the public contract for player-facing values and update it with balance changes. [Weapon modules](../apps/client/src/runtime/weapons/) · [Gameplay tuning](../apps/client/src/runtime/tuning/gameplayTuning.ts) · [Hit zones](../apps/client/src/runtime/combat/enemyHitZone.ts) · [Public contract](../apps/client/public/skills.md)
 
+A mouse click or touch tap can start and finish between simulation frames. Sample it once on the next frame if the weapon is ready. Discard it on pause, input loss, cooldown or reload. This keeps short taps responsive without queuing delayed shots or changing the existing held-trigger cadence. [Tap regressions](../apps/client/playwright/quick-fire.spec.ts)
+
 ## Reload behavior
 
-Gameplay, the Blender clip and reload audio share one timeline. The base duration is 1.7 seconds for partial and empty magazines. Reload-speed buffs scale the whole timeline. The support hand and magazine follow one authored clip. [Reload marks](../apps/client/src/runtime/weapons/ak47ReloadMarks.ts) · [Ammunition state](../apps/client/src/runtime/weapons/Ak47Weapon.ts)
+Gameplay, the Blender clip and reload audio share one timeline. The base duration is 1.7 seconds for partial and empty magazines. Reload-speed buffs scale the whole timeline. Bottomless Mag cancels a reload on pickup, fills the magazine and suspends ammo use for 10 seconds. Expiry leaves the magazine full and preserves reserves. The support hand and magazine follow one authored clip. [Reload marks](../apps/client/src/runtime/weapons/ak47ReloadMarks.ts) · [Ammunition state](../apps/client/src/runtime/weapons/Ak47Weapon.ts)
 
 | Fresh fire input | Result at base speed |
 |---|---|
@@ -32,11 +34,13 @@ blender --background --python-exit-code 1 --python assets/source/ak47/viewmodel_
 
 ### Hands and clothing
 
+The [Slate ready pose](../assets/source/ak47/grips/idle.json) stores the wrist in rifle space and finger angles in anatomical degrees. The reload bake applies it to Idle and both ends of Reload. The previous fingertip distances looked good while the street showed between the glove and the wood. Check the thumb and the whole palm seam from the game camera. On release the thumb rolls clear first. On return the wrist comes alongside the wood before the fingers close around its far side. Recheck this path and the trigger finger whenever the glove thickness changes.
+
 The [two authored poses](../assets/source/ak47/grips/reload-fit.json) have independent wrist transforms and finger angles. The first pose presents the back of the glove upright. The second enters on a flatter diagonal and rolls inward. Check their projected wrist angles from the player camera. The old poses looked similar despite different joint values. The hand returns at 1.50 seconds, giving the fingers an extra 100 ms to curl and release without moving the ammunition update or extending the reload. Check the index and middle fingers together during this turn. Delaying just one finger caused them to cross.
 
 [Glove sculpting](../assets/source/ak47/glove_sculpt.py) reshapes the shell and its sewn layers together. The two left palm joints cup the hand. Three helper joints move the thumb base, the arch across the hand and the folds at the wrist under load. The reinforced panel takes the skin weights of the knit directly below it. Keeping its original weights let the cloth poke through at peak flexion. Judge the thumb gusset from the player camera in both holds. The old tip touched while daylight showed through behind it. The sculpt runs once per arm on a finished base. To change the sculpt, start with the glove-finished scene before that step. Rebaking a finished scene preserves its fitted shape.
 
-[Sleeve tailoring](../assets/source/ak47/arm_tailoring.py) rebuilds the cloth and stitches from the cuff rim on each reload bake. Blending a large twist between just two bones squeezed the sleeve in the exported game. Twelve helper joints per arm distribute twist and elbow bend. Keep the rings used by the [sleeve regression](../apps/client/src/runtime/weapons/Ak47Arms.test.ts) when changing the pattern.
+[Sleeve tailoring](../assets/source/ak47/arm_tailoring.py) rebuilds the cloth and stitches from the cuff rim on each reload bake. Blending a large twist between just two bones squeezed the sleeve in the exported game. Twelve helper joints per arm distribute twist and elbow bend. Keep the rings used by the [sleeve regression](../apps/client/src/runtime/weapons/Ak47Arms.test.ts) when changing the pattern. The angular camouflage wraps around the sleeve. The elastic cuff and the webbing tab use spare space in the glove and sleeve maps. Keep the cuff extending under the binding through both wrist turns.
 
 Rebuilding the original mesh, finish and rig starts from the v1 scene.
 
@@ -49,9 +53,13 @@ The Python tools parse TypeScript literals for `AK47_RELOAD_DURATION_S`, `AK47_R
 
 ## Materials, effects and sound
 
+Slate uses the existing meshes and texture sources. The export pass narrows the stamped ribs, seats the rivets and separates the cover lip from the bright steel above it. Continuous bright edges made the rifle look molded. Vary the roughness across the crown and keep exposed metal concentrated around handling marks. Check both glancing sun and shade before adding wear. The walnut grain follows the length of the handguard. Avoid bending its coordinates at individual vertices because long triangles turn the grain into zigzags.
+
+The three flexible thumb pads use relief in the glove atlas so they bend with the knit. A rigid tab lifted away from the thumb during the return. The blue channel of the glove surface map carries the fitted fore-end shadow, which fades as the hand leaves the rifle. Keep the original Blender material names used by the runtime, including the legacy sleeve and glove names.
+
 The [texture pass](../assets/source/ak47/finish_materials.py) runs in memory at export. A 2000 by 320 texture covers the broad panel and a separate 1664 by 768 texture covers the curved trim and fittings. Enlarging the old atlas left the detail soft. The thumb gusset and suede creases use joint coordinates so they cross UV seams. The right-hand contact shading uses vertex colours to keep the left glove's shared atlas clean. Keep active colour export enabled. Revisit these masks if the unwrap, reinforcement or thumb geometry changes. The [runtime finish](../apps/client/src/runtime/weapons/Ak47Finish.ts) separates the leather and matte palm responses while sharing maps. Compare both idle and held poses in shade and sunlight, then turn through the strongest reflection to check glare. Narrow displays adjust only first-person framing.
 
-The flash combines a short irregular core with a separately fading glow and three smoke masks. Inspect the effect against shade and direct sun, including light spill on the cuff.
+The flash combines a short irregular core with a separately fading glow and three smoke masks. The muzzle light stays on the socket at zero intensity between shots. Hiding the light with the flame makes Three link a second set of rifle and glove shaders on the first trigger pull. Keep the light at the same scaled offset as the flame when revising the effect. Inspect it against shade and direct sun, including light spill on the cuff.
 
 ### Sound
 
@@ -64,6 +72,12 @@ Compare singles and bursts at matched loudness, then listen with the market and 
 Reload sounds use a softer contact underneath the main accents and a longer layer of fabric movement. A separate gain envelope lowers the market dialogue by 3.6 dB during a reload and releases it on completion, pause or cancellation. Wind and footstep levels stay unchanged.
 
 ### Bazaar and squad sound
+
+The [world sounds](../apps/client/src/runtime/audio/worldSounds.ts) layer a hard contact, a gritty scuff or a hollow tread over the boot sound according to the walkable limestone, sandstone or stairs. Both sides use the same surface lookup. Landing weight follows downward speed. Shots close to the listener briefly quiet the crowd, birds and workshops. Water, wind and cloth keep moving.
+
+A missed enemy round makes a passing crack only if its actual ray reaches the closest point within 1.65 m of the listener and that point has an open path to the ear. Its stereo position follows the passing side. Solid walls muffle shots, steps and voices more than props. The enemy rifle uses the same arcade footprints as the player for an earlier, shorter return. Calls rotate takes separately for each actor. A teammate can confirm a lost sighting or call for fire after a death only while they have sight of the player.
+
+[Bullet impacts](../apps/client/src/runtime/effects/BulletHoleManager.ts) share the decal ray and its closest visible material. Stone, timber, metal and water each have a short positional sound. Both fountain pools use their actual flat triangles so the curved jets, coping and bronze nozzles remain distinct. A blocked shot cannot splash through cover. Droplets, sparks and splinters share the existing particle pool. Reduced motion keeps impact sounds and solid surface marks without flying debris. Recheck [the installed fountain](../apps/client/src/runtime/effects/SurfaceImpact.test.ts) if its mesh or material tags change.
 
 [BazaarAmbience](../apps/client/src/runtime/audio/BazaarAmbience.ts) fades the wind, market and six locally synthesized details as the player changes districts. Water follows the placed fountain. Covered areas soften the wind, while the souk keeps its crowd. Two isolated calls in the original crowd recording sounded like nearby enemies, so the decoder crossfades those moments into quieter portions of the same recording. Check the 12-second wind seam and 48-second market loop after any edit.
 

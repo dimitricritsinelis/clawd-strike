@@ -1,4 +1,4 @@
-import { type EnemyController, type EnemyDirective, ENEMY_HALF_WIDTH_M } from "./EnemyController";
+import { type EnemyController, type EnemyDirective, ENEMY_EYE_HEIGHT_M, ENEMY_HALF_WIDTH_M } from "./EnemyController";
 import type { WorldColliders, WorldColliderEntry } from "../sim/collision/WorldColliders";
 import { intersectsAabb } from "../sim/collision/Aabb";
 import { createLineOfSightScratch, hasLineOfSight } from "./enemyLineOfSight";
@@ -12,6 +12,7 @@ type Contact = { x: number; z: number; distance: number; passing: boolean; reced
 export type Steering = {
   x: number;
   z: number;
+  pace: number;
   contacts: Contact[];
 };
 
@@ -20,7 +21,8 @@ function member(id: string) {
     id, side: hashString32(id) % 2 ? 1 : -1,
     pos: { x: 0, y: 0, z: 0 }, vx: 0, vz: 0,
     dx: 0, dz: 0, remaining: 0, leader: "", priorLeader: "",
-    steer: { x: 0, z: 0, contacts: [] as Contact[] },
+    door: null as EnemyDirective["movePoint"], doorDistance: 0,
+    steer: { x: 0, z: 0, pace: 1, contacts: [] as Contact[] },
   };
 }
 type Member = ReturnType<typeof member>;
@@ -54,6 +56,8 @@ export class RaiderFormation {
       }
       Object.assign(m.pos, controller.getPosition());
       m.steer.contacts.length = 0;
+      m.steer.pace = 1;
+      m.door = null;
       m.priorLeader = m.leader;
       m.leader = "";
       m.dx = m.dz = m.remaining = 0;
@@ -62,6 +66,10 @@ export class RaiderFormation {
         && (state === "ROTATE" || state === "INVESTIGATE" || state === "PRESSURE")) {
         const dx = movePoint.x - m.pos.x, dz = movePoint.z - m.pos.z;
         const length = Math.hypot(dx, dz);
+        if (directive.approachingDoor && length < spacing * 3) {
+          m.door = movePoint;
+          m.doorDistance = length;
+        }
         if (length > 1.2) {
           m.dx = dx / length;
           m.dz = dz / length;
@@ -85,6 +93,14 @@ export class RaiderFormation {
           || Math.abs(a.pos.y - b.pos.y) > .45
           || !hasLineOfSight(a.pos, .55, b.pos, .55, world, [], this.sight)) continue;
 
+        // Different paths can converge at the same threshold. Stagger by
+        // distance to the door even as shoulder steering fades out. Keep
+        // walking so a stalled lead can never reserve a doorway indefinitely.
+        if (a.door && b.door && a.door.x === b.door.x && a.door.z === b.door.z) {
+          const gap = a.doorDistance - b.doorDistance;
+          const trail = gap > 0 || (gap === 0 && a.id > b.id) ? a : b;
+          trail.steer.pace = Math.min(trail.steer.pace, Math.max(.3, Math.abs(gap) / (spacing * 1.35)));
+        }
         const dot = a.dx * b.dx + a.dz * b.dz;
         if (distance < spacing * 1.18) {
           const x = dx / distance, z = dz / distance;
@@ -162,6 +178,30 @@ export class RaiderFormation {
 
   get(id: string): Steering | undefined {
     return this.members.get(id)?.steer;
+  }
+
+  // A short, directly walkable step beats a long retreat to a node
+  // labelled "cover". Only solid geometry can shelter a raider.
+  defensiveStep(controller: EnemyController, threat: Point, world: WorldColliders, sidestep: boolean) {
+    const p = controller.getPosition();
+    const dx = p.x - threat.x, dz = p.z - threat.z;
+    const length = Math.hypot(dx, dz);
+    if (length < .01) return null;
+    const exposed = (point: Point) => hasLineOfSight(threat, ENEMY_EYE_HEIGHT_M, point, ENEMY_EYE_HEIGHT_M,
+      world, [], this.sight);
+    if (!exposed(p)) return { x: p.x, z: p.z };
+    const side = this.members.get(controller.id)?.side ?? 1;
+    let escape = null;
+    for (const width of [1.65, 2.8]) {
+      for (const sign of [side, -side]) {
+        const x = p.x + (dx * .55 - dz * sign * width) / length;
+        const z = p.z + (dz * .55 + dx * sign * width) / length;
+        if (!this.hasRoom(world, p, x, z)) continue;
+        if (!exposed({ x, y: p.y, z })) return { x, z };
+        if (sidestep) escape ??= { x, z };
+      }
+    }
+    return escape;
   }
 
   private openSide(world: WorldColliders, lead: Member, m: Member, flank: number, lateral: number): number {

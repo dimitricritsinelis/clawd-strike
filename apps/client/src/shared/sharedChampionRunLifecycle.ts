@@ -8,6 +8,7 @@ import {
 
 type SharedChampionCompetitiveTelemetry = Readonly<{
   kills: number;
+  extraKills: number;
   headshots: number;
   headshotsPerWave: readonly number[];
   shotsFired: number;
@@ -27,6 +28,7 @@ export function createSharedChampionRunSummary<TSession>(
 ): SharedChampionRunSummary {
   const telemetry = completion?.telemetry ?? {
     kills: 0,
+    extraKills: 0,
     headshots: 0,
     headshotsPerWave: [],
     shotsFired: 0,
@@ -41,6 +43,7 @@ export function createSharedChampionRunSummary<TSession>(
       ? Math.max(0.1, Math.round(Math.max(0, completion.activeTimeS) * 10) / 10)
       : 0,
     kills: telemetry.kills,
+    ...(telemetry.extraKills > 0 ? { extraKills: telemetry.extraKills } : {}),
     headshots: telemetry.headshots,
     headshotsPerWave,
     shotsFired: telemetry.shotsFired,
@@ -60,6 +63,7 @@ type RunEpisode<TSession> = {
   canceled: boolean;
   telemetry: {
     kills: number;
+    extraKills: number;
     headshots: number;
     headshotsPerWave: number[];
     shotsFired: number;
@@ -89,6 +93,7 @@ export class SharedChampionRunLifecycle<TSession> {
       canceled: false,
       telemetry: {
         kills: 0,
+        extraKills: 0,
         headshots: 0,
         headshotsPerWave: [],
         shotsFired: 0,
@@ -143,10 +148,12 @@ export class SharedChampionRunLifecycle<TSession> {
     episode.telemetry.shotsFired += 1;
   }
 
-  recordShotHit(): void {
+  recordShotHit(killsThisBullet = 0): void {
     const episode = this.getActiveTelemetryEpisode();
     if (!episode || episode.telemetry.shotsHit >= episode.telemetry.shotsFired) return;
     episode.telemetry.shotsHit += 1;
+    // recordKill still owns scoring, including the individual kill feed events.
+    episode.telemetry.extraKills += Math.max(0, killsThisBullet - 1);
   }
 
   recordKill(isHeadshot: boolean): void {
@@ -176,6 +183,7 @@ export class SharedChampionRunLifecycle<TSession> {
       activeTimeS: episode.activeTimeS,
       telemetry: Object.freeze({
         kills: episode.telemetry.kills,
+        extraKills: episode.telemetry.extraKills,
         headshots: episode.telemetry.headshots,
         headshotsPerWave: Object.freeze([...episode.telemetry.headshotsPerWave]),
         shotsFired: episode.telemetry.shotsFired,

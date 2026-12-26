@@ -17,6 +17,21 @@ function emptyWorld(): WorldColliders {
   return new WorldColliders([], PLAYABLE_BOUNDARY);
 }
 
+test("crosshair precision follows the rifle's first shot, movement and recovery", () => {
+  const controller = new Ak47FireController({ seed: 7 });
+  const input = { deltaSeconds: 1 / 60, fireHeld: true, shotBudget: 1, grounded: true,
+    speedMps: 0, origin: new Vector3(), forward: new Vector3(0, 0, -1), world: emptyWorld() };
+  assert.ok(controller.hasFirstShotAccuracy(true, 0));
+  assert.ok(!controller.hasFirstShotAccuracy(false, 0));
+  assert.ok(!controller.hasFirstShotAccuracy(true, 6));
+  controller.update(input);
+  input.fireHeld = false;
+  for (let frame = 0; frame < 17; frame++) controller.update(input);
+  assert.ok(!controller.hasFirstShotAccuracy(true, 0));
+  for (let frame = 0; frame < 2; frame++) controller.update(input);
+  assert.ok(controller.hasFirstShotAccuracy(true, 0));
+});
+
 function walledWorld(): WorldColliders {
   return new WorldColliders(
     [

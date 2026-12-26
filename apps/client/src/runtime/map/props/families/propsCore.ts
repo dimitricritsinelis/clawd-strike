@@ -1,3 +1,4 @@
+import { loadPropMap } from "../../../render/sceneDelivery";
 import {
   BoxGeometry,
   BufferGeometry,
@@ -216,7 +217,7 @@ export function loadTiledTexture(
         : role === "arm"
           ? createSolidTexture([255, 242, 0, 255])
           : createStripedTexture([0xc8b892, 0xdfd2b8])
-      : new TextureLoader().load(url);
+      : loadPropMap(new TextureLoader(), url);
     tiledTextureCache.set(cacheKey, texture);
   }
   texture.wrapS = RepeatWrapping;

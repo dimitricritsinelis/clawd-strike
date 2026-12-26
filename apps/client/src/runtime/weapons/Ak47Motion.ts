@@ -91,7 +91,7 @@ export class Ak47Motion {
   private stepCorrection = 0;
   /** Last interval reported by onFootstep; 0 means no hook, use the stride fallback. */
   private footstepIntervalS = 0;
-  private grounded = true;
+  reducedMotion = false;
   private clockS = 0;
   private sinceShotS = Number.POSITIVE_INFINITY;
   private burst = 0;
@@ -141,14 +141,18 @@ export class Ak47Motion {
     }
   }
 
+  onLanding(impactMps: number): void {
+    if (this.reducedMotion) return;
+    const { velocityPerMps, maxVelocity } = this.tuning.landing;
+    this.landing.velocity = clamp(this.landing.velocity + impactMps * velocityPerMps, maxVelocity);
+  }
+
   update(dt: number, speed: number, grounded: boolean, lookYawRate: number, lookPitchRate: number,
-    rightMps = 0, forwardMps = 0): void {
+    rightMps = 0, forwardMps = 0, verticalMps = 0): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
     dt = Math.min(dt, .1);
     const { kick, sustain, sway, bob, breath, landing } = this.tuning;
-    speed = Math.max(0, speed);
-    if (grounded && !this.grounded) this.landing.velocity += landing.velocity;
-    this.grounded = grounded;
+    speed = this.reducedMotion ? 0 : Math.max(0, speed);
     this.clockS += dt;
     this.sinceShotS += dt;
 
@@ -172,10 +176,11 @@ export class Ak47Motion {
       sway.lookLagS, frequency, damping, dt);
     this.lookPitch.stepLagged(sway.pitchLimit * Math.tanh(-lookPitchRate * sway.pitchGain / sway.pitchLimit),
       sway.lookLagS, frequency, damping, dt);
-    this.landing.step(0, landing.spring.frequency, landing.spring.damping, dt);
+    const lift = grounded || this.reducedMotion ? 0 : clamp(verticalMps * landing.liftPerMps, landing.maxLift);
+    this.landing.step(lift, landing.spring.frequency, landing.spring.damping, dt);
     this.movement.step(grounded ? Math.min(1, speed / bob.fullMoveSpeedMps) : 0,
       bob.movementSpring.frequency, bob.movementSpring.damping, dt);
-    const directionScale = grounded ? 1 / Math.max(speed, bob.fullMoveSpeedMps) : 0;
+    const directionScale = grounded && !this.reducedMotion ? 1 / Math.max(speed, bob.fullMoveSpeedMps) : 0;
     const direction = bob.directionSpring;
     this.strafe.step(rightMps * directionScale, direction.frequency, direction.damping, dt);
     this.retreat.step(Math.max(0, -forwardMps) * directionScale, direction.frequency, direction.damping, dt);
@@ -205,10 +210,13 @@ export class Ak47Motion {
     this.pose.y = breathe * breath.y + bounce * bob.y * move + this.landing.value + kickPitch * kick.pitchToLift;
     this.pose.z = this.back.value + this.sustainBack.value + Math.cos(this.breathPhase) * breath.z + move * bob.moveZ;
     this.pose.pitch = kickPitch + this.lookPitch.value + breathe * breath.figure8Pitch * still
-      + move * bob.movePitch + bounce * bob.pitch * move + this.retreat.value * bob.retreatPitch;
-    this.pose.yaw = this.yaw.value + this.sustainYaw.value + this.lookYaw.value - eight * breath.figure8Yaw;
+      + move * bob.movePitch + bounce * bob.pitch * move + this.retreat.value * bob.retreatPitch
+      + this.landing.value * landing.pitchPerMetre;
+    this.pose.yaw = this.yaw.value + this.sustainYaw.value + this.lookYaw.value - eight * breath.figure8Yaw
+      + this.strafe.velocity * bob.strafeYawPerRate;
     this.pose.roll = this.roll.value + this.sustainRoll.value + this.lookYaw.value * sway.yawToRoll
-      + stride * bob.roll * move - eight * breath.figure8Roll + this.strafe.value * bob.strafeRoll;
+      + stride * bob.roll * move - eight * breath.figure8Roll + this.strafe.value * bob.strafeRoll
+      + this.strafe.velocity * bob.strafeRollPerRate;
   }
 
   reset(): void {
@@ -220,7 +228,6 @@ export class Ak47Motion {
     this.rng.reset();
     this.breathPhase = this.stepPhase = this.stepCorrection = this.footstepIntervalS = this.clockS = this.burst = 0;
     this.sinceShotS = Number.POSITIVE_INFINITY;
-    this.grounded = true;
     Object.assign(this.pose, { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 });
   }
 }

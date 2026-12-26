@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { waitForWarmupBeforeDeadline } from "./warmupDeadline";
+import { waitForStartup, waitForWarmupBeforeDeadline } from "./warmupDeadline";
 
 test("a timed-out warmup disposes its eventual result instead of transferring ownership", async () => {
   let complete!: (value: { dispose: () => void }) => void;
@@ -29,4 +29,26 @@ test("failed warmup reports its error without leaking a pending timeout", async 
   await assert.rejects(waitForWarmupBeforeDeadline(Promise.reject(error), 10_000, () => {
     assert.fail("failure has no result to dispose");
   }), error);
+});
+
+test("aborting startup releases the lobby immediately and later frees any unclaimed models", async () => {
+  const controller = new AbortController();
+  let finish!: (models: string[]) => void;
+  const pending = new Promise<string[]>(resolve => { finish = resolve; });
+  const released: string[] = [];
+  const result = waitForStartup(pending, controller.signal, models => released.push(...models));
+  const reason = new Error("context lost");
+  controller.abort(reason);
+  await assert.rejects(result, reason);
+  assert.deepEqual(released, []);
+  finish(["rifle", "facades"]);
+  await pending;
+  assert.deepEqual(released, ["rifle", "facades"]);
+});
+
+test("an abort after handoff does not dispose assets twice", async () => {
+  const controller = new AbortController();
+  const result = await waitForStartup(Promise.resolve("claimed"), controller.signal, () => assert.fail());
+  controller.abort();
+  assert.equal(result, "claimed");
 });

@@ -44,6 +44,7 @@ import {
 } from "./sql.js";
 import {
   mapRowToChampion,
+  releasedChampionKey,
   parseBigIntCount,
   normalizeRunTokenInput,
   mapRunTokenRow,
@@ -130,7 +131,8 @@ export function createPostgresSharedChampionStore(): SharedChampionStore {
       const boardKey = identity
         ? deriveSharedChampionBoardKey(identity)
         : SITEWIDE_CHAMPION_BOARD_KEY;
-      const result = await getPool("write").query<ChampionRow>(SELECT_CHAMPION_SQL, [boardKey]);
+      const releasedKey = identity ? releasedChampionKey(identity) : null;
+      const result = await getPool("write").query<ChampionRow>(SELECT_CHAMPION_SQL, [boardKey, releasedKey]);
       const row = result.rows[0];
       return row ? mapRowToChampion(row, `shared_champion_scores:${boardKey}`) : null;
     },
@@ -224,6 +226,7 @@ export function createPostgresSharedChampionStore(): SharedChampionStore {
         throw new Error("Competitive runs require a token-bound gameplay profile identity.");
       }
       const boardKey = deriveSharedChampionBoardKey(identity);
+      const releasedKey = releasedChampionKey(identity);
       return withTransaction(async (client) => {
         const championResult = await client.query<ChampionMutationRow>(UPSERT_CHAMPION_SQL, [
           boardKey,
@@ -234,12 +237,13 @@ export function createPostgresSharedChampionStore(): SharedChampionStore {
           normalizeScore(input.score),
           requireSharedChampionName(input.tokenRecord.playerName),
           input.tokenRecord.controlMode,
+          releasedKey,
         ]);
         const updated = championResult.rows[0]?.updated === true;
         // A losing concurrent first insert can see no row in its original
         // statement snapshot. A separate SELECT sees the committed winner.
         const championRow = championResult.rows[0]
-          ?? (await client.query<ChampionRow>(SELECT_CHAMPION_SQL, [boardKey])).rows[0]
+          ?? (await client.query<ChampionRow>(SELECT_CHAMPION_SQL, [boardKey, releasedKey])).rows[0]
           ?? null;
         const normalizedRun = normalizeRunRecord({
           ...input,

@@ -879,7 +879,7 @@ test("validated run stats store only accepted finishes", async ({ request }, tes
   expect(acceptedOverview.body.overview.totalRuns).toBe(1);
 });
 
-test("preserves champion data across loading, play and death without displaying a scoreboard", async ({ browser, request }, testInfo) => {
+test("shows the current champion in the lobby and keeps the record off the combat and death screens", async ({ browser, request }, testInfo) => {
   const baseUrl = testInfo.project.use.baseURL as string;
   const current = await readSharedChampion(request, baseUrl, DESKTOP_AGENT_IDENTITY);
   const currentScore = typeof current.champion?.score === "number" ? current.champion.score : 0;
@@ -908,22 +908,28 @@ test("preserves champion data across loading, play and death without displaying 
     await pageA.getByTestId("agent-mode").click();
     await pageB.getByTestId("agent-mode").click();
 
-    const checkBoard = async (page: Page) => {
+    const checkBoard = async (page: Page, inLobby: boolean) => {
       await expect.poll(async () => (await readDocumentedAgentState(page)).sharedChampion).toMatchObject({
         holderName, score: nextRun.score, controlMode: "agent",
       });
-      await expect(page.getByText(holderName, { exact: false })).toHaveCount(0);
+      if (inLobby) {
+        await expect(page.locator("#lobby-record .record-name")).toHaveText(holderName);
+        await expect(page.locator("#lobby-record .record-name")).toBeVisible();
+        await expect(page.locator("#lobby-record .record-score")).toHaveText(nextRun.score.toLocaleString("en-US"));
+      } else {
+        await expect(page.getByText(holderName, { exact: false })).toHaveCount(0);
+      }
       await expect(page.locator('[data-testid*="world-champion"]')).toHaveCount(0);
     };
-    await checkBoard(pageA);
-    await checkBoard(pageB);
+    await checkBoard(pageA, true);
+    await checkBoard(pageB, true);
 
     await gotoAgentRuntimeViaUi(pageA, {
       baseUrl,
       agentName: "ChampionProbe",
     });
 
-    await checkBoard(pageA);
+    await checkBoard(pageA, false);
 
     for (let step = 0; step < 120; step += 1) {
       const state = await readDocumentedAgentState(pageA);
@@ -950,7 +956,7 @@ test("preserves champion data across loading, play and death without displaying 
       return state.gameplay?.gameOverVisible === true;
     }, { timeout: 20_000 }).toBe(true);
 
-    await checkBoard(pageA);
+    await checkBoard(pageA, false);
     await expect(pageA.getByTestId("game-over")).toBeVisible();
     await expect(pageA.getByText(/session best/i)).toHaveCount(0);
   } finally {

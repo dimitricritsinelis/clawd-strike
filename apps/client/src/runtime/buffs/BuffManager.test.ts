@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Scene } from "three";
+import { PerspectiveCamera, Scene, Vector3 } from "three";
 import { BuffManager, type BuffDropResult } from "./BuffManager";
 import type { BuffActivationContext } from "./BuffManager";
 import {
@@ -32,6 +32,22 @@ function runDropSequence(seed: number, killCount: number): BuffDropResult[] {
     manager.onEnemyDeath(enemyIndex, DROP_POSITION)
   ));
 }
+
+test("identifying a pickup follows the shooting ray without collecting it", () => {
+  const { manager, activations } = makeManager();
+  const camera = new PerspectiveCamera(65, 1, .1, 100);
+  camera.position.y = 1;
+  const forward = new Vector3(0, 0, -1);
+  manager.debugSetOrbCount(1, PLAYER_POSITION, forward);
+  assert.equal(manager.aimedOrb(camera, forward)?.getBuffType(), "speed_boost");
+  assert.deepEqual(activations, []);
+  camera.rotation.y = Math.PI;
+  assert.equal(manager.aimedOrb(camera, forward), null);
+  manager.collectOrbAtIndex(0);
+  camera.rotation.y = 0;
+  assert.equal(manager.aimedOrb(camera, forward), null);
+  assert.deepEqual(activations, ["speed_boost"]);
+});
 
 // Regression: re-picking up an already-active buff only refreshed the timer.
 // For Iron Skin that meant a shield already shot off was never restored — the
@@ -265,7 +281,7 @@ test("collected effects can stack and expire independently", () => {
   assert.deepEqual(activations, BUFF_TYPES);
   assert.equal(manager.getActiveBuffs().length, BUFF_TYPES.length);
   manager.update(10, PLAYER_POSITION);
-  assert.deepEqual(expiries.sort(), ["rapid_fire", "speed_boost", "unlimited_ammo"]);
+  assert.deepEqual(expiries.sort(), BUFF_TYPES.filter(type => type !== "health_boost").sort());
   assert.deepEqual(manager.getActiveBuffs().map(buff => buff.type), ["health_boost"]);
 });
 
@@ -318,4 +334,45 @@ test("all profiles use the same drop sequence without automatic activations", ()
     baselineResults ??= results;
     assert.deepEqual(results, baselineResults);
   }
+});
+
+test("all twelve powers share the drop pool evenly across seeded rolls", () => {
+  const drops = runDropSequence(238, 35_000).flatMap(result => result.dropped ? [result.type] : []);
+  assert.equal(BUFF_TYPES.length, 12);
+  for (const type of BUFF_TYPES) {
+    const share = drops.filter(drop => drop === type).length / drops.length;
+    assert.ok(Math.abs(share - 1 / BUFF_TYPES.length) < 0.015, `${type} received ${share} of drops`);
+  }
+});
+
+test("live retries reset the drop history without looping the same pickups", t => {
+  t.mock.method(Math, "random", () => .5);
+  const manager = new BuffManager(new Scene(), { seed: null });
+  const play = () => Array.from({ length: 40 }, (_, i) => manager.onEnemyDeath(i, DROP_POSITION));
+  const first = play();
+  manager.clearAllBuffs();
+  manager.resetWaveProgress();
+  assert.notDeepEqual(play(), first);
+});
+
+test("Berserker extends itself and all live timers per kill without refilling shields or cutting off bonus time", () => {
+  const { manager, activations } = makeManager(2);
+  manager.debugActivateBuff("vampire");
+  manager.update(10, PLAYER_POSITION);
+  manager.debugActivateBuff("health_boost");
+  manager.debugActivateBuff("bullet_time");
+  manager.update(3, PLAYER_POSITION);
+  manager.debugActivateBuff("berserker");
+  for (let i = 0; i < 3; i++) manager.onEnemyDeath(i, DROP_POSITION);
+  const remaining = () => manager.getActiveBuffs().map(b => [b.type, b.remainingS]);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 13], ["berserker", 16]]);
+  assert.deepEqual(activations, ["vampire", "health_boost", "bullet_time", "berserker"]);
+  manager.debugActivateBuff("bullet_time");
+  manager.onNewWave();
+  manager.update(0, PLAYER_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 13], ["berserker", 16]]);
+  manager.update(16, PLAYER_POSITION);
+  manager.debugActivateBuff("aimbot");
+  manager.onEnemyDeath(3, DROP_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["aimbot", 10]]);
 });

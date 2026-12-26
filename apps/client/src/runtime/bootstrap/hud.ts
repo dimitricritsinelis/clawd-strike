@@ -41,35 +41,12 @@ export function createOverlay(root: HTMLElement, style: Partial<CSSStyleDeclarat
 export function createCrosshair(root: HTMLElement): HTMLDivElement {
   const crosshair = document.createElement("div");
   crosshair.className = "hud-crosshair";
-  crosshair.style.position = "absolute";
-  crosshair.style.left = "50%";
-  crosshair.style.top = "50%";
-  crosshair.style.width = "18px";
-  crosshair.style.height = "18px";
-  crosshair.style.transform = "translate(-50%, -50%)";
-  crosshair.style.pointerEvents = "none";
-  crosshair.style.zIndex = "16";
-
-  const horizontal = document.createElement("div");
-  horizontal.style.position = "absolute";
-  horizontal.style.left = "0";
-  horizontal.style.top = "8px";
-  horizontal.style.width = "18px";
-  horizontal.style.height = "2px";
-  horizontal.style.background = "rgba(13, 23, 38, 0.92)";
-  horizontal.style.borderRadius = "1px";
-  crosshair.append(horizontal);
-
-  const vertical = document.createElement("div");
-  vertical.style.position = "absolute";
-  vertical.style.left = "8px";
-  vertical.style.top = "0";
-  vertical.style.width = "2px";
-  vertical.style.height = "18px";
-  vertical.style.background = "rgba(13, 23, 38, 0.92)";
-  vertical.style.borderRadius = "1px";
-  crosshair.append(vertical);
-
+  crosshair.setAttribute("aria-hidden", "true");
+  for (const angle of [0, 90, 180, 270]) {
+    const arm = document.createElement("span");
+    arm.style.rotate = angle + "deg";
+    crosshair.append(arm);
+  }
   root.append(crosshair);
   return crosshair;
 }

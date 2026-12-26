@@ -84,6 +84,7 @@ export type BlockoutBuildOptions = {
   wallMode: RuntimeWallMode;
   floorQuality: RuntimeFloorQuality;
   sunOffset?: { x: number; y: number; z: number } | undefined;
+  breezeTime?: { value: number } | undefined;
   floorMaterials: FloorMaterialLibrary | null;
   wallMaterials: WallMaterialLibrary | null;
   anchors: RuntimeAnchorsSpec | null;
@@ -1316,6 +1317,7 @@ export function* buildBlockoutSteps(spec: RuntimeBlockoutSpec, options: Blockout
   if (r8 && options.facadeModels) {
     root.add(yield* buildStreetAtmosphereSteps({
       circuit,
+      breezeTime: options.breezeTime,
       seed: options.seed,
       wallMaterials: options.wallMaterials,
       wallQuality: wallTextureQuality,

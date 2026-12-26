@@ -250,10 +250,13 @@ export const DROP_ROLLUPS_VIEWS_SQL = `
 export const SELECT_CHAMPION_SQL = `
   SELECT board_key, score, holder_name, holder_mode, ruleset, balance_season, profile_id, tuning_revision, updated_at
   FROM shared_champion_scores
-  WHERE board_key = $1
+  WHERE board_key IN ($1, $2)
+  ORDER BY score DESC, updated_at ASC, board_key ASC
   LIMIT 1;
 `;
 
+// Check the released row in the write itself, including when the persistent
+// board has no row yet. Never mark a losing run as a champion update.
 export const UPSERT_CHAMPION_SQL = `
   INSERT INTO shared_champion_scores AS scores (
     board_key,
@@ -265,7 +268,10 @@ export const UPSERT_CHAMPION_SQL = `
     holder_name,
     holder_mode
   )
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  SELECT $1, $2, $3, $4, $5, $6::integer, $7, $8
+  WHERE NOT EXISTS (
+    SELECT 1 FROM shared_champion_scores WHERE board_key = $9 AND score >= $6
+  )
   ON CONFLICT (board_key) DO UPDATE
   SET
     score = EXCLUDED.score,

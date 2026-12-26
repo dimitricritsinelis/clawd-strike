@@ -15,7 +15,7 @@ Stages
    its faces are re-projected at a uniform, lengthwise grain density.
 3. The idle support grip's digits are re-authored through hand_pose.py from
    grips/idle.json (thumb MCP/IP flex about the calibrated hinge, no side-bend), and the
-   hand is lifted off the handguard wood (grips/idle.json placement).
+   wrist is placed in rifle space so that a reload rebake also updates the ready grip.
 4. A spare magazine (with a visible top round) is added and the Case 04 reload is replaced by one clip,
    "Reload", authored to the marks in apps/client/src/runtime/weapons/ak47ReloadMarks.ts
    (parsed here; that file is the single source of truth). Magazine change only:
@@ -370,6 +370,7 @@ glove = load_module('glove_sculpt', SOURCE / 'glove_sculpt.py')
 if args.reload_only:
     for arm in (L, R):
         glove.sculpt(arm)
+    glove.fit_support_glove(L)
     glove.prepare_palm(L)
     glove.fit_correctives(L)
     glove.bind_yoke(L)
@@ -398,8 +399,7 @@ def action_curves(action):
 idle_action = bpy.data.actions['Idle_LeftHand_B']
 HIDDEN = 1e-4
 SPARE_HIDDEN = 5e-4
-# The shipped idle bent the thumb MCP/IP sideways (about bone +X); rebuild all digits anatomically.
-if not args.reload_only:
+def pose_idle_digits():
     idle_quats = hand_pose.digit_quaternions(L, GRIPS['idle']['anatomy'])
     written = set()
     for curve in action_curves(idle_action):
@@ -423,26 +423,17 @@ def set_action_value(action, data_path, index, value):
     if abs(value - (1. if data_path.endswith('rotation_quaternion') and index == 0 else 0.)) > 1e-7:
         raise RuntimeError(f'{action.name} has no channel {data_path}[{index}]')
 
-# The approved placement had the palm heel ~7 mm inside the handguard wood. Lift the hand off it (grips/idle.json
-# placement): roll about the hand's long axis around the palm centre, then move against the palm normal. The idle arm
-# is nearly straight, so the whole arm shifts with the wrist (the shoulder is off screen); the roll goes into the
-# forearm twist bone (L_forearm.001) and the wrist keeps its swing, so the wrist never twists.
-if args.reload_only:
-    spare = bpy.data.objects['MagazineSpare']
-    show_track('Reload')
-    scene.frame_set(1)
-else:
+def pose_idle_arm():
+    # The thumb needs to overlap the wood in the player view. An absolute target
+    # keeps that pose stable when the finished scene is baked a second time.
+    pose_idle_digits()
     show_track('Idle')
     scene.frame_set(1)
-    place = GRIPS['idle']['placement']
     pbn = L.pose.bones
     H0 = pbn['SupportHand'].matrix.copy()
-    palm_n = (H0.to_3x3() @ hand_pose.PALM_NORMAL).normalized()
-    pivot = H0 @ Vector(place['pivot_hand_local'])
-    hand_x, hand_y = (H0.to_3x3() @ Vector((1, 0, 0))).normalized(), (H0.to_3x3() @ Vector((0, 1, 0))).normalized()
-    H_new = (Matrix.Translation(-palm_n * place['offset_along_palm_normal_m']) @ Matrix.Translation(pivot)
-             @ Matrix.Rotation(math.radians(place['roll_about_hand_y_deg']), 4, hand_y)
-             @ Matrix.Rotation(math.radians(place['pitch_about_hand_x_deg']), 4, hand_x) @ Matrix.Translation(-pivot) @ H0)
+    H_new = Matrix(GRIPS['idle']['hand_in_rig'])
+    # Preserve the near-straight arm length. Carry the shift at the shoulder
+    # and the roll on the forearm twist bone instead of bending the wrist.
     shift = Matrix.Translation(H_new.translation - H0.translation)
     hb = L.data.bones['SupportHand']
     hand_rel = (hb.parent.matrix_local.inverted() @ hb.matrix_local).inverted()
@@ -474,11 +465,17 @@ else:
     placed = pbn['SupportHand'].matrix
     if (placed.translation - H_new.translation).length > 1e-6 or placed.to_quaternion().rotation_difference(H_new.to_quaternion()).angle > 1e-5:
         raise RuntimeError('Idle hand placement did not take')
-    report['idleHandLiftMm'] = round((H_new.translation - H0.translation).length * 1000, 3)
+    report['idleHandShiftMm'] = round((H_new.translation - H0.translation).length * 1000, 3)
     _, residual = hand_pose.anatomy_from_quaternions(L, {n: L.pose.bones[n].rotation_quaternion.copy() for n in digits})
     report['idleDigitResidualDeg'] = round(max(residual.values()), 4)
     if report['idleDigitResidualDeg'] > 3:
         raise RuntimeError(f'Idle digits keep a non-anatomical side-bend: {residual}')
+pose_idle_arm()
+if args.reload_only:
+    spare = bpy.data.objects['MagazineSpare']
+    show_track('Reload')
+    scene.frame_set(1)
+else:
     if not args.skip_mesh:
         report['markerReseatMm'] = reseat_markers()
 
@@ -831,8 +828,11 @@ def reload_clip():
         (.106, home), (.143, home+Vector((.001,.005,-.0044))),
         (.214, home+Vector((.004,.042,-.0165))),
         (.305, Vector((-.038,.154,-.147))), (.455, Vector((.036,.174,-.165))),
-        (.615, Vector((.101,.126,-.128))), (.763, Vector((.135,.084,-.086))),
-        (.887, Vector((.126,.034,-.057))), (.956, Vector((.116,.009,-.045))), (1., base),
+        (.615, Vector((.101,.126,-.128))), (.763, Vector((.122,.085,-.090))),
+        # Bring the thumb alongside the wood before lifting the palm into
+        # contact. The last two keys follow the fitted wrist, not the old grip.
+        (.885, base+Vector((.020,.008,-.044))),
+        (.957, base+Vector((.003,.003,-.011))), (1., base),
     ]
 
     def transit(t, t0, t1, start, finish):
@@ -973,7 +973,7 @@ def reload_clip():
 
     near, away = release_shape(first), release_shape(second)
     loose = mix_anatomy(idle, near, .29)
-    loose['thumb'].update(cmc_flex=-1., cmc_abduct=30., cmc_rot=35., mcp=12., ip=17.)
+    loose['thumb'].update(cmc_flex=-16., cmc_abduct=30., cmc_rot=34., mcp=8., ip=7.)
     # On the outward turn, keep the fingertips clustered until the reach.
     def opening(t):
         if t < lh+.045:
@@ -1019,6 +1019,10 @@ def reload_clip():
                 v += (away[digit][k]-v)*lift
                 v += (tucked[digit][k]-v)*fold
                 shape[digit][k] = v + (idle[digit][k]-v)*settle
+            # Keep the fingertips outside the flare in the walnut until
+            # the palm takes the weight. Close the far side as a group.
+            if digit != 'thumb':
+                shape[digit]['mcp'] -= 11*smooth((u-.69)/.15)*smooth((1-u)/.087)
         return shape
 
     def fingers(t):
@@ -1337,6 +1341,13 @@ def bake(spec, name):
     # Preserve the right wrist anchor. Only the soft grip responds to each weight shift.
     out[bolt] = write_action(name + '_Bolt', bolt, object_channels([Matrix.Identity(4)] * 2), [frames[0], frames[-1]])
     idle_r = bpy.data.actions['Idle_RightHand_PistolGrip']
+    # Fit the finished suede, including its thickness over the fingertip.
+    # Share the curl across the two hinges so the upper seam clears the receiver.
+    # Key absolute angles in Idle, which also supplies both ends of Reload.
+    for joint, degrees in enumerate(((2, 0, 40), (10, 0, 0), (18, 0, 0)), 1):
+        rotation = Euler(tuple(map(math.radians, degrees)), 'XYZ').to_quaternion()
+        for k, value in enumerate(rotation):
+            set_action_value(idle_r, f'pose.bones["R_f_index.{joint:02d}"].rotation_quaternion', k, value)
     r_ch = {}
     squeeze = [(0.,0.), (.089,.68), (MK['grip']+.016,1.), (MK['rockedOut'],.34),
                (MK['drop']-.021,.91), (MK['newMagazineInView'],.18), (MK['hook'],.53),
@@ -1350,7 +1361,7 @@ def bake(spec, name):
                     'R_thumb.02':(3.8,.030), 'R_thumb.03':(4.9,.048),
                     'R_f_middle.02':(-2.4,.012), 'R_f_ring.02':(-2.6,.024),
                     'R_f_pinky.02':(-3.1,.032),
-                    'R_f_index.01':(-2.2,.014), 'R_f_index.02':(-2.,.028)}.get(bone.name)
+                    'R_f_index.01':(-.6,.014), 'R_f_index.02':(.5,.028)}.get(bone.name)
         for path, n in [('location',3), ('rotation_quaternion',4), ('scale',3)]:
             for k in range(n):
                 v = action_values(idle_r, 1, base + path, k)

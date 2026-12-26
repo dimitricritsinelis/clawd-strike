@@ -11,6 +11,7 @@ export class AmmoHud {
   private readonly reserveEl = document.createElement("span");
   private readonly fill = document.createElement("div");
   private lastMag = -1;
+  private locked = false;
   private lastReserve = -1;
   private lastReloading = false;
   private lastFraction = -1;
@@ -39,13 +40,15 @@ export class AmmoHud {
     if (this.root.hidden === visible) this.root.hidden = !visible;
   }
 
-  update(snapshot: AmmoHudSnapshot): void {
+  update(snapshot: AmmoHudSnapshot, locked = false): void {
     const mag = Math.max(0, Math.floor(snapshot.mag));
     const reserve = Math.max(0, Math.floor(snapshot.reserve));
-    if (mag !== this.lastMag) {
+    if (mag !== this.lastMag || this.locked !== locked) {
       this.lastMag = mag;
+      this.locked = locked;
       this.magEl.textContent = String(mag);
-      this.root.style.setProperty("--ammo", mag === 0 ? "#ff6459" : mag <= 6 ? "#ffc154" : "currentColor");
+      this.root.style.setProperty("--ammo", locked ? "var(--hud-gold)"
+        : mag === 0 ? "#ff6459" : mag <= 6 ? "#ffc154" : "currentColor");
     }
     if (reserve !== this.lastReserve) {
       this.lastReserve = reserve;

@@ -1,9 +1,11 @@
+import { createLineOfSightScratch, hasLineOfSight } from "../enemies/enemyLineOfSight";
+import type { ShotBuffs } from "../combat/playerShot";
 import { AmbientLight, DirectionalLight, DoubleSide, Fog, HemisphereLight, MeshStandardMaterial, Object3D, PerspectiveCamera, Scene, type Texture, Vector3 } from "three";
 import { installDesertSky, type DesertSkyHandle } from "../render/DesertSky";
+import { buildWallFootVisibility, type WallFootVisibility } from "../render/wallFootVisibility";
 import { Hud } from "../debug/Hud";
 import {
   EnemyManager,
-  type EnemyHitResult,
   type EnemyKillCallback,
   type EnemyManagerDebugSnapshot,
 } from "../enemies/EnemyManager";
@@ -13,6 +15,7 @@ import { buildBlockoutSteps } from "../map/world/buildBlockout";
 import { resolveCoplanarSurfacesSteps } from "../map/world/resolveCoplanarSurfaces";
 import {
   buildPropsSteps,
+  type PropsBuildResult,
   type PropsBuildStats,
   type RenderedPropPlacement,
 } from "../map/props/buildProps";
@@ -21,7 +24,7 @@ import type { WallDetailPlacementStats } from "../map/architecture/architecture"
 import type { FloorMaterialLibrary } from "../render/materials/FloorMaterialLibrary";
 import type { WallMaterialLibrary } from "../render/materials/WallMaterialLibrary";
 import type { PropModelLibrary } from "../render/models/PropModelLibrary";
-import type { RuntimeAnchorsSpec, RuntimeBlockoutSpec } from "../map/spec/types";
+import type { RuntimeAnchorsSpec, RuntimeBlockoutSpec, RuntimeMapAssets } from "../map/spec/types";
 import {
   PLAYER_EYE_HEIGHT_M,
   PlayerController,
@@ -51,7 +54,6 @@ const DEFAULT_FOV = 75;
 const LOOK_SENSITIVITY = 0.002;
 const MIN_PITCH = -(Math.PI / 2) + 0.001;
 const MAX_PITCH = (Math.PI / 2) - 0.001;
-const EYE_HEIGHT_LERP_RATE = 17.1;
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
 const AGENT_LOOK_ACCUM_LIMIT_DEG = 540;
@@ -263,19 +265,28 @@ type GameOptions = {
   deferInputBindings?: boolean;
   spawn?: RuntimeSpawnId;
   debug?: boolean;
-  floorMode: RuntimeFloorMode;
-  wallMode: RuntimeWallMode;
-  floorQuality: RuntimeFloorQuality;
   createEnvironmentMap: (scene: Scene, position: Vector3) => Texture | null;
-  floorMaterials: FloorMaterialLibrary | null;
-  wallMaterials: WallMaterialLibrary | null;
-  propModels: PropModelLibrary | null;
-  facadeModels?: PropModelLibrary | null;
   onTogglePerfHud?: () => void;
   mountEl?: HTMLElement;
   onWeaponShot?: (shot: WeaponShotPayload) => void;
   unlimitedHealth?: boolean;
   playerRunSpeedMps?: number;
+};
+
+type MapMaterials = {
+  resolvedFloorMode: RuntimeFloorMode;
+  resolvedWallMode: RuntimeWallMode;
+  floorQuality: RuntimeFloorQuality;
+  floorMaterials: FloorMaterialLibrary | null;
+  wallMaterials: WallMaterialLibrary | null;
+  propModels: PropModelLibrary | null;
+  facadeModels: PropModelLibrary | null;
+};
+
+type MapPreparation = {
+  signal: AbortSignal;
+  coplanar: { plan?: Uint32Array };
+  onBlockout?: (root: Object3D) => void;
 };
 
 type SpawnPose = {
@@ -288,7 +299,9 @@ type SpawnPose = {
 
 export class Game {
   readonly scene: Scene;
+  readonly breezeTime = { value: 0 };
   readonly camera: PerspectiveCamera;
+  wallFootVisibility: WallFootVisibility | null = null;
 
   private desertSky: DesertSkyHandle | null = null;
   private sunLight: DirectionalLight | null = null;
@@ -326,6 +339,7 @@ export class Game {
   private pointerLocked = false;
   private freezeInput = false;
   private humanFireHeld = false;
+  private humanFirePressed = false;
   private humanJumpQueued = false;
   private humanReloadQueued = false;
   private humanLookDeltaX = 0;
@@ -351,13 +365,8 @@ export class Game {
   private mapId = "bazaar-map";
   private seedOverride: number | null = null;
   private createEnvironmentMap: ((scene: Scene, position: Vector3) => Texture | null) | null = null;
-  private floorMode: RuntimeFloorMode = "blockout";
-  private wallMode: RuntimeWallMode = "blockout";
-  private floorQuality: RuntimeFloorQuality = "4k";
-  private floorMaterials: FloorMaterialLibrary | null = null;
-  private wallMaterials: WallMaterialLibrary | null = null;
-  private propModels: PropModelLibrary | null = null;
-  private facadeModels: PropModelLibrary | null = null;
+  private materials: MapMaterials | null = null;
+  private stagedProps: PropsBuildResult | null = null;
   private blockoutSpec: RuntimeBlockoutSpec | null = null;
   private anchorsSpec: RuntimeAnchorsSpec | null = null;
   private blockoutRoot: Object3D | null = null;
@@ -390,13 +399,14 @@ export class Game {
   private overshield = 0;
   private isDead = false;
   private spawnPoseCache: SpawnPose | null = null;
-  private wasGrounded = true;
-  private onLandingCallback: (() => void) | null = null;
+  private onLandingCallback: ((impactMps: number) => void) | null = null;
   private hud: Hud | null = null;
   private debugHotkeysEnabled = false;
   private onTogglePerfHud: (() => void) | null = null;
   private onWeaponShot: ((shot: WeaponShotPayload) => void) | null = null;
   private unlimitedHealth = false;
+  private invulnerable = false;
+  private bulletTime = false;
   private weaponLoaded = false;
   private weaponAlignDot = -1;
   private weaponAlignAngleDeg = 180;
@@ -418,7 +428,6 @@ export class Game {
   private readonly shakeSpringX: ShakeSpringState = { offset: 0, velocity: 0 };
   private readonly shakeSpringY: ShakeSpringState = { offset: 0, velocity: 0 };
   private shakeY = 0;
-  private smoothedEyeHeight = PLAYER_EYE_HEIGHT_M;
   private shakeYVel = 0;
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
@@ -429,7 +438,8 @@ export class Game {
     }
 
     this.pressedKeys.add(event.code);
-    if (event.code === "Space" && !event.repeat) {
+    // Space also activates a focused menu button. Never replay it as a jump.
+    if (event.code === "Space" && !event.repeat && !this.freezeInput && !(event.target instanceof HTMLButtonElement)) {
       this.humanJumpQueued = true;
     }
     if (
@@ -463,6 +473,7 @@ export class Game {
     if (event.button !== 0) return;
     if (this.controlMode !== "human" || !this.canAcceptGameplayInput()) return;
     this.humanFireHeld = true;
+    this.humanFirePressed = true;
     event.preventDefault();
   };
 
@@ -488,13 +499,6 @@ export class Game {
     this.mapId = options.mapId;
     this.seedOverride = options.seedOverride;
     this.createEnvironmentMap = options.createEnvironmentMap;
-    this.floorMode = options.floorMode;
-    this.wallMode = options.wallMode;
-    this.floorQuality = options.floorQuality;
-    this.floorMaterials = options.floorMaterials;
-    this.wallMaterials = options.wallMaterials;
-    this.propModels = options.propModels;
-    this.facadeModels = options.facadeModels ?? null;
     this.freezeInput = options.freezeInput ?? false;
     this.spawn = options.spawn ?? "A";
     this.debugHotkeysEnabled = options.debug ?? false;
@@ -558,6 +562,7 @@ export class Game {
     lookDeltaX: number;
     lookDeltaY: number;
     fire: boolean;
+    firePressed: boolean;
     jump: boolean;
     reload: boolean;
     crouch: boolean;
@@ -567,6 +572,7 @@ export class Game {
     this.mobileLookDeltaX += input.lookDeltaX;
     this.mobileLookDeltaY += input.lookDeltaY;
     this.mobileFireHeld = input.fire;
+    this.humanFirePressed = input.firePressed;
     if (input.jump) this.mobileJumpQueued = true;
     if (input.reload) this.mobileReloadQueued = true;
     this.mobileCrouchHeld = input.crouch;
@@ -576,6 +582,8 @@ export class Game {
     this.freezeInput = freeze;
     if (freeze) {
       this.humanFireHeld = false;
+      this.humanFirePressed = false;
+      this.humanJumpQueued = false;
       this.humanReloadQueued = false;
       this.agentFireHeld = false;
       this.agentReloadQueued = false;
@@ -595,21 +603,27 @@ export class Game {
     this.applyLockedCameraPose();
   }
 
-  /** Assigns both map specs and builds the world once. */
-  setMapSpecs(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec): void {
-    this.assignMapSpecs(blockout, anchors);
-    buildNow(this.rebuildWorld());
+  /** Props depend only on their own model pack. Keep their root detached until
+   * the blockout is ready so scene and collision ordering stay the same. */
+  async prepareProps({ blockout, anchors }: RuntimeMapAssets, propModels: PropModelLibrary, signal: AbortSignal): Promise<Object3D> {
+    this.stagedProps = await buildInSlices(buildPropsSteps({
+      mapId: this.mapId, blockout, anchors, seedOverride: this.seedOverride, propModels,
+    }), signal);
+    return this.stagedProps.root;
   }
 
-  async prepareMapSpecs(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec, signal?: AbortSignal): Promise<void> {
-    this.assignMapSpecs(blockout, anchors);
-    await buildInSlices(this.rebuildWorld(), signal);
-  }
-
-  private assignMapSpecs(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec): void {
+  async prepareMapSpecs(
+    { blockout, anchors }: RuntimeMapAssets,
+    materials: MapMaterials,
+    sliced?: MapPreparation,
+  ): Promise<void> {
     this.blockoutSpec = blockout;
     this.applyMapLightingBounds(blockout);
     this.anchorsSpec = anchors;
+    this.materials = materials;
+    const steps = this.rebuildWorld(sliced);
+    if (sliced) await buildInSlices(steps, sliced.signal);
+    else buildNow(steps);
   }
 
   getColliderCount(): number {
@@ -670,18 +684,12 @@ export class Game {
         this.weapon.queueReload();
       }
       this.playerController.step(deltaSeconds, this.frameInput, this.yaw);
-      // Detect landing transition: airborne → grounded
-      const nowGrounded = this.playerController.getGrounded();
-      if (!this.wasGrounded && nowGrounded) {
-        this.onLandingCallback?.();
-        // Add a landing camera bob via damage shake channel
-        this.shakeYVel -= 0.06;
-      }
-      this.wasGrounded = nowGrounded;
+      const impactMps = this.playerController.getLandingSpeedMps();
+      if (impactMps > 0) this.onLandingCallback?.(impactMps);
       if (this.lockedCameraPose) {
         this.applyLockedCameraPose();
       } else {
-        this.updateCameraFromPlayer(deltaSeconds);
+        this.updateCameraFromPlayer();
       }
       this.desertSky?.update();
 
@@ -737,8 +745,9 @@ export class Game {
           this.worldColliders,
           this.playerController.getCurrentHeight(),
           this.playerController.getCurrentEyeHeight(),
+          this.bulletTime,
         );
-        const delta = this.enemyManager.getPlayerHealthDelta();
+        const delta = this.invulnerable ? 0 : this.enemyManager.getPlayerHealthDelta();
         if (this.unlimitedHealth) {
           this.playerHealth = this.gameplayTuning.player.economy.maxHealth;
         } else {
@@ -853,6 +862,8 @@ export class Game {
     this.desertSky = null;
     this.clearBlockout();
     this.clearProps();
+    if (this.stagedProps) disposeObjectRoot(this.stagedProps.root);
+    this.stagedProps = null;
   }
 
   getGrounded(): boolean {
@@ -869,12 +880,11 @@ export class Game {
   }
 
   getPlayerVelocity(): { x: number; y: number; z: number } {
-    const velocity = this.playerController.getVelocity();
-    return {
-      x: velocity.x,
-      y: velocity.y,
-      z: velocity.z,
-    };
+    return this.playerController.getVelocity();
+  }
+
+  getUnblockedSpeedMps(): number {
+    return this.playerController.getMovementBlocked() ? 0 : this.playerController.getHorizontalSpeedMps();
   }
 
   getPlayerCollisionState(): { hitX: boolean; hitY: boolean; hitZ: boolean; grounded: boolean } {
@@ -958,6 +968,10 @@ export class Game {
     return this.weapon.grantReserveAmmo(amount);
   }
 
+  setInvulnerable(enabled: boolean): void {
+    this.invulnerable = enabled;
+  }
+
   setOvershield(amount: number): void {
     this.overshield = Math.max(0, amount);
   }
@@ -978,12 +992,24 @@ export class Game {
     this.weapon.setFreeReloads(enabled);
   }
 
-  checkEnemyRaycastHit(origin: Vector3, dir: Vector3, maxDist: number): EnemyHitResult {
-    return this.enemyManager?.checkRaycastHit(origin, dir, maxDist) ?? { hit: false };
+  private readonly sightScratch = createLineOfSightScratch();
+
+  canSeeImpact(point: { x: number; y: number; z: number }): boolean {
+    return !!this.worldColliders
+      && hasLineOfSight(this.camera.position, 0, point, 0, this.worldColliders, [], this.sightScratch);
   }
 
-  applyDamageToEnemy(enemyId: string, damage: number, isHeadshot = false): void {
-    this.enemyManager?.applyDamageToEnemy(enemyId, damage, isHeadshot);
+  canSeePickup(center: Vector3, direction: Vector3, distance: number): boolean {
+    return !this.enemyManager?.checkRaycastHit(this.camera.position, direction, distance).hit
+      && this.canSeeImpact(center);
+  }
+
+  setBulletTime(active: boolean): void {
+    this.bulletTime = active;
+  }
+
+  resolvePlayerShot(direction: Vector3, shot: Ak47ShotEvent, buffs: ShotBuffs) {
+    return this.enemyManager?.resolvePlayerShot(this.camera, direction, shot, buffs);
   }
 
   eliminateAllEnemiesForDebug(): number {
@@ -1019,6 +1045,19 @@ export class Game {
     this.enemyManager?.setKillCallback(cb);
   }
 
+  setPlayerHitCallback(cb: (bearing: number, kind: "damage" | "shield" | "break" | "god") => void): void {
+    const manager = this.enemyManager;
+    if (!manager) return;
+    manager.onPlayerHit = (bearing, damage) => {
+      if (this.invulnerable) return cb(bearing, "god");
+      if (this.unlimitedHealth) return;
+      // Damage is committed after the whole squad ticks. Account for earlier
+      // rounds in this frame so only the one that empties the shield breaks it.
+      const charge = this.overshield - (manager.getPlayerHealthDelta() - damage);
+      cb(bearing, charge <= 0 ? "damage" : damage >= charge ? "break" : "shield");
+    };
+  }
+
   setEnemyNewWaveCallback(cb: (wave: number) => void): void {
     this.enemyManager?.setNewWaveCallback((wave) => {
       if (this.gameplayTuning.player.economy.resetHealthEachWave) {
@@ -1036,6 +1075,8 @@ export class Game {
   }
 
   updateWaveTransition(deltaSeconds: number): boolean {
+    // The simulation is frozen, but let the final victim hit the ground.
+    this.enemyManager?.finishFalls(deltaSeconds);
     return this.enemyManager?.updateWaveTransition(deltaSeconds) ?? false;
   }
 
@@ -1080,7 +1121,7 @@ export class Game {
     return this.enemyManager?.getWaveElapsedS() ?? 0;
   }
 
-  setLandingCallback(cb: () => void): void {
+  setLandingCallback(cb: (impactMps: number) => void): void {
     this.onLandingCallback = cb;
   }
 
@@ -1099,6 +1140,10 @@ export class Game {
 
   getAllEnemiesDead(): boolean {
     return this.enemyManager?.allDead() ?? false;
+  }
+
+  hasFirstShotAccuracy(): boolean {
+    return this.weapon.hasFirstShotAccuracy();
   }
 
   getWaveNumber(): number {
@@ -1158,10 +1203,8 @@ export class Game {
     this.secondsSincePlayerDamage = 0;
     this.overshield = 0;
     this.isDead = false;
-    this.wasGrounded = true;
     this.shakeX = 0; this.shakeXVel = 0;
     this.shakeY = 0; this.shakeYVel = 0;
-    this.smoothedEyeHeight = PLAYER_EYE_HEIGHT_M;
     this.resetInputState();
     this.weapon.reset();
     this.resetWeaponDebugState();
@@ -1190,6 +1233,7 @@ export class Game {
       });
     } else if (this.blockoutSpec) {
       buildNow(this.rebuildWorld());
+      this.spawnEnemies();
     }
 
     if (!this.restorePlayerToSpawn()) {
@@ -1403,6 +1447,12 @@ export class Game {
       } else {
         this.buildHumanIntent();
       }
+      // Down and up can both arrive between two frames. Sample that tap once
+      // only if it can fire now. Held fire still owns reload and burst timing.
+      if (this.humanFirePressed && !this.tickIntent.fire && !this.tickIntent.reload && this.weapon.canFireTap()) {
+        this.tickIntent.fire = true;
+      }
+      this.humanFirePressed = false;
     } else {
       this.buildAgentIntent();
     }
@@ -1500,6 +1550,7 @@ export class Game {
     this.humanJumpQueued = false;
     this.humanReloadQueued = false;
     this.humanFireHeld = false;
+    this.humanFirePressed = false;
     this.humanLookDeltaX = 0;
     this.humanLookDeltaY = 0;
     this.agentMoveX = 0;
@@ -1522,12 +1573,9 @@ export class Game {
     this.frameInput.jumpPressed = false;
   }
 
-  private updateCameraFromPlayer(deltaSeconds = 1.0): void {
+  private updateCameraFromPlayer(): void {
     const position = this.playerController.getPosition();
-    const targetEyeHeight = this.playerController.getCurrentEyeHeight();
-    this.smoothedEyeHeight += (targetEyeHeight - this.smoothedEyeHeight) *
-      Math.min(1, deltaSeconds * EYE_HEIGHT_LERP_RATE);
-    this.camera.position.set(position.x, position.y + this.smoothedEyeHeight, position.z);
+    this.camera.position.set(position.x, position.y + this.playerController.getViewHeight(), position.z);
     this.applyAnglesToCamera();
   }
 
@@ -1617,9 +1665,10 @@ export class Game {
     };
   }
 
-  private *rebuildWorld(): BuildSteps<void> {
+  private *rebuildWorld(pending?: MapPreparation): BuildSteps<void> {
     const blockoutSpec = this.blockoutSpec;
-    if (!blockoutSpec) {
+    const materials = this.materials;
+    if (!blockoutSpec || !materials) {
       return;
     }
     const runtimeSeed = resolveRuntimeSeed(this.mapId, this.seedOverride);
@@ -1629,19 +1678,21 @@ export class Game {
 
     const builtBlockout = yield* buildBlockoutSteps(blockoutSpec, {
       seed: runtimeSeed,
-      floorMode: this.floorMode,
-      wallMode: this.wallMode,
-      floorQuality: this.floorQuality,
-      floorMaterials: this.floorMaterials,
-      wallMaterials: this.wallMaterials,
+      floorMode: materials.resolvedFloorMode,
+      wallMode: materials.resolvedWallMode,
+      floorQuality: materials.floorQuality,
+      floorMaterials: materials.floorMaterials,
+      wallMaterials: materials.wallMaterials,
       anchors: this.anchorsSpec,
       sunOffset: this.sunLight?.position.clone().sub(this.sunLight.target.position),
-      facadeModels: this.facadeModels,
+      breezeTime: this.breezeTime,
+      facadeModels: materials.facadeModels,
     });
     this.wallDetailStats = builtBlockout.wallDetailStats;
     this.blockoutRoot = builtBlockout.root;
     applyStaticMaterialRenderBudget(builtBlockout.root);
     this.scene.add(builtBlockout.root);
+    pending?.onBlockout?.(builtBlockout.root);
     yield;
 
     this.propColliders = [];
@@ -1657,13 +1708,14 @@ export class Game {
     };
 
     if (this.anchorsSpec) {
-      const builtProps = yield* buildPropsSteps({
+      const builtProps = this.stagedProps ?? (yield* buildPropsSteps({
         mapId: this.mapId,
         blockout: blockoutSpec,
         anchors: this.anchorsSpec,
         seedOverride: this.seedOverride,
-        propModels: this.propModels,
-      });
+        propModels: materials.propModels,
+      }));
+      this.stagedProps = null;
       this.propsRoot = builtProps.root;
       applyStaticMaterialRenderBudget(builtProps.root);
       this.propColliders = builtProps.colliders;
@@ -1681,7 +1733,9 @@ export class Game {
     // Independently authored sections, roofs, walls and props share some faces;
     // clip the hidden duplicates so coincident surfaces cannot z-fight.
     yield;
-    yield* resolveCoplanarSurfacesSteps(this.propsRoot ? [builtBlockout.root, this.propsRoot] : [builtBlockout.root]);
+    const roots = this.propsRoot ? [builtBlockout.root, this.propsRoot] : [builtBlockout.root];
+    yield* resolveCoplanarSurfacesSteps(roots, pending?.coplanar.plan);
+    this.wallFootVisibility = yield* buildWallFootVisibility(builtBlockout.root, this.propsRoot);
 
     yield;
     this.runtimeColliders = [...builtBlockout.colliders, ...this.propColliders].sort((a, b) => a.id.localeCompare(b.id));
@@ -1697,6 +1751,14 @@ export class Game {
     this.recoilRecovery.reset();
     this.viewPunch.reset();
     this.setLookAngles(spawnPose.yawRad, 0);
+  }
+
+  /** The enemy template gates only spawning. Static world construction can
+   * finish before its download or retry. */
+  spawnEnemies(): void {
+    const blockoutSpec = this.blockoutSpec;
+    const spawnPose = this.spawnPoseCache;
+    if (!this.worldColliders || !blockoutSpec || !spawnPose) throw new Error("Cannot spawn before map assembly");
     this.enemyManager?.fullDispose(this.scene);
     this.enemyManager?.setTacticalContext(blockoutSpec, this.anchorsSpec ?? null);
     this.enemyManager?.spawn(this.worldColliders, {
@@ -1749,6 +1811,7 @@ export class Game {
   }
 
   private clearProps(): void {
+    this.wallFootVisibility = null;
     if (this.propsRoot) {
       this.scene.remove(this.propsRoot);
       disposeObjectRoot(this.propsRoot);

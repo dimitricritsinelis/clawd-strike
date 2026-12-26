@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Object3D, Quaternion, Scene, Vector3 } from "three";
+import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Object3D, Quaternion, Scene, ShaderLib, Vector3, type Vector4 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   DEATH_DURATION_S,
@@ -36,9 +36,58 @@ function createVisual(): { visual: EnemyVisual; root: Object3D; bodyMat: MeshSta
   return { visual, root, bodyMat: body.material };
 }
 
+function hitPulse(material: MeshStandardMaterial): Vector4 {
+  const shader = { uniforms: {} as Record<string, { value: Vector4 }>, fragmentShader: ShaderLib.standard.fragmentShader };
+  material.onBeforeCompile(shader as never, noop);
+  assert.match(shader.fragmentShader, /if \(uHit\.w > 0\.0\)/);
+  return shader.uniforms.uHit!.value;
+}
+
 function worldUp(object: Object3D): Vector3 {
   return new Vector3(0, 1, 0).applyQuaternion(object.getWorldQuaternion(new Quaternion()));
 }
+
+test("a point-blank pass hides the hood interior without moving the model or losing a death transition", () => {
+  const { visual, root, bodyMat } = createVisual();
+  const approach = (distance: number) => visual.update(3, 1, 8, 0, true, 1 / 60, true, undefined, distance);
+  approach(.75);
+  assert.equal(bodyMat.transparent, false);
+  approach(.56);
+  assert.ok(bodyMat.transparent && bodyMat.opacity > 0 && bodyMat.opacity < 1);
+  approach(.38);
+  assert.equal(root.visible, false);
+  assert.deepEqual(root.position.toArray(), [3, 1, 8]);
+  approach(.72);
+  assert.equal(root.visible, true);
+  assert.equal(bodyMat.transparent, false);
+  assert.equal(bodyMat.opacity, 1);
+  approach(.07);
+  visual.startDeathFade();
+  const eye = visual.nameSprite.head.getWorldPosition(new Vector3());
+  visual.updateDeathFade(.05, eye);
+  assert.equal(root.visible, false);
+  visual.updateDeathFade(.4, eye);
+  assert.equal(root.visible, true);
+  assert.equal(bodyMat.opacity, 1);
+  visual.reset();
+  visual.setRenderVisible(false);
+  approach(2);
+  assert.equal(root.visible, false);
+});
+
+test("the falling hood fades at the eye even when the feet are outside the near fade", () => {
+  const { visual, root, bodyMat } = createVisual();
+  visual.update(0, 0, 0, 0, true);
+  visual.startDeathFade();
+  visual.updateDeathFade(.18);
+  const eye = visual.nameSprite.head.getWorldPosition(new Vector3());
+  assert.ok(eye.distanceTo(root.position) > .75);
+  visual.updateDeathFade(0, eye);
+  assert.equal(root.visible, false);
+  visual.updateDeathFade(.01, eye.addScalar(5));
+  assert.equal(root.visible, true);
+  assert.equal(bodyMat.opacity, 1);
+});
 
 test("while the rig loads, offscreen footsteps follow travel and can only be consumed once", () => {
   const { visual } = createVisual();
@@ -116,8 +165,13 @@ test("a hit flashes this enemy for 70 ms and tilts the fallback root away from t
   const other = createVisual();
   visual.update(0, 0, 0, 0, true, 1 / 60);
   other.visual.update(0, 0, 0, 0, true, 1 / 60);
-  visual.triggerHitReaction({ dirX: 0, dirZ: 1, headshot: false });
-  assert.ok(bodyMat.emissive.r > 0.5, "flash peaks on the hit frame");
+  const pulse = hitPulse(bodyMat);
+  const otherPulse = hitPulse(other.bodyMat);
+  assert.equal(pulse.w, 0);
+  visual.triggerHitReaction({ dirX: 0, dirZ: 1, headshot: false, hitX: 0, hitY: 1.02, hitZ: -.3 });
+  assert.deepEqual(pulse.toArray(), [0, 1.02, -.3, 1], "peak centered on the impact");
+  assert.equal(otherPulse.w, 0);
+  assert.equal(bodyMat.emissive.getHex(), 0, "authored emissive stays untouched");
   assert.equal(other.bodyMat.emissive.getHex(), 0, "other enemies never flash");
   let maxLean = 0;
   for (let frame = 0; frame < 6; frame++) {
@@ -128,6 +182,7 @@ test("a hit flashes this enemy for 70 ms and tilts the fallback root away from t
   assert.ok(maxLean > Math.sin(5 * Math.PI / 180) && maxLean < Math.sin(7 * Math.PI / 180), `${maxLean}`);
   visual.updateFx(HIT_FLASH_DURATION_S);
   assert.equal(visual.getHitFlashAmount(), 0);
+  assert.equal(pulse.w, 0);
   assert.equal(bodyMat.emissive.getHex(), 0);
   for (let frame = 0; frame < 60; frame++) visual.update(0, 0, 0, 0, true, 1 / 60);
   assert.ok(worldUp(root).angleTo(new Vector3(0, 1, 0)) < 0.2 * Math.PI / 180);
@@ -144,8 +199,9 @@ test("the hit flash peak is drawn on the hit frame at any frame rate (runtime ca
     visual.update(0, 0, 0, 0, true, dt);
     visual.updateFx(dt);
     assert.equal(visual.getHitFlashAmount(), 1, `${fps} fps first rendered frame`);
-    const peak = bodyMat.emissive.r;
-    assert.ok(peak > 0.5, `${fps} fps peak ${peak}`);
+    const pulse = hitPulse(bodyMat);
+    assert.equal(pulse.w, 1, `${fps} fps shader peak`);
+    assert.equal(bodyMat.emissive.getHex(), 0);
     let frames = 1;
     while (visual.getHitFlashAmount() > 0 && frames < 100) {
       visual.updateFx(dt);
@@ -163,9 +219,14 @@ test("a killing hit also draws its flash peak before the first death-fade step a
     visual.startDeathFade({ dirX: 0, dirZ: 1, headshot: true });
     visual.updateDeathFade(dt);
     assert.equal(visual.getHitFlashAmount(), 1, `${fps} fps`);
-    assert.ok(bodyMat.emissive.r > 0.5);
+    const pulse = hitPulse(bodyMat);
+    assert.equal(pulse.w, 1);
+    assert.equal(bodyMat.emissive.getHex(), 0);
     visual.updateDeathFade(dt);
     assert.ok(visual.getHitFlashAmount() < 1);
+    assert.ok(pulse.w < 1);
+    visual.reset();
+    assert.equal(pulse.w, 0);
   }
 });
 
@@ -174,10 +235,13 @@ test("per-instance materials leave the shared template untouched", () => {
   const template = new Group();
   const high = new Mesh(new BoxGeometry(), shared);
   const low = new Mesh(new BoxGeometry(), shared);
-  template.add(high, low);
+  const rifle = new Mesh(new BoxGeometry(), shared);
+  rifle.name = "Raider_Rifle";
+  template.add(high, low, rifle);
   const clones = instanceEnemyMaterials(template);
   assert.equal(clones.length, 1, "LODs sharing a material share one clone");
   assert.notEqual(high.material, shared);
+  assert.equal(rifle.material, shared, "the weapon stays outside the pulse");
   assert.equal(high.material, low.material);
   (high.material as MeshStandardMaterial).emissive.setRGB(1, 1, 1);
   assert.equal(shared.emissive.getHex(), 0);

@@ -13,7 +13,7 @@ export const HIGH_SCORE_MAP_ID_MAX_LENGTH = 64;
 const SITEWIDE_CHAMPION_SCOPE = "sitewide";
 export const SITEWIDE_CHAMPION_BOARD_KEY = "default";
 export const SHARED_CHAMPION_SCORE_RULESET = "wave-score-v4-k5-wi2-hs2x-b10";
-const SHARED_CHAMPION_PROFILE_BOARD_KEY_VERSION = "profile-v1";
+const SHARED_CHAMPION_PROFILE_BOARD_KEY_VERSION = "profile-v2";
 export const SHARED_CHAMPION_WAVE_ENEMY_COUNT = 10;
 // Fastest legal cadence across every currently registered gameplay profile.
 // All three profiles currently share the Desktop Human 0.08 s Rapid Fire
@@ -79,6 +79,8 @@ export type SharedChampionRunStartResponse = SharedChampionBoardIdentity & {
 export type SharedChampionRunSummary = {
   survivalTimeS: number;
   kills: number;
+  /** Deaths beyond the first on each multi-kill bullet. */
+  extraKills?: number;
   headshots: number;
   headshotsPerWave: number[];
   shotsFired: number;
@@ -173,13 +175,13 @@ export function isGameplayProfileCompatibleWithControlMode(
     : controlMode === "human";
 }
 
+/** A tuning revision identifies how a run was played, not a new competition. */
 export function deriveSharedChampionBoardKey(identity: GameplayProfileIdentity): string {
   return [
     SHARED_CHAMPION_PROFILE_BOARD_KEY_VERSION,
     SHARED_CHAMPION_SCORE_RULESET,
     identity.balanceSeason,
     identity.profileId,
-    identity.tuningRevision,
   ].map((part) => encodeURIComponent(part)).join(":");
 }
 
@@ -357,10 +359,14 @@ export function normalizeSharedChampionRunSummary(value: unknown): SharedChampio
 
   const headshotsPerWave = normalizeHeadshotsPerWave(record.headshotsPerWave);
   if (headshotsPerWave === null) return null;
+  const extraKills = record.extraKills;
+  if (extraKills !== undefined
+    && (typeof extraKills !== "number" || !Number.isSafeInteger(extraKills) || extraKills < 0)) return null;
 
   return {
     survivalTimeS: normalizeRunSeconds(record.survivalTimeS),
     kills: normalizeRunCount(record.kills),
+    ...(typeof extraKills === "number" ? { extraKills } : {}),
     headshots: normalizeRunCount(record.headshots),
     headshotsPerWave,
     shotsFired: normalizeRunCount(record.shotsFired),
@@ -501,6 +507,7 @@ export function validateSharedChampionRunSummary(
   }
 
   let headshotsPerWaveSum = 0;
+  let minimumKillingShots = 0;
   for (let w = 0; w < summary.headshotsPerWave.length; w++) {
     const hsInWave = summary.headshotsPerWave[w]!;
     const killsInWave = Math.min(
@@ -518,6 +525,7 @@ export function validateSharedChampionRunSummary(
       };
     }
     headshotsPerWaveSum += hsInWave;
+    minimumKillingShots += Math.max(1, hsInWave);
   }
 
   if (headshotsPerWaveSum !== summary.headshots) {
@@ -558,7 +566,23 @@ export function validateSharedChampionRunSummary(
     };
   }
 
-  if (summary.kills > summary.shotsHit) {
+  // Splash and lightning can kill the rest of a wave. Each killing bullet
+  // still requires a hit, can earn only one headshot and cannot cross waves.
+  const extraKills = summary.extraKills ?? 0;
+  const killingShots = summary.kills - extraKills;
+  if (!Number.isSafeInteger(extraKills) || extraKills < 0
+    || killingShots < minimumKillingShots) {
+    return {
+      ok: false,
+      reason: "extra-kills-out-of-range",
+      computedScore,
+      elapsedMs: activeElapsedMs,
+      maxKills,
+      maxShotsFired,
+    };
+  }
+
+  if (killingShots > summary.shotsHit) {
     return {
       ok: false,
       reason: "kills-exceed-shots-hit",

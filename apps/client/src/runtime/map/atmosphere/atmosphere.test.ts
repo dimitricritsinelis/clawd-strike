@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { Mesh } from "three";
-import { classifySurfaceMaterial } from "../../render/materials/surfaceWeathering";
+import { Mesh, MeshStandardMaterial, ShaderLib } from "three";
+import { applySurfaceWeathering, classifySurfaceMaterial } from "../../render/materials/surfaceWeathering";
 import { buildStreetAtmosphere, STREET_ATMOSPHERE } from "./buildStreetAtmosphere";
+import { dressDistricts } from "./buildDistricts";
 
 type Surface = { rect: { x: number; y: number; w: number; h: number } };
 const runtimeSpec = JSON.parse(readFileSync(new URL("../../../../public/maps/bazaar-map/map_spec.json", import.meta.url), "utf8")) as {
@@ -62,6 +63,50 @@ test("Street atmosphere builds render-only merged meshes", () => {
       assert.ok(Number.isFinite(position.getX(i)) && Number.isFinite(position.getY(i)) && Number.isFinite(position.getZ(i)));
     }
   }
+});
+
+test("installed cloth and lanterns share a bounded breeze with stationary attachment points", () => {
+  const breezeTime = { value: 0 };
+  const root = buildStreetAtmosphere({
+    seed: 7, wallMaterials: null, wallQuality: "1k", palmQuality: "1k", floorTopY: 0,
+    data: { ...dressDistricts(STREET_ATMOSPHERE), palms: [] }, breezeTime,
+  });
+  const moving = new Set<string>();
+  root.traverse(mesh => {
+    if (!(mesh instanceof Mesh)) return;
+    const position = mesh.geometry.getAttribute("position");
+    const breeze = mesh.geometry.getAttribute("breeze");
+    if (!breeze) return;
+    moving.add(mesh.name);
+    const shader = { ...ShaderLib.standard, uniforms: {} as Record<string, unknown> };
+    assert.ok(mesh.material instanceof MeshStandardMaterial);
+    mesh.material.onBeforeCompile(shader as never, {} as never);
+    assert.equal(shader.uniforms.uBreezeS, breezeTime);
+    assert.match(shader.vertexShader, /transformed \+= breeze.xyz/);
+    assert.match(shader.vertexShader, /smoothstep\(0\., \.75, uBreezeS\)/);
+    assert.equal(position.count, breeze.count);
+    let peak = 0, pinned = 0;
+    for (let i = 0; i < breeze.count; i++) {
+      const travel = Math.hypot(breeze.getX(i), breeze.getY(i), breeze.getZ(i));
+      assert.ok(Number.isFinite(breeze.getW(i)));
+      if (travel < 1e-6) pinned++;
+      peak = Math.max(peak, travel);
+    }
+    assert.ok(peak > .005 && peak <= (mesh.name === "r8-cloth" ? .085 : .035), mesh.name);
+    if (mesh.name === "r8-cloth" || mesh.name === "r8-iron") assert.ok(pinned > 0);
+  });
+  assert.deepEqual(moving, new Set(["r8-cloth", "r8-iron", "r8-brass", "r8-pierced", "r8-glass"]));
+});
+
+test("mineral highlights reuse the installed detail normal after the roughness map", () => {
+  const material = new MeshStandardMaterial();
+  material.name = "ph_bz04_stone_trim_sandstone";
+  applySurfaceWeathering(new Mesh(undefined, material), {});
+  const shader = { ...ShaderLib.standard, uniforms: {} };
+  material.onBeforeCompile(shader as never, {} as never);
+  const text = shader.fragmentShader;
+  assert.equal(text.match(/texture2D\(uR8DetailNormal/g)?.length, 1);
+  assert.ok(text.indexOf("roughnessFactor + nearGrain") > text.indexOf("#include <roughnessmap_fragment>"));
 });
 
 test("Market dressing touches stay few, shallow below head height and on their counters", () => {

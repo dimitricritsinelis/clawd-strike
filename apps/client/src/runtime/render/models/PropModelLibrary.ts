@@ -1,9 +1,9 @@
 import { asRecord, asString } from "../materials/pbrManifest";
-import { Group } from "three";
+import { DefaultLoadingManager, Group, type Object3D } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { disposeObjectRoot } from "../../utils/disposeObjectRoot";
 import { createSharedTextureLoadingManager } from "./sharedGltfTextures";
-import { isMobileDevice } from "../../input/MobileDetect";
+import { loadSceneModel } from "../sceneDelivery";
 
 type PropModelManifestEntry = {
   id: string;
@@ -17,6 +17,7 @@ export type PropModelLoadOptions = {
   /** Lower values load first. Unranked entries keep manifest order. */
   priority?: ReadonlyMap<string, number>;
   signal?: AbortSignal;
+  onModel?: (model: Object3D) => void;
   requestObserver?: {
     expectChild?: (id: string) => void;
     start: (id: string) => void;
@@ -54,24 +55,15 @@ function parsePropModelManifest(value: unknown) {
     throw new Error("models.json.models must be an array");
   }
 
-  // Only production catalogs offer packed models. Mobile keeps its existing
-  // facade texture selection and full-size embedded prop images.
-  const desktop = root.desktopImages !== undefined && !isMobileDevice();
-  const images = new Map<string, string>();
-  if (desktop) {
-    for (const [path, url] of Object.entries(asRecord(root.desktopImages, "desktopImages"))) {
-      images.set(path, asString(url, "desktopImages." + path));
-    }
-  }
   const entries: PropModelManifestEntry[] = rawModels.map((item, index) => {
     const model = asRecord(item, `models[${index}]`);
     return {
       id: asString(model.id, `models[${index}].id`),
-      url: asString(desktop && model.desktopUrl ? model.desktopUrl : model.url, `models[${index}].url`),
+      url: asString(model.url, `models[${index}].url`),
       scale: Math.max(0.001, asOptionalNumber(model.scale, `models[${index}].scale`) ?? 1),
     };
   });
-  return { entries, images };
+  return entries;
 }
 
 export class PropModelLibrary {
@@ -102,7 +94,7 @@ export class PropModelLibrary {
     }
 
     const manifestJson: unknown = await response.json();
-    const { entries: parsedEntries, images } = parsePropModelManifest(manifestJson);
+    const parsedEntries = parsePropModelManifest(manifestJson);
     const entries = options.modelIds
       ? parsedEntries.filter((entry) => options.modelIds?.has(entry.id))
       : parsedEntries;
@@ -117,7 +109,12 @@ export class PropModelLibrary {
     if (priority) entries.sort((a, b) => (priority.get(a.id) ?? Infinity) - (priority.get(b.id) ?? Infinity));
     // Image URIs resolve through one cache shared by every library, so a finish
     // used by many facade GLBs is fetched, decoded and uploaded once.
-    const loader = new GLTFLoader(createSharedTextureLoadingManager(images));
+    const loader = new GLTFLoader(createSharedTextureLoadingManager()).register(parser => {
+      // Embedded images have already downloaded. Let local blob decoding
+      // finish like shared images when a mode switch cancels model requests.
+      parser.textureLoader.manager = DefaultLoadingManager;
+      return { name: "FinishEmbeddedImages" };
+    });
     const templatesById = new Map<string, Group>();
 
     let nextEntryIndex = 0;
@@ -136,7 +133,7 @@ export class PropModelLibrary {
         options.requestObserver?.start(requestId);
         let gltf;
         try {
-          gltf = await loader.loadAsync(resolvedModelUrl);
+          gltf = await loadSceneModel(loader, resolvedModelUrl);
           options.requestObserver?.complete(requestId);
         } catch (error) {
           options.requestObserver?.fail(requestId, error);
@@ -194,6 +191,7 @@ export class PropModelLibrary {
 
         root.add(source);
         templatesById.set(entry.id, root);
+        if (!signal?.aborted) options.onModel?.(root);
       }
     };
     const requestedConcurrency = options.concurrency ?? Math.max(1, entries.length);

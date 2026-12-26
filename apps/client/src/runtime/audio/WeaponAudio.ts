@@ -1,6 +1,9 @@
 import { BazaarAmbience, overlapWind, softenMarketCalls } from "./BazaarAmbience";
 import type { RuntimeBlockoutSpec } from "../map/spec/types";
-import { squadTake, type SquadCue } from "./squadTakes";
+import type { BuffType } from "../buffs/BuffTypes";
+import { squadTake, squadVoice, type SquadCue } from "./squadTakes";
+import { makeWorldSound, PASS_RADIUS_M, PICKUP_ACCENT, WORLD_SOUND_RATE, type Footing, type ImpactMaterial, type WorldSound } from "./worldSounds";
+import type { Camera } from "three";
 import { clamp, clamp01, lerp } from "../utils/math";
 import {
   AK47_DSP_PEAK,
@@ -28,6 +31,19 @@ const KILL_DING_TRIM_START_S = 0.26;
 const KILL_GAIN = 10 ** (-12 / 20);
 const EMPTY_GAIN = 10 ** (-6 / 20);
 
+// Leave the attack of the rifle and the kill ding clear. A shield break can
+// always play, even if another shot just triggered a regular deflection.
+const BUFF_IMPACTS = {
+  shock:  { gap: .16, level: .17, delay: .008 },
+  siphon: { gap: .2,  level: .17, delay: 0 },
+  shield: { gap: .11, level: .092, delay: .014 },
+  break:  { gap: .22, level: .14, delay: 0 },
+  god:    { gap: .14, level: .088, delay: .011 },
+  oneTap: { gap: .12, level: .18, delay: .032 },
+  extend: { gap: .15, level: .15, delay: .225 },
+} satisfies Partial<Record<WorldSound, { gap: number; level: number; delay: number }>>;
+type BuffImpact = keyof typeof BUFF_IMPACTS;
+
 const AK47_AUDIO_TUNING = {
   player: {
     /** Fallback synthesized crack only; sample layers carry their own gains. */
@@ -41,12 +57,12 @@ const AK47_AUDIO_TUNING = {
     distanceDecayM: 60,
     distanceMaxM: 60,
     nearLowpassHz: 12000,
-    farLowpassHz: 4500,
+    farLowpassHz: 3200,
     /** Distance crossfade: far shooters lose crack/body and keep the room tail. */
     farCloseGain: 0.5,
     farTailGain: 1.9,
     tailPanScale: 0.6,
-    behindLowpassScale: 0.5,
+    behindLowpassScale: 0.32,
     behindGain: 0.8,
   },
   shot: {
@@ -176,6 +192,9 @@ export type EnemyAk47ShotOptions = {
   sourceId: string;
   distanceM: number;
   occluded?: boolean;
+  solid?: boolean;
+  enclosure?: number;
+  pass?: { distanceM: number; pan: number };
   /** dot(camera right, normalized direction to shooter), -1 (left) .. 1 (right). */
   pan?: number;
   /** 0 when the shooter is in front, 1 when directly behind the listener. */
@@ -306,7 +325,10 @@ export class WeaponAudio {
   private enemyBursts = new Map<string, Ak47Burst>();
   private voiceLoadPromise: Promise<void> | null = null;
   private squadVoices: AudioBuffer | null = null;
-  private readonly previousCalls = new Map<SquadCue, number>();
+  private readonly previousCalls = new Map<string, number>();
+  private readonly worldSounds = new Map<WorldSound, AudioBuffer>();
+  private lastPassS = -Infinity;
+  private lastImpactS = -Infinity;
   private lastPlayerVariant = -1;
   private readonly unusedPlayerTakes: number[] = [];
   private arcadeReturn: BiquadFilterNode | null = null;
@@ -318,7 +340,14 @@ export class WeaponAudio {
   private lastReloadVariant = -1;
   private shotPeakCache: { variants: Ak47ShotVariant[]; peak: number } | null = null;
   private killDingBuffer: AudioBuffer | null = null;
+  private buffPickupLayer: Promise<LoadedLayer> | null = null;
+  private pickupVoice: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
   private fallbackNoiseBuffer: AudioBuffer | null = null;
+  private lastPickupS = -Infinity;
+  private lastBlastS = -Infinity;
+  private readonly lastBuffImpact = new Map<BuffImpact, number>();
+  private rushVoice: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private enemyShotRate = 1;
 
   private loadPromise: Promise<void> | null = null;
   private didLogMissingAssetWarning = false;
@@ -359,6 +388,7 @@ export class WeaponAudio {
     if (!ctx || !this.compressor || this.combatFeedbackWarmed) return;
 
     this.combatFeedbackWarmed = true;
+    void this.loadBuffPickup(ctx);
     if (!this.hitThudNoisePool) {
       this.hitThudNoisePool = this.buildNoisePool(ctx, 0.04);
     }
@@ -392,6 +422,7 @@ export class WeaponAudio {
     // A hitch cannot be played in the past, so re-anchor at the first late
     // event. Never predict a shot or build up a queue after a pause.
     const now = ctx.currentTime;
+    this.ambience?.reactToShot();
     const previous = this.lastPlayerEvent;
     const interval = previous && eventTimeS !== undefined ? eventTimeS - previous.simulationS : 0;
     const at = previous && interval > 0 && interval < AK47_AUDIO_TUNING.shot.burstGapS
@@ -468,6 +499,14 @@ export class WeaponAudio {
     if (!Number.isFinite(options.distanceM)) return;
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.enemyGunGain || ctx.state === "suspended") return;
+    if (options.distanceM <= 26 && !options.occluded) this.ambience?.reactToShot();
+    if (options.pass && ctx.currentTime - this.lastPassS >= .13 && this.compressor) {
+      this.lastPassS = ctx.currentTime;
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = clamp(options.pass.pan, -.95, .95);
+      pan.connect(this.compressor);
+      this.playDetail(ctx, "pass", pan, ctx.currentTime, .12 * (1 - options.pass.distanceM / PASS_RADIUS_M));
+    }
     this.ensureBuffersLoaded();
     const variants = this.shotVariants;
     if (!variants) return;
@@ -484,13 +523,16 @@ export class WeaponAudio {
     burst.lastVariant = index;
     const variant = variants[index]!;
 
-    const now = ctx.currentTime;
-    const lowpassHz = options.occluded ? 1500
+    // The pressure crack beats the report to the ear. Keep the lead short
+    // even across the map and leave the existing direct-hit timing alone.
+    const now = ctx.currentTime + (options.pass ? Math.min(.045, options.distanceM / 540) : 0);
+    const cover = clamp01(options.enclosure ?? 0);
+    const lowpassHz = options.occluded ? (options.solid ? 910 : 1700)
       : lerp(tuning.nearLowpassHz, tuning.farLowpassHz, distanceNorm) * lerp(1, tuning.behindLowpassScale, behind);
     const output = ctx.createGain();
     // The enemy limiter saturates nearby shots. Leave enough headroom for
     // a wall to attenuate the transient as well as darkening its spectrum.
-    output.gain.value = distanceGain * lerp(1, tuning.behindGain, behind) * (options.occluded ? .22 : 1);
+    output.gain.value = distanceGain * lerp(1, tuning.behindGain, behind) * (options.occluded ? (options.solid ? .13 : .24) : 1);
     output.connect(this.enemyGunGain);
     const nodes: AudioNode[] = [output];
     const chain = (panValue: number): AudioNode => {
@@ -514,11 +556,13 @@ export class WeaponAudio {
         this.enemyBursts.delete(options.sourceId);
       }
     };
-    const rate = variant.playbackRate * this.randRange(0.996, 1.004);
+    const rate = this.enemyShotRate * variant.playbackRate * this.randRange(0.996, 1.004);
     this.startShotVoice(burst, "close", variant.enemyClose, now, rate,
       variant.closeGain * lerp(1, tuning.farCloseGain, distanceNorm), chain(pan), now, release);
-    this.startShotVoice(burst, "tail", variant.enemyTail, now + variant.tailDelayS, variant.tailPlaybackRate,
-      variant.tailGain * lerp(1, tuning.farTailGain, distanceNorm), chain(pan * tuning.tailPanScale), now, release);
+    this.startShotVoice(burst, "tail", variant.enemyTail, now + lerp(variant.tailDelayS, .016, cover),
+      this.enemyShotRate * variant.tailPlaybackRate * lerp(1, 1.18, cover),
+      variant.tailGain * lerp(1, tuning.farTailGain, distanceNorm) * lerp(1, 1.55, cover),
+      chain(pan * tuning.tailPanScale), now, release);
   }
 
   /**
@@ -622,6 +666,117 @@ export class WeaponAudio {
     };
   }
 
+  private loadBuffPickup(ctx: AudioContext): Promise<LoadedLayer> {
+    return this.buffPickupLayer ??= this.prepareBuffSounds(ctx);
+  }
+
+  // Prepare short details before combat, yielding between batches so the
+  // first pickup and first kill never synthesize a bank on the shot frame.
+  private async prepareBuffSounds(ctx: AudioContext): Promise<LoadedLayer> {
+    const layer = await this.loadLayerWithExtensions(ctx, "/assets/audio/ui/buff-pickup", [".mp3"]);
+    const { buffer } = layer;
+    if (buffer) {
+      // One stereo voice per pickup keeps the family accent and crackle
+      // in sync, including when a later pickup cuts off the release.
+      for (const accent of new Set(Object.values(PICKUP_ACCENT))) {
+        if (ctx !== this.audioContext) return layer;
+        const detail = makeWorldSound(accent, buffer.sampleRate);
+        const mix = ctx.createBuffer(buffer.numberOfChannels, buffer.length, buffer.sampleRate);
+        for (let c = 0; c < buffer.numberOfChannels; c++) {
+          const channel = mix.getChannelData(c);
+          channel.set(buffer.getChannelData(c));
+          for (let i = 0; i < Math.min(channel.length, detail.length); i++) channel[i] = channel[i]! + detail[i]!;
+        }
+        this.worldSounds.set(accent, mix);
+        // Keep a usable fallback without retaining a fifth full stereo copy.
+        layer.buffer = mix;
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+    for (const kind of [...Object.keys(BUFF_IMPACTS), "blast"] as WorldSound[]) {
+      if (ctx !== this.audioContext) return layer;
+      this.worldSoundBuffer(ctx, kind);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    return layer;
+  }
+
+  /** A double strike followed by a low electrical flutter. */
+  async playBuffPickup(type: BuffType): Promise<void> {
+    const ctx = this.ensureAudioGraph();
+    const bus = this.compressor;
+    if (!ctx || !bus) return;
+    // Selecting a buff can be the first user gesture on a direct launch.
+    if (ctx.state === "suspended" && navigator.userActivation?.isActive) void ctx.resume();
+    else if (ctx.state !== "running") return;
+    const now = ctx.currentTime;
+    if (now - this.lastPickupS < .24) return;
+    this.lastPickupS = now;
+
+    const { buffer } = await this.loadBuffPickup(ctx);
+    // A cold download must not replay an old pickup after mute or a newer cue.
+    if (!buffer || ctx !== this.audioContext || now !== this.lastPickupS || ctx.currentTime - now > .24) return;
+    const source = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    // A later pickup gets its own attack without stacking two long tails.
+    const at = ctx.currentTime;
+    if (this.pickupVoice) {
+      this.pickupVoice.gain.gain.setTargetAtTime(0, at, .012);
+      this.pickupVoice.source.stop(at + .06);
+    }
+    this.pickupVoice = { source, gain };
+    source.buffer = this.worldSounds.get(PICKUP_ACCENT[type]) ?? buffer;
+    gain.gain.value = .24;
+    source.connect(gain).connect(bus);
+    source.onended = () => {
+      if (this.pickupVoice?.source === source) this.pickupVoice = null;
+      source.disconnect();
+      gain.disconnect();
+    };
+    source.start(at);
+  }
+
+  playBuffImpact(kind: BuffImpact): void {
+    const ctx = this.ensureAudioGraph();
+    if (!ctx || !this.compressor || ctx.state !== "running") return;
+    const now = ctx.currentTime;
+    const { gap, level, delay } = BUFF_IMPACTS[kind];
+    if (now - (this.lastBuffImpact.get(kind) ?? -Infinity) < gap) return;
+    this.lastBuffImpact.set(kind, now);
+    this.playDetail(ctx, kind, this.compressor, now + delay, level);
+  }
+
+  /** Only run the wind while the player is moving. Pausing or stopping
+   * releases the loop, and an idle frame never allocates an audio graph. */
+  setBuffMotion(rushing: boolean, bulletTime: boolean): void {
+    this.enemyShotRate = bulletTime ? .66 : 1;
+    const ctx = this.audioContext;
+    if (!ctx || !this.compressor || rushing === !!this.rushVoice) return;
+    const now = ctx.currentTime;
+    if (this.rushVoice) {
+      this.rushVoice.gain.gain.setTargetAtTime(0, now, .03);
+      this.rushVoice.source.stop(now + .16);
+      this.rushVoice = null;
+      return;
+    }
+    if (ctx.state !== "running") return;
+    const source = ctx.createBufferSource();
+    source.buffer = this.fallbackNoiseBuffer ??= this.createNoiseBuffer(ctx, FALLBACK_NOISE_SECONDS);
+    source.loop = true;
+    source.playbackRate.value = .41;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(260, now);
+    filter.frequency.exponentialRampToValueAtTime(875, now + .37);
+    filter.Q.value = .42;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.setTargetAtTime(.04, now, .086);
+    source.connect(filter).connect(gain).connect(this.compressor);
+    source.start(now);
+    this.rushVoice = { source, gain };
+  }
+
   /**
    * Kill-confirm cue played on a confirmed enemy kill.
    * Prefers the shipped sample and falls back to the older synthesized ding if the asset fails to load.
@@ -684,7 +839,7 @@ export class WeaponAudio {
     };
   }
 
-  playFootstep(speedNorm: number): void {
+  playFootstep(speedNorm: number, footing: Footing = "limestone"): void {
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.compressor) return;
     if (ctx.state === "suspended") return;
@@ -699,14 +854,14 @@ export class WeaponAudio {
     const pitchShift = this.footstepAlt ? 1.0 : 0.88;
     this.footstepAlt = !this.footstepAlt;
 
-    this.playFootstepBurst(now, gain, pitchShift);
+    this.playFootstepBurst(now, gain, pitchShift, footing);
   }
 
   /**
    * Heavy landing thud — played when the player hits the ground after a fall.
    * Louder and lower-pitched than a footstep.
    */
-  playLanding(): void {
+  playLanding(footing: Footing = "limestone", impactMps = 6.3): void {
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.compressor) return;
     if (ctx.state === "suspended") return;
@@ -717,9 +872,10 @@ export class WeaponAudio {
 
     const now = ctx.currentTime;
     // 2× louder than a run footstep, lower pitch for heavier impact
-    this.playFootstepBurst(now, 0.55, 0.72);
+    const weight = clamp(impactMps / 6.3, .4, 1);
+    this.playFootstepBurst(now, 0.55 * weight, 0.72, footing);
     // Delayed secondary resonance for thick impact body
-    this.playFootstepBurst(now + 0.018, 0.28, 0.58);
+    this.playFootstepBurst(now + 0.018, 0.28 * weight, 0.58, footing);
   }
 
   /**
@@ -1003,19 +1159,22 @@ export class WeaponAudio {
     const behind = clamp01(options.behind ?? 0);
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
-    filter.frequency.value = options.occluded ? 1300 : lerp(9000, 3600, behind);
+    const distance = clamp01((options.distanceM - 5) / 18);
+    filter.frequency.value = options.occluded ? (options.solid ? 860 : 1750)
+      : lerp(9000, 4800, distance) * lerp(1, .32, behind);
     filter.Q.value = .7;
     const gain = ctx.createGain();
-    gain.gain.value = level * (options.occluded ? .48 : 1) * lerp(1, .8, behind);
+    gain.gain.value = level * (options.occluded ? (options.solid ? .28 : .55) : 1) * lerp(1, .78, behind);
     source.connect(filter).connect(gain).connect(pan).connect(this.compressor);
   }
 
   playEnemyCall(kind: SquadCue, options: EnemyAk47ShotOptions) {
     const ctx = this.audioContext;
     if (!ctx || ctx.state === "suspended" || !this.squadVoices) return;
-    const take = squadTake(kind, options.sourceId, this.previousCalls.get(kind));
+    const key = squadVoice(options.sourceId) + kind;
+    const take = squadTake(kind, options.sourceId, this.previousCalls.get(key));
     if (!take || take.offset + take.duration > this.squadVoices.duration + .001) return;
-    this.previousCalls.set(kind, take.variant);
+    this.previousCalls.set(key, take.variant);
     const source = ctx.createBufferSource();
     source.buffer = this.squadVoices;
     const distance = Math.max(0, options.distanceM - 3);
@@ -1040,7 +1199,7 @@ export class WeaponAudio {
   }
 
   /** A quieter, muffled footfall. The manager normalizes distance over 20 m. */
-  playEnemyFootstep(distanceNorm: number, spatial?: EnemyAk47ShotOptions): void {
+  playEnemyFootstep(distanceNorm: number, spatial?: EnemyAk47ShotOptions, footing: Footing = "limestone"): void {
     if (distanceNorm >= 1) return;
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.compressor) return;
@@ -1056,7 +1215,7 @@ export class WeaponAudio {
     // do not accumulate a constant bed of footsteps across the map.
     const gain = (0.03 + 0.12 * falloff) * Math.min(1, 4 * falloff) * this.randRange(0.8, 1.2);
     const pitch = this.randRange(0.78, 0.92);
-    this.playFootstepBurst(now, gain, pitch, spatial);
+    this.playFootstepBurst(now, gain, pitch, footing, spatial);
   }
 
   /**
@@ -1189,10 +1348,19 @@ export class WeaponAudio {
     this.shotPeakCache = null;
     this.lastReloadVariant = -1;
     this.killDingBuffer = null;
+    this.buffPickupLayer = null;
+    this.pickupVoice = null;
     this.fallbackNoiseBuffer = null;
+    this.lastBuffImpact.clear();
+    this.lastPickupS = this.lastBlastS = -Infinity;
+    this.enemyShotRate = 1;
+    this.rushVoice?.source.stop();
+    this.rushVoice = null;
     this.hitThudNoisePool = null;
     this.dryFireNoisePool = null;
     this.footstepNoiseBuffer = null;
+    this.worldSounds.clear();
+    this.lastPassS = this.lastImpactS = -Infinity;
     for (const burst of [this.playerBurst, ...this.enemyBursts.values()]) {
       burst.close?.gain.disconnect();
       burst.tail?.gain.disconnect();
@@ -1640,7 +1808,45 @@ export class WeaponAudio {
     };
   }
 
-  private playFootstepBurst(startTime: number, gain: number, pitchShift: number, spatial?: EnemyAk47ShotOptions): void {
+  playSurfaceImpact(material: ImpactMaterial | "blast", position: { x: number; y: number; z: number }, listener: Camera): void {
+    const ctx = this.ensureAudioGraph();
+    if (!ctx || !this.compressor || ctx.state === "suspended") return;
+    const blast = material === "blast";
+    if (blast ? ctx.currentTime - this.lastBlastS < .12 : ctx.currentTime - this.lastImpactS < .055) return;
+    const matrix = listener.matrixWorld.elements;
+    const { x, y, z } = position;
+    const distanceM = Math.hypot(x - matrix[12], y - matrix[13], z - matrix[14]);
+    if (distanceM > 40) return;
+    if (blast) this.lastBlastS = ctx.currentTime;
+    else this.lastImpactS = ctx.currentTime;
+    const bus = ctx.createGain();
+    this.placeEnemyCue(ctx, bus, { sourceId: material, distanceM, ...computeListenerSpatial(matrix, x, y, z) },
+      blast ? .24 * Math.exp(-distanceM / 29) : .058 * Math.exp(-distanceM / 17));
+    this.playDetail(ctx, material, bus, ctx.currentTime + .016 + distanceM / 343, 1);
+  }
+
+  private worldSoundBuffer(ctx: AudioContext, kind: WorldSound): AudioBuffer {
+    let buffer = this.worldSounds.get(kind);
+    if (!buffer) {
+      buffer = toAudioBuffer(ctx, [makeWorldSound(kind)], WORLD_SOUND_RATE);
+      this.worldSounds.set(kind, buffer);
+    }
+    return buffer;
+  }
+
+  private playDetail(ctx: AudioContext, kind: WorldSound, output: AudioNode, at: number, level: number): void {
+    const source = ctx.createBufferSource();
+    source.buffer = this.worldSoundBuffer(ctx, kind);
+    // Keep the heartbeat aligned with the blood transfer. Time dilation
+    // follows hostile passing rounds, never the player's weapon.
+    source.playbackRate.value = kind === "siphon" ? 1 : this.randRange(.88, 1.12) * (kind === "pass" ? this.enemyShotRate : 1);
+    const gain = ctx.createGain();
+    gain.gain.value = level;
+    source.connect(gain).connect(output);
+    source.start(at);
+  }
+
+  private playFootstepBurst(startTime: number, gain: number, pitchShift: number, footing: Footing, spatial?: EnemyAk47ShotOptions): void {
     if (!this.audioContext || !this.compressor || !this.footstepNoiseBuffer) return;
 
     const ctx = this.audioContext;
@@ -1677,11 +1883,12 @@ export class WeaponAudio {
     bandpass.connect(lowShelf);
     lowShelf.connect(gainNode);
     gainNode.connect(drive);
+    this.playDetail(ctx, footing, drive, startTime, gain * .14);
     if (spatial) this.placeEnemyCue(ctx, drive, spatial, 1);
     else drive.connect(this.compressor);
 
     source.start(startTime);
-    source.stop(startTime + DURATION_S + 0.01);
+    source.stop(startTime + .14);
     source.onended = () => {
       source.disconnect();
       bandpass.disconnect();

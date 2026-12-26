@@ -85,8 +85,11 @@ function materialLabel(material: Material, object: Object3D): string {
   return [material.name, ...ids, object.name].join(" ");
 }
 
-function classifyMaterial(material: Material, object: Object3D): DecalSurfaceClass | null {
+type ImpactClass = DecalSurfaceClass | "water";
+
+function classifyMaterial(material: Material, object: Mesh): ImpactClass | null {
   if (!material.visible || material.colorWrite === false) return null;
+  if (object.geometry.userData.fountainWater) return "water";
   if (object.userData.noBulletDecals === true || material.userData.noBulletDecals === true) return null;
   if (material.transparent && material.opacity < 0.6) return null;
   return classifyDecalSurfaceLabel(materialLabel(material, object));
@@ -97,7 +100,7 @@ type SurfaceEntry = {
   instanceId: number | null;
   geometry: BufferGeometry;
   materials: Material[];
-  classes: (DecalSurfaceClass | null)[];
+  classes: (ImpactClass | null)[];
   matrix: Matrix4;
   inverse: Matrix4;
   minX: number; minY: number; minZ: number;
@@ -111,7 +114,8 @@ export type DecalSurfaceHit = {
   normal: Vector3;
   /** Unit world direction of the surface texture's U axis (grain), or zero. */
   tangent: Vector3;
-  surface: DecalSurfaceClass;
+  surface: ImpactClass;
+  basin: { x: number; z: number; radius: number } | null;
   /** Linear-space albedo of the struck surface at the hit point. */
   color: Color;
   objectName: string;
@@ -124,6 +128,7 @@ export function createDecalSurfaceHit(): DecalSurfaceHit {
     normal: new Vector3(0, 0, 1),
     tangent: new Vector3(),
     surface: "masonry",
+    basin: null,
     color: new Color(1, 1, 1),
     objectName: "",
   };
@@ -214,7 +219,7 @@ export class BulletDecalSurfaces {
     instanceId: number | null,
     geometry: BufferGeometry,
     materials: Material[],
-    classes: (DecalSurfaceClass | null)[],
+    classes: (ImpactClass | null)[],
     matrix: Matrix4,
   ): void {
     // Zero-scale instances are hidden slots; they cannot be struck.
@@ -339,7 +344,14 @@ export class BulletDecalSurfaces {
       const surface = entry.classes[materialIndex] ?? null;
       const side = material?.side;
       const culled = side === DoubleSide ? false : side === BackSide ? _triHit.frontFacing : !_triHit.frontFacing;
-      if (surface !== null && !culled) return true;
+      if (surface === "water") {
+        // Both pools share a mesh with the curved jets and trickles. Only
+        // the flat, upward faces of the actual basins can take a splash.
+        const i = _triHit.triangle * 3;
+        const y = bvh.positions[bvh.triangleVertices[i]! * 3 + 1];
+        if (ldy < 0 && !culled && y === bvh.positions[bvh.triangleVertices[i + 1]! * 3 + 1]
+          && y === bvh.positions[bvh.triangleVertices[i + 2]! * 3 + 1]) return true;
+      } else if (surface !== null && !culled) return true;
       tMin = _triHit.t + SKIP_EPSILON_M;
     }
     return false;
@@ -391,7 +403,18 @@ export class BulletDecalSurfaces {
     const materialIndex = this.materialIndexFor(entry, tri);
     out.surface = entry.classes[materialIndex] ?? "masonry";
     out.objectName = entry.object.name;
+    out.basin = null;
     if (!resolveAppearance) return;
+    if (out.surface === "water") {
+      // Each horizontal pool is a triangle fan centred on the instance.
+      // Use the actual rim vertices so the upper and lower waves clip
+      // independently, including when the whole fountain is rescaled.
+      const e = entry.matrix.elements;
+      const radial = (i: number) => Math.hypot(p[i * 3]!, p[i * 3 + 2]!);
+      const radius = Math.max(radial(a), radial(b), radial(c)) * Math.hypot(e[0], e[2]);
+      out.basin = { x: e[12], z: e[14], radius: radius * .997 };
+      return;
+    }
 
     this.resolveTangent(entry, a, b, c, e1x, e1y, e1z, e2x, e2y, e2z, out);
     this.sampleColor(entry, entry.materials[materialIndex], a, b, c, hit.u, hit.v, out.color);
@@ -560,6 +583,7 @@ export class BulletDecalSurfaces {
       };
       const direction = { x: -normal.x, y: -normal.y, z: -normal.z };
       if (!this.raycast(origin, direction, 0, lift + recessTolerance, _probeHit, false)) return false;
+      if (_probeHit.surface === "water") return false;
       const flush = _probeHit.distance > lift - recessTolerance;
       // A flush hit that is steeply turned away is a bevel or curve edge.
       if (flush && _probeHit.normal.dot(normal) < 0.7) return false;

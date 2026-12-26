@@ -57,7 +57,7 @@ test("switching to agent cancels a parked human scene and keeps the lobby API", 
   await expect(page.locator("#runtime-root")).toHaveCount(1);
 });
 
-test("save-data defers heavy assets and the submitted lobby stays unchanged during a slow start", async ({ page }) => {
+test("save-data defers heavy assets and a slow start shows feedback only after submission", async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, "connection", { value: { saveData: true } }));
   const models: string[] = [];
   page.on("request", req => { if (req.url().endsWith(".glb")) models.push(req.url()); });
@@ -72,21 +72,24 @@ test("save-data defers heavy assets and the submitted lobby stays unchanged duri
   await page.locator("#player-name-input").fill("SlowProbe");
   expect(models).toHaveLength(0);
   const enter = page.locator("#enter-game-btn");
-  // Wait for the logo to shrink into the name-entry layout before measuring.
+  await expect(page.locator("#launch-status")).toBeHidden();
   await enter.click({ trial: true });
   const original = await enter.boundingBox();
   try {
     const weapon = page.waitForRequest("**/ak47.glb");
     await enter.click();
     await weapon;
-    // Hold the request past the former delayed feedback timer.
+    // Keep the form locked in place under the loading indicator.
     await page.waitForTimeout(600);
     await expect(page.locator("#overlay")).toBeVisible();
     await expect(page.locator("#player-name-input")).toHaveValue("SlowProbe");
     await expect(enter).toHaveText("Enter game");
     await expect(enter).toBeDisabled();
     expect(await enter.boundingBox()).toEqual(original);
-    await expect(page.locator("#launch-status, [data-launch-feedback], #start progress")).toHaveCount(0);
+    await expect(page.locator("#launch-status")).toBeVisible();
+    await expect(page.locator("#launch-status")).toHaveText("Loading Bazaar…");
+    await expect(page.locator("#lobby-record")).toBeVisible();
+    await expect(page.locator("[data-launch-feedback], #start progress")).toHaveCount(0);
     await expect(page.locator("#start")).toHaveCSS("cursor", "default");
     await expect(page.locator("#mode-banner")).not.toHaveClass(/show/);
   } finally {

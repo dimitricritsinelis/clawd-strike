@@ -20,6 +20,28 @@ function makeInput(fireHeld: boolean, world: WorldColliders) {
   };
 }
 
+test("between-frame taps are eligible only on an idle, loaded trigger outside cooldown and reload", () => {
+  const world = new WorldColliders([], PLAYABLE_BOUNDARY);
+  const weapon = new Ak47Weapon({ seed: 7 });
+  weapon.setFireIntervalS(0.2);
+  assert.equal(weapon.canFireTap(), true);
+  weapon.update(makeInput(true, world));
+  assert.equal(weapon.canFireTap(), false);
+  weapon.update({ ...makeInput(false, world), deltaSeconds: 0.19 });
+  assert.equal(weapon.canFireTap(), false);
+  weapon.update({ ...makeInput(false, world), deltaSeconds: 0.01 });
+  assert.equal(weapon.canFireTap(), true);
+  weapon.queueReload();
+  assert.equal(weapon.canFireTap(), false);
+  weapon.update(makeInput(false, world));
+  assert.equal(weapon.canFireTap(), false);
+
+  const empty = new Ak47Weapon({ seed: 7, magazineCapacity: 1, reserveStart: 0 });
+  empty.update(makeInput(true, world));
+  empty.update({ ...makeInput(false, world), deltaSeconds: 1 });
+  assert.equal(empty.canFireTap(), false);
+});
+
 // Regression: the reload-cancel branch used to return the fire controller's
 // result directly, bypassing the only magazine deduction. Every cancelled
 // reload therefore fired a live, fully damaging round for free while the HUD
@@ -91,7 +113,7 @@ test("profile ammo starts and deterministic kill rewards respect the reserve cap
   assert.equal(weapon.getAmmoSnapshot().reserve, 120, "wave reset must restore the profile start, not the reward cap");
 });
 
-test("profile magazine capacity controls firing, reload, free reloads, and reset", () => {
+test("Bottomless Mag fills the profile magazine and sustains fire without reloads until expiry", () => {
   const world = new WorldColliders([], PLAYABLE_BOUNDARY);
   const weapon = new Ak47Weapon({
     seed: 11,
@@ -121,22 +143,51 @@ test("profile magazine capacity controls firing, reload, free reloads, and reset
   weapon.update(makeInput(true, world), () => {});
   assert.equal(weapon.getAmmoSnapshot().mag, 4);
   weapon.setFreeReloads(true);
-  // Release long enough for the tap-fire cadence to allow the next round.
-  weapon.update({ ...makeInput(false, world), deltaSeconds: 0.1 });
-  weapon.update(makeInput(true, world), () => {});
-  assert.equal(weapon.getAmmoSnapshot().mag, 3, "free reloads still spend the magazine");
+  assert.equal(weapon.getAmmoSnapshot().mag, 5);
   weapon.queueReload();
-  weapon.update(makeInput(false, world));
-  weapon.update({ ...makeInput(false, world), deltaSeconds: AK47_RELOAD_DURATION_S });
-  assert.equal(weapon.getAmmoSnapshot().mag, 5, "free reload refills the magazine");
-  assert.equal(weapon.getAmmoSnapshot().reserve, 6, "free reload must not drain reserve");
+  let shots = 0;
+  for (let i = 0; i < 120; i++) {
+    weapon.update(makeInput(true, world), () => { shots++; });
+  }
+  assert.ok(shots > 12, "fire more than all available ammo");
+  assert.equal(weapon.getAmmoSnapshot().reloadSerial, 1, "no additional manual or automatic reloads");
+  assert.equal(weapon.getAmmoSnapshot().mag, 5);
+  assert.equal(weapon.getAmmoSnapshot().reserve, 6);
 
   weapon.setFreeReloads(false);
-  weapon.update(makeInput(false, world));
-  weapon.update(makeInput(true, world), () => {});
-  assert.equal(weapon.getAmmoSnapshot().mag, 4);
+  weapon.update({ ...makeInput(false, world), deltaSeconds: 0.1 });
+  assert.equal(spendOneRound(weapon, world), 4);
   weapon.reset();
   assert.equal(weapon.getAmmoSnapshot().mag, 5, "wave reset must restore the profile capacity");
+});
+
+test("Bottomless Mag interrupts an empty reload without draining reserve", () => {
+  const world = new WorldColliders([], PLAYABLE_BOUNDARY);
+  const weapon = new Ak47Weapon({ seed: 13, magazineCapacity: 1, reserveStart: 2 });
+  let cancels = 0;
+  weapon.onReloadCancel = () => { cancels++; };
+  weapon.update(makeInput(true, world));
+  weapon.update({ ...makeInput(false, world), deltaSeconds: AK47_RELOAD_MARKS.release + 0.1 });
+  assert.equal(weapon.getAmmoSnapshot().reloading, true);
+  weapon.setFreeReloads(true);
+  assert.equal(cancels, 1);
+  assert.equal(weapon.getAmmoSnapshot().reloading, false);
+  assert.equal(weapon.getAmmoSnapshot().mag, 1);
+  assert.equal(weapon.update(makeInput(true, world)).shotsFired, 1);
+  assert.equal(weapon.getAmmoSnapshot().reserve, 2);
+  weapon.reset();
+  assert.equal(spendOneRound(weapon, world), 0);
+  assert.equal(weapon.getAmmoSnapshot().reloading, true);
+});
+
+test("shooting a Bottomless Mag orb with the last round avoids dry fire", () => {
+  const world = new WorldColliders([], PLAYABLE_BOUNDARY);
+  const weapon = new Ak47Weapon({ seed: 17, magazineCapacity: 1, reserveStart: 0 });
+  weapon.update(makeInput(true, world), () => weapon.setFreeReloads(true));
+  assert.equal(weapon.getAmmoSnapshot().mag, 1);
+  assert.equal(weapon.getAmmoSnapshot().reserve, 0);
+  assert.equal(weapon.getAmmoSnapshot().reloading, false);
+  assert.ok(weapon.update({ ...makeInput(true, world), deltaSeconds: 0.3 }).shotsFired >= 2);
 });
 
 const LATCH_S = AK47_RELOAD_MARKS.latch;

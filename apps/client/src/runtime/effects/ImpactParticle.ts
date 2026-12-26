@@ -13,8 +13,7 @@ import {
 } from "three";
 import { DeterministicRng } from "../utils/Rng";
 
-/** Surface class reported by the caller; only metal changes the impact look. */
-export type ImpactSurface = "default" | "metal";
+export type ImpactSurface = "default" | "metal" | "wood" | "water" | "soft" | "glass";
 
 export type ImpactParticleKind = "dust" | "flash" | "chip";
 
@@ -57,6 +56,7 @@ const CAPACITY = POOL_SIZE + FLASH_POOL_SIZE + CHIP_POOL_SIZE;
 
 type Particle = {
   kind: ImpactParticleKind;
+  basin: { x: number; z: number; radius: number } | null;
   active: boolean;
   /** Spawned since the last update: skip one aging step so it renders at least once. */
   fresh: boolean;
@@ -72,6 +72,7 @@ type Particle = {
   vz: number;
   drag: number;
   gravity: number;
+  trailS: number;
   startScale: number;
   endScale: number;
   startOpacity: number;
@@ -83,7 +84,7 @@ type Particle = {
 };
 
 export type ImpactParticleSnapshot = Readonly<Pick<Particle,
-  "kind" | "age" | "life" | "x" | "y" | "z" | "vx" | "vy" | "vz" | "scale" | "opacity" | "r" | "g" | "b">>;
+  "kind" | "basin" | "age" | "life" | "x" | "y" | "z" | "vx" | "vy" | "vz" | "trailS" | "scale" | "opacity" | "r" | "g" | "b">>;
 
 type Vec3Like = { x: number; y: number; z: number };
 
@@ -98,15 +99,35 @@ export function dustOpacityAt(t: number): number {
 const VERTEX_SHADER = /* glsl */ `
 attribute vec4 particleOffset;
 attribute vec4 particleColor;
+attribute vec4 particleTrail;
 varying vec2 vUv;
 varying vec4 vColor;
+varying float vTrail;
+varying vec3 vBasin;
 #include <fog_pars_vertex>
 void main() {
   vUv = uv;
   vColor = particleColor;
-  // Camera-facing quad: expand around the particle centre in view space.
+  vTrail = particleTrail.w;
+  vBasin = vec3(0.);
   vec4 mvCenter = modelViewMatrix * vec4(particleOffset.xyz, 1.0);
-  mvCenter.xy += position.xy * particleOffset.w;
+  if (vTrail < 0.) {
+    // The ring lies in the water plane. Its screen ellipse and occlusion
+    // come from the same projection and depth test as the basin.
+    vec2 offset = vec2(position.x, -position.y) * particleOffset.w;
+    mvCenter += modelViewMatrix * vec4(offset.x, .002, offset.y, 0.);
+    vBasin = vec3(particleOffset.xz + offset - particleTrail.xy, particleTrail.z);
+  } else if (vTrail > 0.0) {
+    // Stretch debris along its projected velocity, keeping the leading
+    // edge at the simulated position. End-on fragments remain visible.
+    vec2 motion = (modelViewMatrix * vec4(particleTrail.xyz, 0.0)).xy;
+    float speed = length(motion);
+    vec2 axis = speed > 0.0001 ? motion / speed : vec2(1., 0.);
+    mvCenter.xy += axis * (position.x * particleOffset.w + (position.x - .5) * speed * vTrail)
+      + vec2(-axis.y, axis.x) * position.y * particleOffset.w;
+  } else {
+    mvCenter.xy += position.xy * particleOffset.w;
+  }
   gl_Position = projectionMatrix * mvCenter;
   vec4 mvPosition = mvCenter;
   #include <fog_vertex>
@@ -116,14 +137,37 @@ void main() {
 const FRAGMENT_SHADER = /* glsl */ `
 varying vec2 vUv;
 varying vec4 vColor;
+varying float vTrail;
+varying vec3 vBasin;
 #include <fog_pars_fragment>
 void main() {
-  // Same radial alpha profile as the old 64 px dust texture (0.8, 0.4, 0).
-  float d = length(vUv * 2.0 - 1.0);
-  float a = d < 0.4 ? mix(0.8, 0.4, d / 0.4) : mix(0.4, 0.0, clamp((d - 0.4) / 0.6, 0.0, 1.0));
+  vec2 p = vUv * 2.0 - 1.0;
+  float d = length(p);
+  vec3 tint = vColor.rgb;
+  float a;
+  if (vTrail < 0.) {
+    if (dot(vBasin.xy, vBasin.xy) > vBasin.z * vBasin.z) discard;
+    // A bright broken crest follows a darker trough. The foam in the
+    // centre disperses well before the outward wave reaches the lip.
+    float t = -vTrail - 1.;
+    float chop = sin(p.x * 21. + t * 5.) * cos(p.y * 17. - t * 4.);
+    float r = d + .038 * chop;
+    float crest = 1. - smoothstep(.018, .088, abs(r - .80));
+    float trough = 1. - smoothstep(.025, .115, abs(r - .69));
+    float wake = 1. - smoothstep(.015, .067, abs(r - .51));
+    float foam = (1. - smoothstep(.18, .65, r)) * (1. - smoothstep(.05, .4, t));
+    tint = mix(tint, vec3(.012, .12, .15), trough);
+    a = max(.55 * trough, (.98 + .29 * chop) * max(max(crest, wake * .52), foam));
+  } else if (vTrail > 0.) {
+    a = (1. - smoothstep(.54, 1., d)) * (.44 + .56 * vUv.x);
+  } else {
+    float edge = d + .10 * sin(p.x * 8. + p.y * 3.) * cos(p.y * 7. - p.x * 2.);
+    a = .94 * (1. - smoothstep(.07, 1., edge));
+    tint *= .69 + .31 * p.y + .32 * d;
+  }
   a *= vColor.a;
   if (a < 0.004) discard;
-  gl_FragColor = vec4(vColor.rgb, a);
+  gl_FragColor = vec4(tint, min(a, 1.));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
   #include <fog_fragment>
@@ -144,6 +188,7 @@ export class ImpactParticle {
   private readonly mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>;
   private readonly offsets: InstancedBufferAttribute;
   private readonly colors: InstancedBufferAttribute;
+  private readonly trails: InstancedBufferAttribute;
   private serial = 0;
   private activeCount = 0;
 
@@ -153,8 +198,8 @@ export class ImpactParticle {
     for (let i = 0; i < CAPACITY; i++) {
       const kind: ImpactParticleKind = i < POOL_SIZE ? "dust" : i < POOL_SIZE + FLASH_POOL_SIZE ? "flash" : "chip";
       this.particles.push({
-        kind, active: false, fresh: false, age: 0, life: 1, serial: 0,
-        x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, drag: 0, gravity: 0,
+        kind, basin: null, active: false, fresh: false, age: 0, life: 1, serial: 0,
+        x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, drag: 0, gravity: 0, trailS: 0,
         startScale: 0, endScale: 0, startOpacity: 0, r: 1, g: 1, b: 1, scale: 0, opacity: 0,
       });
     }
@@ -170,6 +215,9 @@ export class ImpactParticle {
     this.colors.setUsage(DynamicDrawUsage);
     this.geometry.setAttribute("particleOffset", this.offsets);
     this.geometry.setAttribute("particleColor", this.colors);
+    this.trails = new InstancedBufferAttribute(new Float32Array(CAPACITY * 4), 4);
+    this.trails.setUsage(DynamicDrawUsage);
+    this.geometry.setAttribute("particleTrail", this.trails);
     this.geometry.instanceCount = 0;
 
     this.material = new ShaderMaterial({
@@ -192,32 +240,48 @@ export class ImpactParticle {
   }
 
   /** World surface impact: dust puff, impact flash and debris chips. */
-  emit(position: Vec3Like, normal: Vec3Like, surface: ImpactSurface = "default"): void {
+  emit(position: Vec3Like, normal: Vec3Like, surface: ImpactSurface = "default", basin: Particle["basin"] = null): void {
     const rng = this.rng;
-    for (let n = 0; n < DUST_PER_IMPACT; n++) {
+    const water = surface === "water";
+    const metal = surface === "metal";
+    const wood = surface === "wood";
+    const soft = surface === "soft";
+    const glass = surface === "glass";
+    const dustCount = metal || glass ? 0 : wood || soft ? 2 : DUST_PER_IMPACT;
+    for (let n = 0; n < dustCount; n++) {
       const p = this.claim("dust");
+      if (water && basin && n === 0) {
+        this.place(p, position, .57);
+        p.basin = basin;
+        p.startScale = .19;
+        p.endScale = 1.34;
+        p.startOpacity = 1;
+        this.tint(p, 0xd7fffa);
+        continue;
+      }
       // Slight random offset to the drift direction around the surface normal.
-      const jx = (rng.next() - 0.5) * 0.4;
-      const jy = rng.next() * 0.3;
-      const jz = (rng.next() - 0.5) * 0.4;
-      this.place(p, position, PARTICLE_LIFETIME_S);
+      const jx = (rng.next() - 0.5) * .86;
+      const jy = rng.range(-.21, .53);
+      const jz = (rng.next() - 0.5) * .86;
+      this.place(p, position, water ? .21 : wood || soft ? .34 : PARTICLE_LIFETIME_S);
       p.vx = (normal.x + jx) * DRIFT_SPEED_MPS;
       p.vy = (normal.y + jy) * DRIFT_SPEED_MPS;
       p.vz = (normal.z + jz) * DRIFT_SPEED_MPS;
       p.drag = DUST_DRAG_PER_S;
-      p.startScale = START_SCALE;
-      p.endScale = END_SCALE;
-      p.startOpacity = START_OPACITY;
-      this.tint(p, DUST_COLOR_HEX);
+      p.startScale = water ? .15 : START_SCALE * 2;
+      p.endScale = water ? .32 : wood || soft ? .4 : END_SCALE;
+      p.startOpacity = soft ? .25 : water ? .89 : START_OPACITY;
+      this.tint(p, water ? 0xd9fff9 : wood ? 0xe1ab6c : DUST_COLOR_HEX);
     }
 
     const flash = this.claim("flash");
     this.place(flash, position, FLASH_LIFETIME_S);
-    flash.startScale = flash.endScale = FLASH_SIZE_M;
-    flash.startOpacity = FLASH_OPACITY;
-    this.tint(flash, surface === "metal" ? FLASH_METAL_HEX : FLASH_DUST_HEX);
+    flash.startScale = flash.endScale = metal ? .12 : FLASH_SIZE_M;
+    flash.startOpacity = soft ? .28 : FLASH_OPACITY;
+    this.tint(flash, metal ? FLASH_METAL_HEX : FLASH_DUST_HEX);
 
-    for (let n = 0; n < CHIPS_PER_IMPACT; n++) {
+    const chipCount = water ? 15 : metal ? 7 : soft ? 0 : CHIPS_PER_IMPACT;
+    for (let n = 0; n < chipCount; n++) {
       const chip = this.claim("chip");
       this.place(chip, position, CHIP_LIFETIME_S);
       // Cone around the normal, wide enough that chips fan out visibly.
@@ -232,7 +296,37 @@ export class ImpactParticle {
       chip.gravity = CHIP_GRAVITY_MPS2;
       chip.startScale = chip.endScale = CHIP_SIZE_M;
       chip.startOpacity = 1;
-      this.tint(chip, CHIP_COLOR_HEX);
+      if (water) {
+        const angle = (n + rng.next()) * Math.PI * 2 / chipCount;
+        // Short, broad jets form a crown at the surface. Finer drops break
+        // free above it and fall back along independent ballistic arcs.
+        const crown = n % 2 === 0;
+        const outward = crown ? rng.range(.76, 1.16) : rng.range(.35, 1.15);
+        chip.vx = Math.cos(angle) * outward;
+        chip.vz = Math.sin(angle) * outward;
+        chip.vy = crown ? rng.range(1.45, 2.05) : rng.range(1.9, 2.95);
+        chip.life = crown ? .16 : 2 * chip.vy / CHIP_GRAVITY_MPS2;
+        chip.startScale = crown ? .064 : rng.range(.022, .042);
+        chip.endScale = .009;
+        chip.trailS = crown ? .078 : .019;
+        this.tint(chip, n % 3 ? 0xe6fffc : 0x72d4dc);
+      } else if (metal) {
+        chip.life = rng.range(.085, .18);
+        chip.vx *= 3.3;
+        chip.vy *= 3.3;
+        chip.vz *= 3.3;
+        chip.drag = 5;
+        chip.startScale = .022;
+        chip.endScale = .008;
+        chip.trailS = .024;
+        this.tint(chip, n % 2 ? 0xff832c : 0xffdb81);
+        chip.r *= 3.5;
+        chip.g *= 2;
+      } else {
+        chip.trailS = wood ? .024 : .012;
+        chip.endScale = wood ? .025 : .035;
+        this.tint(chip, wood ? (n % 2 ? 0xa76437 : 0xf6bc72) : glass ? 0xb8ecff : n % 3 ? CHIP_COLOR_HEX : 0xe7d0a7);
+      }
     }
     this.writeBuffers();
   }
@@ -317,6 +411,8 @@ export class ImpactParticle {
     p.vx = p.vy = p.vz = 0;
     p.drag = 0;
     p.gravity = 0;
+    p.trailS = 0;
+    p.basin = null;
   }
 
   private tint(p: Particle, hex: number): void {
@@ -329,7 +425,8 @@ export class ImpactParticle {
 
   private shade(p: Particle): void {
     const t = Math.min(1, p.age / p.life);
-    p.scale = p.startScale + (p.endScale - p.startScale) * t;
+    const growth = p.basin || p.endScale <= p.startScale ? t : 1 - (1 - t) ** 4;
+    p.scale = p.startScale + (p.endScale - p.startScale) * growth;
     if (p.kind === "flash") {
       p.opacity = p.startOpacity;
     } else if (p.kind === "chip") {
@@ -355,6 +452,10 @@ export class ImpactParticle {
       colors[o + 1] = p.g;
       colors[o + 2] = p.b;
       colors[o + 3] = p.opacity;
+      // A negative trail tags a horizontal wave. Reuse its motion data
+      // for the basin footprint without another attribute or draw.
+      if (p.basin) this.trails.setXYZW(count, p.basin.x, p.basin.z, p.basin.radius, -1 - p.age / p.life);
+      else this.trails.setXYZW(count, p.vx, p.vy, p.vz, Math.min(p.age, p.trailS));
       count++;
     }
     this.activeCount = count;
@@ -367,6 +468,9 @@ export class ImpactParticle {
       this.colors.clearUpdateRanges();
       this.colors.addUpdateRange(0, count * 4);
       this.colors.needsUpdate = true;
+      this.trails.clearUpdateRanges();
+      this.trails.addUpdateRange(0, count * 4);
+      this.trails.needsUpdate = true;
     }
   }
 }

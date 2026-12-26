@@ -51,6 +51,9 @@ export function applyFloorShaderTweaks(
   const macroSeed = clamp(toFiniteNumber(options.macroSeed, 0), 0, UINT32_MAX);
   const macroEnabled = macroColorAmplitude > 1e-4 || macroRoughnessAmplitude > 1e-4;
 
+  // Three's default key reads onBeforeCompile. Capture it before wrapping,
+  // and share the compiled code across materials with different uniforms.
+  const cacheKey = `${material.customProgramCacheKey()}|floor-tweak:${macroEnabled ? "macro" : "flat"}`;
   const previousOnBeforeCompile = material.onBeforeCompile;
   material.onBeforeCompile = (shader: MaterialShader, renderer: WebGLRenderer): void => {
     previousOnBeforeCompile.call(material, shader, renderer);
@@ -145,10 +148,6 @@ roughnessFactor = clamp(
     }
   };
 
-  const previousProgramCacheKey = material.customProgramCacheKey.bind(material);
-  const cacheKey = macroEnabled
-    ? `floor-tweak:${albedoBoost.toFixed(3)}:${albedoGamma.toFixed(3)}:${dustStrength.toFixed(3)}:${macroColorAmplitude.toFixed(3)}:${macroRoughnessAmplitude.toFixed(3)}:${macroFrequency.toFixed(4)}:${macroSeed.toFixed(0)}`
-    : `floor-tweak:${albedoBoost.toFixed(3)}:${albedoGamma.toFixed(3)}:${dustStrength.toFixed(3)}:flat`;
-  material.customProgramCacheKey = (): string => `${previousProgramCacheKey()}|${cacheKey}`;
+  material.customProgramCacheKey = () => cacheKey;
   material.needsUpdate = true;
 }

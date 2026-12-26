@@ -10,3 +10,6 @@ export const FACADE_TEXTURES = `${FACADES}textures/`;
 export const MOBILE_TEXTURE_SIZE = 512;
 export const MOBILE_FACADE_TEXTURES = `${FACADE_TEXTURES}mobile-${MOBILE_TEXTURE_SIZE}-v1/`;
 export const FACADE_TEXTURE_NAME = /^[a-f0-9]{32}\.(?:jpg|png|webp)$/;
+export const AK47_MODEL_URL = "/assets/models/weapons/ak47-next/ak47.glb";
+export const RAIDER_MODEL_URL = "/assets/models/characters/enemy_raider_next/raider.glb";
+export const HEADSHOT_BANNER_URL = "/assets/ui/headshot-notification.png";

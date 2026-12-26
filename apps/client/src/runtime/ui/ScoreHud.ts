@@ -2,6 +2,11 @@ import type { RunScore } from "../game/LocalRunStats";
 
 export class ScoreHud {
   readonly root = document.createElement("div");
+  private readonly wave = document.createElement("div");
+  private readonly waveLabel = document.createElement("strong");
+  private readonly remaining = document.createElement("span");
+  private lastWave = -1;
+  private lastCount = -1;
   private readonly killsEl = document.createElement("span");
   private readonly headshotsEl = document.createElement("span");
   private readonly scoreEl = document.createElement("span");
@@ -24,7 +29,20 @@ export class ScoreHud {
     this.root.append(points, counts);
     this.reset();
 
-    mountEl.append(this.root);
+    this.wave.className = mobile ? "combat-hud hud-wave hud-touch" : "combat-hud hud-wave";
+    this.wave.append(this.waveLabel, this.remaining);
+    mountEl.append(this.root, this.wave);
+  }
+
+  setWave(wave: number, remaining: number): void {
+    if (this.lastWave !== wave) {
+      this.waveLabel.textContent = "Wave " + wave;
+      this.lastWave = wave;
+    }
+    if (this.lastCount !== remaining) {
+      this.remaining.textContent = remaining + " left";
+      this.lastCount = remaining;
+    }
   }
 
   showKill(stats: RunScore, isHeadshot: boolean): void {
@@ -52,6 +70,7 @@ export class ScoreHud {
 
   dispose(): void {
     this.root.remove();
+    this.wave.remove();
   }
 
   private formatScore(value: number): string {

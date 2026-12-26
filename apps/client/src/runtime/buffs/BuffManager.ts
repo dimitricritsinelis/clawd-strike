@@ -1,4 +1,4 @@
-import type { PerspectiveCamera, Scene } from "three";
+import type { PerspectiveCamera, Scene, Vector3 } from "three";
 import { BuffOrb } from "./BuffOrb";
 import { BuffOrbRenderer } from "./BuffOrbRenderer";
 import {
@@ -26,8 +26,8 @@ export type BuffPickupResult = "activated" | "refreshed";
 export type BuffActivationContext = BuffPickupResult | "reapplied";
 
 export type BuffManagerOptions = {
-  /** Stable run seed. Runtime wiring can pass the owning gameplay seed later. */
-  seed?: number;
+  /** Null selects a fresh random sequence on each run. Numeric seeds replay on retry. */
+  seed?: number | null;
   /** Optional injected root stream for deterministic tests or alternate run ownership. */
   rng?: DeterministicRng;
   /** Immutable profile values captured at run start. Defaults to the rebalanced behavior for focused tests. */
@@ -84,11 +84,11 @@ export class BuffManager {
   // Callbacks
   private onBuffActivated: ((type: BuffType, context: BuffActivationContext) => void) | null = null;
   private onBuffExpired: ((type: BuffType) => void) | null = null;
-  private onBuffPickedUp: ((type: BuffType, result: BuffPickupResult) => void) | null = null;
 
   // Pseudo-random buff distribution: track recent drops to guarantee variety
   private recentDrops: BuffType[] = [];
   private consecutiveNonDrops = 0;
+  private readonly replayOnRetry: boolean;
   private readonly dropRollRng: DeterministicRng;
   private readonly buffTypeRng: DeterministicRng;
   private readonly dropChancePerKill: number;
@@ -96,6 +96,7 @@ export class BuffManager {
   private readonly carryPityAcrossWaves: boolean;
   private readonly recentExclusionCount: number;
   private readonly carrySelectionAcrossWaves: boolean;
+  private readonly killExtensionS: number;
   private readonly standardDurationS: number;
   private readonly orbLifetimeS: number;
   private readonly persistentTypes: ReadonlySet<BuffType>;
@@ -115,12 +116,15 @@ export class BuffManager {
     this.carryPityAcrossWaves = tuning?.pity.carryAcrossWaves ?? true;
     this.recentExclusionCount = tuning?.selection.recentExclusionCount ?? 2;
     this.carrySelectionAcrossWaves = tuning?.selection.carryAcrossWaves ?? true;
+    this.killExtensionS = tuning?.killExtensionS ?? 2;
     this.standardDurationS = tuning?.standardDurationS ?? 10;
     this.orbLifetimeS = tuning?.orbLifetimeS ?? ORB_LIFETIME_S;
     this.persistentTypes = new Set<BuffType>(
       (tuning?.shieldPersistsUntilBroken ?? true) ? ["health_boost"] : [],
     );
-    const rootRng = options.rng ?? new DeterministicRng(options.seed ?? 1);
+    const seed = options.seed === null ? Math.floor(Math.random() * 0x1_0000_0000) : options.seed ?? 1;
+    this.replayOnRetry = options.seed !== null || options.rng !== undefined;
+    const rootRng = options.rng ?? new DeterministicRng(seed);
     // Keep the drop roll and buff selection reproducible on independent streams.
     this.dropRollRng = rootRng.fork("buff-drop-roll");
     this.buffTypeRng = rootRng.fork("buff-drop-type");
@@ -134,10 +138,6 @@ export class BuffManager {
     this.onBuffExpired = cb;
   }
 
-  setOnBuffPickedUp(cb: (type: BuffType, result: BuffPickupResult) => void): void {
-    this.onBuffPickedUp = cb;
-  }
-
   /**
    * Called when any enemy dies. Uses a seeded 15% roll, with the seventh
    * consecutive would-be miss converted into a guaranteed drop.
@@ -146,6 +146,11 @@ export class BuffManager {
     _enemyIndex: number,
     deathPosition: { x: number; y: number; z: number },
   ): BuffDropResult {
+    if (this.isBuffActive("berserker")) {
+      for (const buff of this.activeBuffs.values()) {
+        if (!buff.persistent) buff.remainingS += this.killExtensionS;
+      }
+    }
     const roll = this.dropRollRng.next();
     const rolledDrop = roll < this.dropChancePerKill;
     const forcedByPity = !rolledDrop
@@ -180,8 +185,10 @@ export class BuffManager {
   resetWaveProgress(): void {
     this.consecutiveNonDrops = 0;
     this.recentDrops.length = 0;
-    this.dropRollRng.reset();
-    this.buffTypeRng.reset();
+    if (this.replayOnRetry) {
+      this.dropRollRng.reset();
+      this.buffTypeRng.reset();
+    }
   }
 
   /**
@@ -297,17 +304,23 @@ export class BuffManager {
     return { hit: false };
   }
 
-  /**
-   * Collect orb by index. Removes from scene, activates buff.
-   */
+  /** Reuse the pickup ray for identification. The caller checks world occlusion. */
+  aimedOrb(camera: PerspectiveCamera, direction: Vector3): BuffOrb | null {
+    if (!this.droppedOrbs.length) return null;
+    camera.getWorldDirection(direction);
+    const { x, y, z } = camera.position;
+    const hit = this.checkRaycastHit(x, y, z, direction.x, direction.y, direction.z, camera.far);
+    return hit.hit ? this.droppedOrbs[hit.orbIndex]! : null;
+  }
+
+  /** Collect orb by index. Removes from scene, activates buff. */
   collectOrbAtIndex(index: number): BuffType | null {
     if (index < 0 || index >= this.droppedOrbs.length) return null;
     const orb = this.droppedOrbs[index]!;
     const buffType = orb.getBuffType();
     this.orbRenderer?.collect(orb);
     this.droppedOrbs.splice(index, 1);
-    const pickupResult = this.activateBuff(buffType);
-    this.onBuffPickedUp?.(buffType, pickupResult);
+    this.activateBuff(buffType);
     return buffType;
   }
 
@@ -458,7 +471,7 @@ export class BuffManager {
       // that has already been shot off is never restored, so the player pays
       // for a pickup that visibly does nothing. Every activation handler is an
       // idempotent setter, so re-invoking it is safe for the other buffs too.
-      existing.remainingS = durationS;
+      existing.remainingS = Math.max(existing.remainingS, durationS);
       this.onBuffActivated?.(type, "refreshed");
       return "refreshed";
     }

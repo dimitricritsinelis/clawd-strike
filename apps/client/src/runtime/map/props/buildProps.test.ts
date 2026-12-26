@@ -564,6 +564,14 @@ test("ground rugs receive cluster shadows without stacking a generic contact apr
   const result = await buildSpiceCoverClusterResult();
   const root = result.root.getObjectByName("map-props-v3-compiled")!;
   const contacts = mesh(root, "v3-prop-ground-contact");
+  const contactMap = (contacts.material as MeshStandardMaterial).map;
+  assert.ok(contactMap instanceof DataTexture);
+  const { data, width } = contactMap.image;
+  assert.ok(data);
+  const alpha = (x: number, y: number) => data[(y * width + x) * 4 + 3]!;
+  assert.ok(alpha(51, 51) > 110, "contact extends beneath the crate corners");
+  assert.ok(alpha(60, 32) < 24, "quick falloff outside the footprint");
+  assert.equal(alpha(63, 63), 0);
   assert.equal(
     contacts.count,
     4,

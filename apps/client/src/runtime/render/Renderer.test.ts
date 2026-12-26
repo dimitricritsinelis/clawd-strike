@@ -10,6 +10,7 @@ test("software draw completion bounds queued frames without touching hardware su
   let status = 0x911b; // TIMEOUT_EXPIRED
   const fence = {};
   const gl = {
+    isContextLost: () => false,
     TIMEOUT_EXPIRED: 0x911b, WAIT_FAILED: 0x911d, SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
     fenceSync: () => { calls.push("fence"); return fence; },
     flush: () => { calls.push("flush"); },
@@ -176,12 +177,73 @@ test("composer resize preserves supported MSAA and effective DPR across targets 
   }
 });
 
+test("AA probes reuse only a validated, bounded, single-sample resolve buffer", () => {
+  const globals = ["window", "document"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { devicePixelRatio: 1 } });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { visibilityState: "visible" } });
+  try {
+    for (const mode of ["resolve", "implicit", "still multisampled", "4K"]) {
+      const width = mode === "4K" ? 3840 : 2560, height = width * 9 / 16;
+      let bound: { samples: number } | null = null;
+      let validations = 0, disposals = 0;
+      const gl = {
+        FRAMEBUFFER_COMPLETE: 0x8cd5,
+        getInternalformatParameter: () => new Int32Array([4]),
+        checkFramebufferStatus() { validations++; return this.FRAMEBUFFER_COMPLETE; },
+        getParameter: () => mode === "still multisampled" ? 4 : bound?.samples,
+      };
+      const renderer = {
+        capabilities: { maxSamples: 4 },
+        extensions: { has: (name: string) => mode === "implicit" && name === "WEBGL_multisampled_render_to_texture" },
+        getContext: () => gl,
+        getPixelRatio: () => 1,
+        getRenderTarget: () => bound,
+        setRenderTarget: (target: typeof bound) => { bound = target; },
+        getSize: (size: Vector2) => size.set(width, height),
+        info: { reset() {} },
+      };
+      const composer = new EffectComposer(renderer as unknown as WebGLRenderer);
+      composer.writeBuffer.depthBuffer = false;
+      composer.render = () => {};
+      const dynamicResolution = { pixelRatio: 1, allowMsaa: true, sample: () => true };
+      const subject = Object.create(Renderer.prototype) as Renderer;
+      Object.assign(subject, {
+        renderer, composer, dynamicResolution, worldPass: {}, width, height,
+        mountEl: { clientWidth: width, clientHeight: height }, effectiveMaxPixelRatio: 1,
+      });
+      subject.resize();
+      assert.equal(composer.readBuffer.samples, 4);
+      assert.equal(bound, null);
+      const initialChecks = validations;
+      composer.readBuffer.addEventListener("dispose", () => disposals++);
+      for (const enabled of [false, true]) {
+        dynamicResolution.allowMsaa = enabled;
+        subject.renderWithViewModel(new Scene(), new PerspectiveCamera(), null, null, false);
+        assert.equal(composer.readBuffer.samples, enabled ? 4 : 0);
+      }
+      assert.equal(disposals, mode === "resolve" ? 0 : 2, mode);
+      assert.equal(validations === initialChecks, mode === "resolve", mode);
+      composer.dispose();
+    }
+  } finally {
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
 test("boot compiles the world against the compositor and the rifle against the canvas", async () => {
   const world = new Scene(), weapon = new Scene(), camera = new PerspectiveCamera();
   const target = {};
   let bound: object | null = null;
   const seen: Array<[Scene, object | null]> = [];
+  const warmed: number[] = [];
   const renderer = {
+    info: { programs: [0, 1].map(i => ({ getUniforms() {
+      assert.equal(seen.length, 2, "wait for both sets of shaders before reflecting on programs");
+      warmed.push(i);
+    } })) },
     getRenderTarget: () => bound,
     setRenderTarget: (t: object | null) => { bound = t; },
     compileAsync: async (scene: Scene) => { seen.push([scene, bound]); },
@@ -192,6 +254,7 @@ test("boot compiles the world against the compositor and the rifle against the c
   assert.equal(bound, null, "restore the active render target even before compilation finishes");
   await preparing;
   assert.deepEqual(seen, [[world, target], [weapon, null]]);
+  assert.deepEqual(warmed, [0, 1], "populate the shader caches even for materials hidden in the first view");
   renderer.compileAsync = () => { throw new Error("shader setup"); };
   await assert.rejects(subject.compileSceneAsync(world, camera, null, null, false), /shader setup/);
   assert.equal(bound, null);

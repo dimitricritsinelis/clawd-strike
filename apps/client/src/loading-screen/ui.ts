@@ -1,11 +1,5 @@
 import type { LoadingScreenInitialNameEntry, LoadingScreenMode, RuntimeLaunchSelection } from "./types";
-import {
-  getDeviceVariant,
-  getLoadingScreenFallbackAssetUrl,
-  getLoadingScreenImageSetValue,
-  preloadLoadingScreenAsset,
-  type LoadingScreenImageAssetKey,
-} from "./assets";
+import { prepareNameplate } from "./assets";
 import { isMobileDevice } from "../runtime/input/MobileDetect";
 import {
   clampPlayerNameInput,
@@ -33,8 +27,6 @@ export type LoadingScreenUI = {
   setTransitioning: (active: boolean) => void;
   prepareMainMenuSurface: () => Promise<boolean>;
   prepareNameEntrySurface: () => Promise<boolean>;
-  prepareInfoSurface: () => Promise<boolean>;
-  warmLazyAssets: () => void;
   setMuteState: (muted: boolean) => void;
   flashMuteToggle: () => void;
   showBanner: (message: string, options?: BannerOptions) => void;
@@ -51,7 +43,7 @@ export type LoadingScreenUI = {
 
 const SKILLS_MD_PLACEHOLDER_URL = "/skills.md";
 const AGENT_NAME_STORAGE_KEY = "clawd-strike:last-agent-name";
-const NAME_INPUT_DEFAULT_PLACEHOLDER = "ENTER NAME";
+const NAME_INPUT_DEFAULT_PLACEHOLDER = "Enter your name";
 const MENU_ART_FAILURE_BANNER = "Menu art unavailable";
 
 function getRequiredEl<T extends Element>(selector: string): T {
@@ -166,62 +158,6 @@ function waitForHydratedImages(images: HTMLImageElement[]): Promise<boolean> {
   });
 }
 
-const deferredBackgroundImageLoads = new WeakMap<HTMLElement, Promise<boolean>>();
-
-function loadDeferredBackgroundImage(element: HTMLElement): Promise<boolean> {
-  const existingPromise = deferredBackgroundImageLoads.get(element);
-  if (existingPromise) return existingPromise;
-
-  const assetKey = element.dataset.bgAssetKey?.trim() as LoadingScreenImageAssetKey | undefined;
-  if (!assetKey) {
-    return Promise.resolve(true);
-  }
-  if (element.style.backgroundImage.length > 0) {
-    return Promise.resolve(true);
-  }
-
-  const loadPromise = preloadLoadingScreenAsset({ key: assetKey }).then((loaded) => {
-    if (!loaded) {
-      deferredBackgroundImageLoads.delete(element);
-      return false;
-    }
-
-    if (element.style.backgroundImage.length === 0) {
-      const variant = getDeviceVariant();
-      element.style.backgroundImage = `url("${getLoadingScreenFallbackAssetUrl(assetKey, variant)}")`;
-      element.style.backgroundImage = getLoadingScreenImageSetValue(assetKey, variant);
-    }
-    return true;
-  });
-
-  deferredBackgroundImageLoads.set(element, loadPromise);
-  return loadPromise;
-}
-
-type IdleCapableWindow = Window & {
-  requestIdleCallback?: (callback: IdleRequestCallback, options?: IdleRequestOptions) => number;
-  cancelIdleCallback?: (handle: number) => void;
-};
-
-function scheduleIdleWork(task: () => void): number {
-  const idleWindow = window as IdleCapableWindow;
-  if (typeof idleWindow.requestIdleCallback === "function") {
-    return idleWindow.requestIdleCallback(task, { timeout: 1200 });
-  }
-
-  return window.setTimeout(task, 180);
-}
-
-function cancelIdleWork(handle: number): void {
-  const idleWindow = window as IdleCapableWindow;
-  if (typeof idleWindow.cancelIdleCallback === "function") {
-    idleWindow.cancelIdleCallback(handle);
-    return;
-  }
-
-  window.clearTimeout(handle);
-}
-
 export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): LoadingScreenUI {
   const start = getRequiredEl<HTMLDivElement>("#start");
   start.dataset.touchLayout = String(isMobileDevice());
@@ -233,6 +169,10 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   const skillsMdBtn = getRequiredEl<HTMLButtonElement>("#skills-md-btn");
   const enterAgentModeBtn = getRequiredEl<HTMLButtonElement>("#enter-agent-mode-btn");
   const infoScreen = getRequiredEl<HTMLDivElement>("#info-screen");
+  const infoClose = getRequiredEl<HTMLButtonElement>("#info-close");
+  const back = getRequiredEl<HTMLButtonElement>("#lobby-back");
+  const nameError = getRequiredEl<HTMLElement>("#name-error");
+  const launchAnnouncement = getRequiredEl<HTMLElement>("#launch-announcement");
   const modeBanner = getRequiredEl<HTMLDivElement>("#mode-banner");
   const playerNameInput = getRequiredEl<HTMLInputElement>("#player-name-input");
   const nameEntry = getRequiredEl<HTMLDivElement>(".name-entry");
@@ -244,25 +184,28 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   let pendingMode: LoadingScreenMode | null = null;
   let mainMenuSurfacePromise: Promise<boolean> | null = null;
   let nameEntrySurfacePromise: Promise<boolean> | null = null;
-  let infoSurfacePromise: Promise<boolean> | null = null;
-  let lazyWarmupHandle: number | null = null;
+  let nameplate = nameEntry.querySelector("img");
+  let infoOpener: HTMLElement = singlePlayerBtn;
   let surfaceRequestToken = 0;
-  let persistedAgentName = readPersistedAgentName();
-  if (persistedAgentName.length > 0) {
-    playerNameInput.value = persistedAgentName;
-  }
+  let agentName = readPersistedAgentName();
+  let humanName = "";
   start.dataset.agentSubmenu = "false";
   start.dataset.nameEntryVisible = "false";
   start.dataset.nameEntryReady = "false";
   start.dataset.infoVisible = "false";
-  start.dataset.infoReady = "false";
+  start.dataset.infoReady = String(!!infoScreen.querySelector("img")?.naturalWidth);
+  infoBtn.setAttribute("aria-expanded", "false");
+  nameError.textContent = "";
   start.dataset.backgroundReady = "false";
   start.dataset.assetsReady = "false";
-  start.dataset.transitioning = "false";
+  // setTransitioning(false) must see a previous run's locked form so it
+  // also restores keyboard, pointer and accessibility state on recovery.
   start.dataset.agentModeAvailable = agentModeSupported ? "true" : "false";
   loadingScreenOverlay.setAttribute("aria-hidden", "true");
 
   if (!agentModeSupported) {
+    // This device never offers agent play, including on a graphics retry.
+    multiPlayerBtn.parentElement?.querySelector("picture")?.remove();
     multiPlayerBtn.hidden = true;
     multiPlayerBtn.disabled = true;
     multiPlayerBtn.setAttribute("aria-hidden", "true");
@@ -271,7 +214,10 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     enterAgentModeBtn.setAttribute("aria-hidden", "true");
   }
 
-  function setNameInputValidationState(reason: PlayerNameValidationReason): void {
+  function setNameInputValidationState(reason: PlayerNameValidationReason, submitted = false): void {
+    nameError.textContent = reason === "blocked" ? "Choose another name."
+      : reason === "invalid-chars" ? "Use letters or numbers. Spaces and . _ ' - are allowed."
+      : reason === "required" && submitted ? "Enter a name to play." : "";
     const invalid = reason !== "valid";
     playerNameInput.setAttribute("aria-invalid", invalid ? "true" : "false");
     if (invalid) {
@@ -282,9 +228,9 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     delete playerNameInput.dataset.validationReason;
   }
 
-  function syncNameInputValidationState() {
+  function syncNameInputValidationState(submitted = false) {
     const result = validatePlayerName(playerNameInput.value);
-    setNameInputValidationState(result.reason);
+    setNameInputValidationState(result.reason, submitted);
     return result;
   }
 
@@ -292,12 +238,6 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     if (bannerTimer === null) return;
     window.clearTimeout(bannerTimer);
     bannerTimer = null;
-  }
-
-  function clearLazyWarmupHandle() {
-    if (lazyWarmupHandle === null) return;
-    cancelIdleWork(lazyWarmupHandle);
-    lazyWarmupHandle = null;
   }
 
   function showBanner(message: string, options: BannerOptions = {}) {
@@ -326,7 +266,9 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   function prepareMainMenuSurface(): Promise<boolean> {
     if (mainMenuSurfacePromise) return mainMenuSurfacePromise;
 
-    const overlayImages = hydrateDeferredSources(loadingScreenOverlay);
+    // A restored lobby may still contain images from a previous submenu.
+    const overlayImages = hydrateDeferredSources(loadingScreenOverlay)
+      .filter(image => !image.closest('[data-action-set="agent"]'));
     mainMenuSurfacePromise = waitForHydratedImages(overlayImages);
     return mainMenuSurfacePromise;
   }
@@ -334,7 +276,13 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   function prepareNameEntrySurface(): Promise<boolean> {
     if (nameEntrySurfacePromise) return nameEntrySurfacePromise;
 
-    nameEntrySurfacePromise = loadDeferredBackgroundImage(nameEntry).then((ready) => {
+    if (nameplate) {
+      start.dataset.nameEntryReady = "true";
+      return Promise.resolve(true);
+    }
+    nameEntrySurfacePromise = prepareNameplate().then((image) => {
+      nameplate = image;
+      const ready = image !== null;
       start.dataset.nameEntryReady = ready ? "true" : "false";
       if (!ready) {
         nameEntrySurfacePromise = null;
@@ -344,28 +292,28 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     return nameEntrySurfacePromise;
   }
 
-  function prepareInfoSurface(): Promise<boolean> {
-    if (infoSurfacePromise) return infoSurfacePromise;
-
-    const surfaceImages = hydrateDeferredSources(infoScreen);
-    infoSurfacePromise = waitForHydratedImages(surfaceImages).then((ready) => {
-      start.dataset.infoReady = ready ? "true" : "false";
-      if (!ready) {
-        infoSurfacePromise = null;
-      }
-      return ready;
-    });
-    return infoSurfacePromise;
+  // Secondary art belongs to its own screen. Keep it out of the first
+  // paint gate and leave text controls usable even if that art fails.
+  function prepareAgentButtons() {
+    for (const template of start.querySelectorAll<HTMLTemplateElement>('[data-action-set="agent"] template')) {
+      const container = template.parentElement!;
+      const img = template.content.querySelector("img")!;
+      img.addEventListener("load", () => container.classList.add("has-art"), { once: true });
+      template.replaceWith(template.content);
+      hydrateDeferredSources(container);
+    }
   }
 
-  function queueLazyAssetWarmup() {
-    if (lazyWarmupHandle !== null) return;
-    lazyWarmupHandle = scheduleIdleWork(() => {
-      lazyWarmupHandle = null;
-      if (disposed) return;
-      void prepareInfoSurface();
-      void prepareNameEntrySurface();
-    });
+  function prepareInfoSurface() {
+    const template = infoScreen.querySelector("template");
+    if (!template) return;
+    const img = template.content.querySelector("img")!;
+    img.onload = () => {
+      // Use the selected source for the nine-slice frame across rotations.
+      img.parentElement!.style.borderImageSource = `url("${img.currentSrc}")`;
+      start.dataset.infoReady = "true";
+    };
+    template.replaceWith(template.content);
   }
 
   function onWarmupAudio() {
@@ -426,20 +374,29 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       shouldFocus?: boolean;
     } = {},
   ) {
+    // Display the exact decoded element, including with the browser cache disabled.
+    if (nameplate && !nameplate.isConnected) {
+      nameEntry.prepend(nameplate);
+      // Use the decoded nameplate for the enamel grain, including the PNG fallback.
+      start.style.setProperty("--lobby-grain", `url("${nameplate.src}")`);
+    }
     pendingMode = mode;
     callbacks.onPreviewMode(mode);
-    playerNameInput.placeholder = mode === "agent" ? "AGENT NAME" : "HUMAN NAME";
+    playerNameInput.placeholder = mode === "agent" ? "Enter agent name" : NAME_INPUT_DEFAULT_PLACEHOLDER;
+    playerNameInput.setAttribute("aria-label", playerNameInput.placeholder);
     if (typeof options.prefillValue === "string") {
       playerNameInput.value = clampPlayerNameInput(options.prefillValue);
-    } else if (mode === "agent" && persistedAgentName.length > 0) {
-      playerNameInput.value = persistedAgentName;
+      if (mode === "agent") agentName = playerNameInput.value;
+      else humanName = playerNameInput.value;
+    } else {
+      playerNameInput.value = mode === "agent" ? agentName : humanName;
     }
     syncNameInputValidationState();
     start.dataset.agentSubmenu = "false";
     start.dataset.nameEntryVisible = "true";
     if (options.shouldFocus !== false) {
       const focusInput = () => {
-        if (disposed) return;
+        if (disposed || !pendingMode || start.dataset.infoVisible === "true") return;
         if (start.dataset.assetsReady !== "true") {
           window.requestAnimationFrame(focusInput);
           return;
@@ -474,68 +431,49 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   }
 
   function hideNameEntry() {
-    closeInfoScreen();
     resetToPrimaryButtons();
     window.requestAnimationFrame(() => {
       singlePlayerBtn.focus();
     });
   }
 
-  async function showInfoScreenWhenReady(): Promise<boolean> {
-    if (start.dataset.infoVisible === "true") return true;
-    const requestToken = ++surfaceRequestToken;
-    const ready = await prepareInfoSurface();
-    if (disposed || requestToken !== surfaceRequestToken) {
-      return false;
-    }
-    if (!ready) {
-      showBanner(MENU_ART_FAILURE_BANNER);
-      return false;
-    }
-
-    start.dataset.infoVisible = "true";
-    infoScreen.setAttribute("aria-hidden", "false");
-    closeNameAndModePanels();
-    return true;
-  }
-
-  function closeInfoScreen() {
-    cancelPendingSurfaceReveal();
-    if (start.dataset.infoVisible !== "true") return;
-    start.dataset.infoVisible = "false";
-    infoScreen.setAttribute("aria-hidden", "true");
-  }
-
   function toggleInfoScreen() {
-    if (start.dataset.infoVisible === "true") {
-      closeInfoScreen();
-      window.requestAnimationFrame(() => {
-        singlePlayerBtn.focus();
-      });
-      return;
+    if (disposed || start.dataset.transitioning === "true") return;
+    cancelPendingSurfaceReveal();
+    const open = start.dataset.infoVisible !== "true";
+    if (open) {
+      infoOpener = pendingMode ? playerNameInput
+        : start.dataset.agentSubmenu === "true" ? enterAgentModeBtn : singlePlayerBtn;
+      prepareInfoSurface();
     }
-    void showInfoScreenWhenReady();
+    start.dataset.infoVisible = String(open);
+    infoBtn.setAttribute("aria-expanded", String(open));
+    infoScreen.setAttribute("aria-hidden", String(!open));
+    (open ? infoClose : infoOpener).focus({ preventScroll: true });
   }
 
-  function closeNameAndModePanels() {
-    pendingMode = null;
-    callbacks.onPreviewMode("human");
-    playerNameInput.placeholder = NAME_INPUT_DEFAULT_PLACEHOLDER;
-    setNameInputValidationState("valid");
-    start.dataset.nameEntryVisible = "false";
-    start.dataset.agentSubmenu = "false";
+  function onBack() {
+    if (pendingMode === "agent") {
+      onSelectAgent();
+      enterAgentModeBtn.focus();
+    } else {
+      const cameFromAgent = start.dataset.agentSubmenu === "true";
+      resetToPrimaryButtons();
+      (cameFromAgent ? multiPlayerBtn : singlePlayerBtn).focus();
+    }
   }
 
   function submitPendingModeSelection() {
-    if (!pendingMode || start.dataset.transitioning === "true") return;
-    const validation = syncNameInputValidationState();
+    if (disposed || !pendingMode || start.dataset.transitioning === "true") return;
+    const validation = syncNameInputValidationState(true);
     if (!validation.ok) {
+      playerNameInput.focus();
       return;
     }
 
     playerNameInput.value = validation.normalized;
     if (pendingMode === "agent") {
-      persistedAgentName = validation.normalized;
+      agentName = validation.normalized;
       writePersistedAgentName(validation.normalized);
     }
     // Dismiss the iOS keyboard before the runtime measures its viewport.
@@ -556,18 +494,21 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       return;
     }
     callbacks.onPreviewMode("agent");
+    prepareAgentButtons();
     cancelPendingSurfaceReveal();
     pendingMode = null;
     playerNameInput.placeholder = NAME_INPUT_DEFAULT_PLACEHOLDER;
     setNameInputValidationState("valid");
     start.dataset.nameEntryVisible = "false";
     start.dataset.agentSubmenu = "true";
+    skillsMdBtn.focus({ preventScroll: true });
   }
 
   function onNameInputKeyDown(event: KeyboardEvent) {
     if (disposed || start.dataset.transitioning === "true") return;
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       hideNameEntry();
       return;
     }
@@ -580,6 +521,8 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     if (disposed) return;
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
+    if (pendingMode === "human") humanName = playerNameInput.value;
+    if (pendingMode === "agent") agentName = playerNameInput.value;
     syncNameInputValidationState();
   }
 
@@ -601,18 +544,9 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
 
   function onGlobalKeyDown(event: KeyboardEvent) {
     if (disposed || start.dataset.transitioning === "true" || event.key !== "Escape") return;
-    if (start.dataset.infoVisible === "true") {
-      event.preventDefault();
-      closeInfoScreen();
-      window.requestAnimationFrame(() => {
-        singlePlayerBtn.focus();
-      });
-      return;
-    }
-    resetToPrimaryButtons();
-    window.requestAnimationFrame(() => {
-      singlePlayerBtn.focus();
-    });
+    event.preventDefault();
+    if (start.dataset.infoVisible === "true") toggleInfoScreen();
+    else hideNameEntry();
   }
 
   start.addEventListener("pointerdown", onStartPointerDown, { passive: true });
@@ -623,16 +557,15 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   window.addEventListener("keydown", onGlobalKeyDown);
   muteToggleBtn.addEventListener("click", onMuteToggleClick);
   infoBtn.addEventListener("click", toggleInfoScreen);
+  infoClose.addEventListener("click", toggleInfoScreen);
+  back.addEventListener("click", onBack);
   singlePlayerBtn.addEventListener("click", onSelectHuman);
   multiPlayerBtn.addEventListener("click", onSelectAgent);
   skillsMdBtn.addEventListener("click", onOpenSkillsMd);
   enterAgentModeBtn.addEventListener("click", onEnterAgentMode);
   playerNameInput.addEventListener("input", onNameInput);
   playerNameInput.addEventListener("keydown", onNameInputKeyDown);
-  enterGameBtn?.addEventListener("click", () => {
-    if (disposed) return;
-    submitPendingModeSelection();
-  });
+  enterGameBtn.addEventListener("click", submitPendingModeSelection);
 
   return {
     show() {
@@ -648,7 +581,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
         shouldFocus: "validationReason" in state,
       }).then((revealed) => {
         if (!revealed || disposed || pendingMode !== state.mode) return;
-        if ("validationReason" in state) setNameInputValidationState(state.validationReason);
+        if ("validationReason" in state) setNameInputValidationState(state.validationReason, true);
       });
     },
     setBackgroundReady(ready) {
@@ -661,9 +594,6 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       if (start.dataset.assetsReady === nextValue) return;
       start.dataset.assetsReady = nextValue;
       loadingScreenOverlay.setAttribute("aria-hidden", ready ? "false" : "true");
-      if (ready) {
-        queueLazyAssetWarmup();
-      }
     },
     setTransitioning(active) {
       const nextValue = active ? "true" : "false";
@@ -673,6 +603,8 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       enterGameBtn.disabled = active;
       playerNameInput.readOnly = active;
       loadingScreenOverlay.inert = active;
+      // The visual indicator is inside the locked form and therefore inert.
+      launchAnnouncement.textContent = active ? "Loading Bazaar…" : "";
       hideBanner();
     },
     prepareMainMenuSurface() {
@@ -681,17 +613,10 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     prepareNameEntrySurface() {
       return prepareNameEntrySurface();
     },
-    prepareInfoSurface() {
-      return prepareInfoSurface();
-    },
-    warmLazyAssets() {
-      queueLazyAssetWarmup();
-    },
     dispose() {
       if (disposed) return;
       disposed = true;
       clearBannerTimer();
-      clearLazyWarmupHandle();
 
       start.removeEventListener("pointerdown", onStartPointerDown);
       start.removeEventListener("pointerup", onStartPointerUp);
@@ -701,10 +626,13 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       window.removeEventListener("keydown", onGlobalKeyDown);
       muteToggleBtn.removeEventListener("click", onMuteToggleClick);
       infoBtn.removeEventListener("click", toggleInfoScreen);
+      infoClose.removeEventListener("click", toggleInfoScreen);
+      back.removeEventListener("click", onBack);
       singlePlayerBtn.removeEventListener("click", onSelectHuman);
       multiPlayerBtn.removeEventListener("click", onSelectAgent);
       skillsMdBtn.removeEventListener("click", onOpenSkillsMd);
       enterAgentModeBtn.removeEventListener("click", onEnterAgentMode);
+      enterGameBtn.removeEventListener("click", submitPendingModeSelection);
       playerNameInput.removeEventListener("input", onNameInput);
       playerNameInput.removeEventListener("keydown", onNameInputKeyDown);
     },

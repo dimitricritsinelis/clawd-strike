@@ -172,11 +172,17 @@ function worldPositions(mesh: Mesh, cache: Map<Mesh, Float32Array[]>): Float32Ar
   const cached = cache.get(mesh);
   if (cached) return cached;
   const position = (mesh.geometry as BufferGeometry).getAttribute("position");
-  const local = new Float32Array(position.count * 3);
-  for (let i = 0; i < position.count; i += 1) {
-    local[i * 3] = position.getX(i);
-    local[i * 3 + 1] = position.getY(i);
-    local[i * 3 + 2] = position.getZ(i);
+  // Most GLBs already have the exact contiguous XYZ stream we need.
+  let local: Float32Array;
+  if (position instanceof BufferAttribute && !position.normalized && position.array instanceof Float32Array) {
+    local = position.array;
+  } else {
+    local = new Float32Array(position.count * 3);
+    for (let i = 0; i < position.count; i += 1) {
+      local[i * 3] = position.getX(i);
+      local[i * 3 + 1] = position.getY(i);
+      local[i * 3 + 2] = position.getZ(i);
+    }
   }
   const matrices: Matrix4[] = [];
   const instanced = mesh as InstancedMesh;
@@ -582,36 +588,14 @@ class CellTable {
   }
 }
 
-/**
- * Removes z-fighting between the static render meshes under `roots`. Call it
- * once the world is assembled; it rewrites only the losing meshes' geometry.
- */
-export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarResolveStats {
-  return buildNow(resolveCoplanarSurfacesSteps(roots));
-}
-
-export function* resolveCoplanarSurfacesSteps(roots: readonly Object3D[]): BuildSteps<CoplanarResolveStats> {
-  const startedAt = performance.now();
-  const stats: CoplanarResolveStats = {
-    surfaces: 0,
-    trianglesScanned: 0,
-    contestedTriangles: 0,
-    conflicts: 0,
-    unresolvedConflicts: 0,
-    trianglesRemoved: 0,
-    trianglesClipped: 0,
-    trianglesAdded: 0,
-    meshesRewritten: 0,
-    instancesExtracted: 0,
-    shadowProxies: 0,
-    elapsedMs: 0,
-  };
-  for (const root of roots) root.updateMatrixWorld(true);
-  const surfaces = collectSurfaces(roots);
-  stats.surfaces = surfaces.length;
+function* findConflicts(
+  surfaces: Surface[],
+  positionCache: Map<Mesh, Float32Array[]>,
+  stats: CoplanarResolveStats,
+  record: (winner: Tri, loser: Tri) => void,
+): BuildSteps<void> {
   const lastSurface = surfaces[surfaces.length - 1];
   const ownerCount = lastSurface ? lastSurface.ownerBase + (lastSurface.instanced ? (lastSurface.mesh as InstancedMesh).count : 1) : 0;
-  const positionCache = new Map<Mesh, Float32Array[]>();
 
   type Visit = (surface: number, owner: number, instance: number, slot: number, key: number, v: Float64Array, d: number, area: number, axis: 0 | 1 | 2) => void;
   const scan = function* (visit: Visit): BuildSteps<void> {
@@ -715,32 +699,6 @@ export function* resolveCoplanarSurfacesSteps(roots: readonly Object3D[]): Build
     });
   }
 
-  // Losers per mesh, keyed by instance then slot (instance 0 for plain meshes).
-  const losers = new Map<Mesh, Map<number, Map<number, LoserEntry>>>();
-  const record = (winner: Tri, loser: Tri): void => {
-    const surface = surfaces[loser.surface]!;
-    if (!surface.canLose) {
-      stats.unresolvedConflicts += 1;
-      return;
-    }
-    let byInstance = losers.get(surface.mesh);
-    if (!byInstance) {
-      byInstance = new Map();
-      losers.set(surface.mesh, byInstance);
-    }
-    let bySlot = byInstance.get(loser.instance);
-    if (!bySlot) {
-      bySlot = new Map();
-      byInstance.set(loser.instance, bySlot);
-    }
-    let entry = bySlot.get(loser.slot);
-    if (!entry) {
-      entry = { tri: loser, covers: [], shadowHole: false };
-      bySlot.set(loser.slot, entry);
-    }
-    entry.covers.push(winner.ccw);
-    if (surface.castsShadow && !surfaces[winner.surface]!.castsShadow) entry.shadowHole = true;
-  };
   const compare = (a: Tri, b: Tri): void => {
     if (a.owner === b.owner || a.axis !== b.axis || Math.abs(a.d - b.d) > MAX_SEPARATION_M) return;
     if (a.maxU <= b.minU || b.maxU <= a.minU || a.maxV <= b.minV || b.maxV <= a.minV) return;
@@ -794,6 +752,159 @@ export function* resolveCoplanarSurfacesSteps(roots: readonly Object3D[]): Build
     const pair = flushPairs.get(pairKey)!;
     if (pair.hiArea < pair.loArea * 0.99) record(hi, lo);
     else record(lo, hi);
+  }
+}
+
+// Two check words, then each winning and losing (surface, instance, slot)
+// and their common projection axis. Keep discovery order for overlapping cuts.
+const HEADER = 2;
+const PAIR = 7;
+
+/** Check every input used by the search, including instance transforms via
+ * the exact Float32 world positions it sees. Include the records themselves
+ * so truncated or damaged data cannot cause a partial rewrite. */
+function* fingerprint(
+  surfaces: Surface[],
+  cache: Map<Mesh, Float32Array[]>,
+  plan: Uint32Array,
+): BuildSteps<[number, number]> {
+  let a = 0x811c9dc5, b = 0x9e3779b9;
+  const mix = (values: ArrayLike<number>) => {
+    // Keep both accumulators local and explicitly 32-bit through each buffer.
+    // Updating captured variables per word was costly across millions of XYZs.
+    let x = a | 0, y = b | 0;
+    for (let i = 0, count = values.length; i < count; i++) {
+      const value = values[i]! | 0;
+      x = Math.imul(x ^ value, 0x01000193);
+      y = Math.imul(y + value, 0x85ebca6b);
+    }
+    a = x;
+    b = y;
+  };
+  let previous: Mesh | null = null;
+  for (const { mesh, start, end, instanced, castsShadow, canLose } of surfaces) {
+    mix([start, end, +instanced, +castsShadow, +canLose, +(mesh !== previous)]);
+    if (mesh === previous) continue;
+    previous = mesh;
+    const worlds = worldPositions(mesh, cache);
+    const index = mesh.geometry.index;
+    mix([worlds.length, index?.count ?? 0]);
+    if (index) mix(index.array);
+    for (const positions of worlds) {
+      mix([positions.length]);
+      mix(new Uint32Array(positions.buffer));
+    }
+    yield;
+  }
+  mix(plan.subarray(HEADER));
+  return [a >>> 0, b >>> 0];
+}
+
+function* replayConflicts(
+  surfaces: Surface[],
+  cache: Map<Mesh, Float32Array[]>,
+  plan: Uint32Array,
+  record: (winner: Tri, loser: Tri) => void,
+): BuildSteps<void> {
+  const vertices = new Float64Array(9);
+  const project = (offset: number, axis: 0 | 1 | 2) => {
+    const id = plan[offset]!, instance = plan[offset + 1]!, slot = plan[offset + 2]!;
+    const surface = surfaces[id]!;
+    const world = cache.get(surface.mesh)![instance]!;
+    const index = surface.mesh.geometry.index;
+    for (let k = 0; k < 3; k++) {
+      const vertex = (index ? index.array[slot + k]! : slot + k) * 3;
+      vertices[k * 3] = world[vertex]!;
+      vertices[k * 3 + 1] = world[vertex + 1]!;
+      vertices[k * 3 + 2] = world[vertex + 2]!;
+    }
+    // Distance and area only participate in choosing a winner.
+    return projectTriangle(id, surface.ownerBase + instance, instance, slot, vertices, axis, 0, 0);
+  };
+  for (let i = HEADER; i < plan.length; i += PAIR) {
+    if ((i - HEADER) % (1024 * PAIR) === 0) yield;
+    const axis = plan[i + 6] as 0 | 1 | 2;
+    record(project(i, axis), project(i + 3, axis));
+  }
+}
+
+/**
+ * Removes z-fighting between the static render meshes under `roots`. Call it
+ * once the world is assembled; it rewrites only the losing meshes' geometry.
+ */
+export function resolveCoplanarSurfaces(roots: readonly Object3D[]): CoplanarResolveStats {
+  return buildNow(resolveCoplanarSurfacesSteps(roots));
+}
+
+export function* resolveCoplanarSurfacesSteps(
+  roots: readonly Object3D[],
+  plan?: Uint32Array,
+  savePlan?: (plan: Uint32Array) => void,
+): BuildSteps<CoplanarResolveStats> {
+  const startedAt = performance.now();
+  const stats: CoplanarResolveStats = {
+    surfaces: 0,
+    trianglesScanned: 0,
+    contestedTriangles: 0,
+    conflicts: 0,
+    unresolvedConflicts: 0,
+    trianglesRemoved: 0,
+    trianglesClipped: 0,
+    trianglesAdded: 0,
+    meshesRewritten: 0,
+    instancesExtracted: 0,
+    shadowProxies: 0,
+    elapsedMs: 0,
+  };
+  for (const root of roots) root.updateMatrixWorld(true);
+  const surfaces = collectSurfaces(roots);
+  stats.surfaces = surfaces.length;
+  const positionCache = new Map<Mesh, Float32Array[]>();
+  const capture = savePlan ? [0, 0] : null;
+
+  // Losers per mesh, keyed by instance then slot (instance 0 for plain meshes).
+  const losers = new Map<Mesh, Map<number, Map<number, LoserEntry>>>();
+  const record = (winner: Tri, loser: Tri): void => {
+    capture?.push(winner.surface, winner.instance, winner.slot, loser.surface, loser.instance, loser.slot, loser.axis);
+    const surface = surfaces[loser.surface]!;
+    if (!surface.canLose) {
+      stats.unresolvedConflicts += 1;
+      return;
+    }
+    let byInstance = losers.get(surface.mesh);
+    if (!byInstance) {
+      byInstance = new Map();
+      losers.set(surface.mesh, byInstance);
+    }
+    let bySlot = byInstance.get(loser.instance);
+    if (!bySlot) {
+      bySlot = new Map();
+      byInstance.set(loser.instance, bySlot);
+    }
+    let entry = bySlot.get(loser.slot);
+    if (!entry) {
+      entry = { tri: loser, covers: [], shadowHole: false };
+      bySlot.set(loser.slot, entry);
+    }
+    entry.covers.push(winner.ccw);
+    if (surface.castsShadow && !surfaces[winner.surface]!.castsShadow) entry.shadowHole = true;
+  };
+
+  let valid = false;
+  if (plan && (plan.length - HEADER) % PAIR === 0) {
+    const [a, b] = yield* fingerprint(surfaces, positionCache, plan);
+    valid = plan[0] === a && plan[1] === b;
+  }
+  if (plan && valid) {
+    stats.conflicts = (plan.length - HEADER) / PAIR;
+    yield* replayConflicts(surfaces, positionCache, plan, record);
+  } else {
+    yield* findConflicts(surfaces, positionCache, stats, record);
+  }
+  if (savePlan && capture) {
+    const data = Uint32Array.from(capture);
+    data.set(yield* fingerprint(surfaces, positionCache, data));
+    savePlan(data);
   }
   const shadows: ShadowTriangles = new Map();
   for (const [mesh, byInstance] of losers) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { validateSharedChampionRunSummary } from "../../../shared/highScore.js";
+import { normalizeSharedChampionRunSummary, validateSharedChampionRunSummary } from "../../../shared/highScore.js";
 import {
   SharedChampionRunLifecycle,
   createSharedChampionRunSummary,
@@ -45,6 +45,7 @@ test("counts competitive active time only after the matching session is ready", 
   assert.equal(completion.activeTimeS, 1.25);
   assert.deepEqual(completion.telemetry, {
     kills: 11,
+    extraKills: 0,
     headshots: 2,
     headshotsPerWave: [1, 1],
     shotsFired: 11,
@@ -65,6 +66,42 @@ test("counts competitive active time only after the matching session is ready", 
   assert.equal(validateSharedChampionRunSummary(summary, 2_000).ok, true);
   assert.deepEqual(await completion.sessionPromise, { token: "run-1" });
   assert.equal(lifecycle.complete(), null, "one episode can only complete once");
+});
+
+test("a multi-kill bullet earns one hit and only the direct headshot bonus", async () => {
+  const lifecycle = new SharedChampionRunLifecycle<string>();
+  const start = Promise.resolve("run");
+  lifecycle.begin(() => start);
+  await start;
+  await Promise.resolve();
+  lifecycle.beginActiveFrame(2);
+  lifecycle.recordShotFired(); // miss
+  lifecycle.recordShotFired();
+  lifecycle.recordShotHit(1);
+  lifecycle.recordKill(false);
+  lifecycle.recordShotFired();
+  lifecycle.recordShotHit(3);
+  lifecycle.recordKill(true);
+  lifecycle.recordKill(false);
+  lifecycle.recordKill(false);
+  lifecycle.endActiveFrame();
+
+  const summary = createSharedChampionRunSummary(lifecycle.complete(), "enemy-fire");
+  assert.deepEqual(summary, {
+    survivalTimeS: 2,
+    kills: 4,
+    extraKills: 2,
+    headshots: 1,
+    headshotsPerWave: [1],
+    shotsFired: 3,
+    shotsHit: 2,
+    accuracy: 66.7,
+    finalScore: 25,
+    deathCause: "enemy-fire",
+  });
+  const parsed = normalizeSharedChampionRunSummary(summary);
+  assert.ok(parsed);
+  assert.equal(validateSharedChampionRunSummary(parsed, 2_000).ok, true);
 });
 
 test("a completed episode keeps its own pending start promise across restart", async () => {

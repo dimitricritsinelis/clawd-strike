@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BufferGeometry, Float32BufferAttribute, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Vector3 } from "three";
-import { resolveCoplanarSurfaces } from "./resolveCoplanarSurfaces";
+import {
+  BufferAttribute, BufferGeometry, Float32BufferAttribute, Group, InstancedMesh, InterleavedBuffer, InterleavedBufferAttribute,
+  Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Uint16BufferAttribute, Vector3,
+} from "three";
+import { resolveCoplanarSurfaces, resolveCoplanarSurfacesSteps } from "./resolveCoplanarSurfaces";
+import { buildNow } from "./sceneBuild";
 import { collectVisibleAssetTelemetry } from "../../bootstrap/sceneTelemetry";
 import type { Game } from "../../game/Game";
 
@@ -44,6 +48,91 @@ function world(...meshes: Mesh[]): Group {
   root.add(...meshes);
   return root;
 }
+
+function fixture() {
+  const wall = new InstancedMesh(quad(0, 4, 0, 3, 0), new MeshStandardMaterial(), 2);
+  wall.castShadow = true;
+  wall.setMatrixAt(1, new Matrix4().makeTranslation(10, 0, 0));
+  const trim = new Mesh(quad(11, 12, 0, 3, 0.003), new MeshStandardMaterial());
+  const panel = new Mesh(quad(11.5, 13, 1, 2, 0.004), new MeshStandardMaterial());
+  return { wall, trim, panel, root: world(wall, trim, panel) };
+}
+
+function bakeFixture() {
+  const { root } = fixture();
+  let plan!: Uint32Array;
+  const stats = buildNow(resolveCoplanarSurfacesSteps([root], undefined, data => { plan = data; }));
+  return { root, stats, plan };
+}
+
+function buffers(group: Group) {
+  const data: unknown[] = [];
+  group.traverse(node => {
+    if (!(node instanceof Mesh)) return;
+    data.push(node.name, node.geometry.index?.array, node.geometry.groups);
+    for (const key of Object.keys(node.geometry.attributes)) data.push(node.geometry.getAttribute(key).array);
+    if (node instanceof InstancedMesh) data.push(node.instanceMatrix.array);
+  });
+  return data;
+}
+
+test("a matching plan skips the search and replays ordered cuts, extracted instances and shadow proxies", () => {
+  const full = bakeFixture();
+  const { root } = fixture();
+  const replay = buildNow(resolveCoplanarSurfacesSteps([root], full.plan));
+  assert.ok(full.stats.trianglesScanned > 0);
+  assert.equal(replay.trianglesScanned, 0);
+  assert.equal(replay.conflicts, full.stats.conflicts);
+  assert.equal(replay.instancesExtracted, 1);
+  assert.equal(replay.shadowProxies, 1);
+  assert.deepEqual(buffers(root), buffers(full.root));
+});
+
+test("equivalent contiguous, normalized and interleaved positions produce byte-identical plans", () => {
+  const xyz = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0];
+  const padded = new Float32Array([42, ...xyz, 17]);
+  const interleaved = new InterleavedBuffer(new Float32Array([5, 0, 0, 0, 6, 1, 0, 0, 7, 1, 1, 0, 8, 0, 1, 0]), 4);
+  const plans = [
+    new Float32BufferAttribute(xyz, 3),
+    new Uint16BufferAttribute(xyz.map(n => n * 65535), 3, true),
+    new InterleavedBufferAttribute(interleaved, 3, 1),
+    new BufferAttribute(padded.subarray(1, 13), 3),
+  ].map(position => {
+    const wall = new Mesh(quad(0, 1, 0, 1, 0).setAttribute("position", position), new MeshStandardMaterial());
+    const trim = new Mesh(quad(0.25, 0.75, 0, 1, 0.002), new MeshStandardMaterial());
+    let plan!: Uint32Array;
+    const stats = buildNow(resolveCoplanarSurfacesSteps([world(wall, trim)], undefined, data => { plan = data; }));
+    assert.ok(stats.conflicts > 0);
+    return plan;
+  });
+  for (const plan of plans) assert.deepEqual(plan, plans[0]);
+});
+
+test("changed inputs, damaged records and truncated plans fall back before rewriting any instance", () => {
+  const { plan } = bakeFixture();
+  const edits: ((scene: ReturnType<typeof fixture>, data: Uint32Array) => void)[] = [
+    ({ wall }) => { wall.setMatrixAt(1, new Matrix4().makeTranslation(30, 0, 0)); },
+    ({ trim }) => { trim.position.z = 1; },
+    ({ trim }) => { trim.geometry.getAttribute("position").setX(0, 14); },
+    ({ trim }) => { trim.geometry.setIndex([0, 1, 3, 1, 2, 3]); },
+    ({ trim }) => { trim.material.transparent = true; },
+    ({ panel }) => { panel.castShadow = true; },
+    ({ root }) => { root.children.reverse(); },
+    (_, data) => { data[data.length - 1] = 9999; },
+  ];
+  for (const edit of edits) {
+    const scene = fixture();
+    const data = plan.slice();
+    edit(scene, data);
+    const expected = scene.root.clone(true);
+    resolveCoplanarSurfaces([expected]);
+    const stats = buildNow(resolveCoplanarSurfacesSteps([scene.root], data));
+    assert.ok(stats.trianglesScanned > 0, String(edit));
+    assert.deepEqual(buffers(scene.root), buffers(expected));
+  }
+  const stats = buildNow(resolveCoplanarSurfacesSteps([fixture().root], plan.slice(0, -1)));
+  assert.ok(stats.trianglesScanned > 0);
+});
 
 test("a flush trim keeps its face and the wall run behind it is clipped away", () => {
   const wall = new Mesh(quad(0, 4, 0, 3, 0), new MeshStandardMaterial());

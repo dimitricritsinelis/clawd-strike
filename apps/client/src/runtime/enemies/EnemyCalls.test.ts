@@ -122,7 +122,7 @@ function exchange(kind: EnemyCallKind, first = "enemy_wolf", mag = 3) {
   const calls = new EnemyCalls();
   const actors = [first, first === "enemy_wolf" ? "enemy_ghost" : "enemy_wolf"].map((id, i) => ({
     id, isDead: (): boolean => false, getMag: () => mag, isReloading: (): boolean => false,
-    getPosition: () => ({ x: i * 2, y: 0, z: 4 }), getYaw: () => 0, hasDirectSight: () => kind === "contact",
+    getPosition: () => ({ x: i * 2, y: 0, z: 4 }), getYaw: () => 0, hasDirectSight: () => kind === "contact" || (i === 1 && (kind === "lost" || kind === "down")),
   }));
   const events: { cue: SquadCue; duration: number; sourceId: string; pan: number }[] = [];
   const audio = {
@@ -172,4 +172,40 @@ test("a dead, separated, obstructed or distracted speaker cannot deliver a stale
     dispatch(after + 1.2);
     assert.equal(events.length, 1, cause);
   }
+});
+
+test("a spotter answers a lost sighting or fallen teammate only while the player remains visible", () => {
+  for (const [kind, reply] of [["lost", "eyesOn"], ["down", "fire"]] as const) {
+    const live = exchange(kind);
+    live.dispatch(live.after);
+    assert.deepEqual(live.events.map(e => e.cue), [kind, reply]);
+    const blocked = exchange(kind);
+    blocked.actors[1]!.hasDirectSight = () => false;
+    blocked.dispatch(blocked.after);
+    assert.deepEqual(blocked.events.map(e => e.cue), [kind]);
+  }
+  const hit = exchange("pressure", "enemy_ghost");
+  hit.dispatch(hit.after);
+  assert.deepEqual(hit.events.map(e => e.cue), ["pressure", "covering"]);
+});
+
+test("real shots can pass either ear but a damaging shot never adds a flyby", () => {
+  const sides = new Set<number>();
+  let hits = 0;
+  for (const seed of [3, 6, 9, 12]) {
+    const bot = new EnemyController("a", "a", -1, 14, seed);
+    const { manager, events } = setup(bot);
+    for (let i = 0; i < 420; i++) {
+      events.length = 0;
+      manager.update(1 / 60, { x: 0, y: 0, z: 0 }, 100, world);
+      const pass = events.find(e => e.kind === "shot")?.options.pass;
+      if (manager.getPlayerHealthDelta() > 0) {
+        hits++;
+        assert.equal(pass, undefined);
+      }
+      if (pass) sides.add(Math.sign(pass.pan));
+    }
+  }
+  assert.ok(hits > 0);
+  assert.deepEqual([...sides].sort(), [-1, 1]);
 });

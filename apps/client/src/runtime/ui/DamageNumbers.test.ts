@@ -30,7 +30,7 @@ function withFakeDom<T>(run: () => T): T {
   const previousDocument = globalRef.document;
   const previousWindow = globalRef.window;
   globalRef.document = { createElement: () => createFakeElement() };
-  globalRef.window = { innerHeight: 900 };
+  globalRef.window = { innerHeight: 900, innerWidth: 1600 };
   try {
     return run();
   } finally {
@@ -94,5 +94,24 @@ test("every hit spawns its own number; the spawn frame holds the full punch, whi
     close(numbers.getSnapshot()[1]!.scale, 1.25);
     numbers.update(0.08);
     close(numbers.getSnapshot()[1]!.scale, 1.0);
+  });
+});
+
+test("rapid hits keep separate numbers without covering the center marker", () => {
+  withFakeDom(() => {
+    const numbers = new DamageNumbers(createFakeElement() as unknown as HTMLElement);
+    const camera = createCamera();
+    for (let i = 0; i < 4; i++) {
+      numbers.spawn(HIT, camera, 25, false);
+      numbers.update(.08);
+    }
+    const entries = numbers["entries"];
+    assert.equal(entries.length, 4);
+    for (const [index, entry] of entries.entries()) {
+      assert.ok(Math.abs(entry.startX - 50) * 16 >= 58);
+      for (const other of entries.slice(index + 1)) {
+        assert.ok(other.startX !== entry.startX || Math.abs(entry.currentY - other.currentY) >= 23);
+      }
+    }
   });
 });

@@ -27,15 +27,15 @@ import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
  *   second geometry pass and no per-frame visibility traversal. Normals come
  *   from that depth at full resolution. Foliage cut-outs, double-sided cloth
  *   and decals occlude exactly as they are drawn.
- * - The horizon search and denoise run at `aoPixelRatio` (the CSS-pixel grid on
- *   Retina screens). A depth-aware upsample keeps silhouettes sharp: each
+ * - The horizon search and denoise run at `aoPixelRatio` (at most the CSS grid,
+ *   half that under sustained load). A depth-aware upsample keeps silhouettes sharp: each
  *   full-resolution pixel only takes occlusion from low-resolution samples on
  *   its own surface.
  * - A separable 5x5 depth-aware blur replaces the stock Poisson denoise.
  * - Composite and upsample happen in one pass that writes the shaded frame into
  *   the composer's write buffer, which replaces the stock copy + blend pair.
  *
- * The composer's two render targets must carry depth textures (see
+ * The composer's world target must carry a depth texture (see
  * `attachComposerDepth`).
  */
 export class SceneDepthGtaoPass extends GTAOPass {
@@ -59,7 +59,7 @@ export class SceneDepthGtaoPass extends GTAOPass {
     // G-buffer. Keep it (the base class dereferences it) but at one texel.
     (this as unknown as { normalRenderTarget: WebGLRenderTarget }).normalRenderTarget.setSize(1, 1);
     // Normals from depth (NORMAL_VECTOR_TYPE 0), no G-buffer render. The real
-    // depth texture is bound per frame, since the composer ping-pongs targets.
+    // depth texture is supplied by the composer's world target.
     this.setGBuffer(new DepthTexture(1, 1), undefined);
     // GTAO rotates its horizon slices with a 5x5 magic-square pattern, so a
     // 5x5 average on one surface cancels the pattern exactly. Run separably and

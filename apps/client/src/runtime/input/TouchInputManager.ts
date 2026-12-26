@@ -70,6 +70,7 @@ export class TouchInputManager {
   lookDeltaX = 0;
   lookDeltaY = 0;
   fireHeld = false;
+  firePressed = false;
   jumpQueued = false;
   reloadQueued = false;
   crouchHeld = false;
@@ -154,6 +155,7 @@ export class TouchInputManager {
 
   /** Zero out per-frame accumulators after Game has consumed them. */
   consumeFrame(): void {
+    this.firePressed = false;
     this.lookDeltaX = 0;
     this.lookDeltaY = 0;
     this.jumpQueued = false;
@@ -173,6 +175,7 @@ export class TouchInputManager {
     this.lookDeltaX = 0;
     this.lookDeltaY = 0;
     this.fireHeld = false;
+    this.firePressed = false;
     this.jumpQueued = false;
     this.reloadQueued = false;
     this.crouchHeld = false;
@@ -308,6 +311,7 @@ export class TouchInputManager {
       // Button release
       const role = this.buttonTouchIds.get(id);
       if (role) {
+        if (role === "fire" && e.type === "touchcancel") this.firePressed = false;
         this.buttonTouchIds.delete(id);
         this.applyButtonUp(role);
         handled = true;
@@ -337,6 +341,7 @@ export class TouchInputManager {
     switch (role) {
       case "fire":
         this.fireHeld = true;
+        this.firePressed = true;
         break;
       case "jump":
         this.jumpQueued = true;

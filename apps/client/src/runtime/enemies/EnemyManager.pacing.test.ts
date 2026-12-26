@@ -42,6 +42,27 @@ function advance(manager: EnemyManager, seconds: number, pos = start) {
   return manager.getDebugSnapshot();
 }
 
+test("the same raider's name becomes brighter as it moves out of cover", () => {
+  const manager = wave();
+  const camera = new PerspectiveCamera(70, 16 / 9, .1, 100);
+  camera.position.set(28, 1.6, 16);
+  const enemy = manager["controllers"][0]!;
+  const visual = manager["visuals"][0]!;
+  for (const other of manager["controllers"].slice(1)) manager.applyDamageToEnemy(other.id, 100);
+  const opacity = (x: number, z: number) => {
+    enemy.reset(x, z, 3);
+    visual.update(x, 0, z, 0, true);
+    camera.lookAt(x, 1.6, z);
+    manager.layoutNameplates(camera, 630);
+    assert.equal(visual.nameSprite.nameVisible, true);
+    return visual.nameSprite.material.opacity;
+  };
+  const behind = opacity(40, 26);
+  assert.ok(behind > 0 && behind < 1);
+  assert.equal(opacity(28, 21), 1);
+  assert.equal(opacity(40, 26), behind);
+});
+
 test("overlapping names through cover keep distinct Vs, and the nearest name wins", () => {
   const manager = wave();
   const camera = new PerspectiveCamera(70, 16 / 9, 0.1, 100);
@@ -273,4 +294,93 @@ test("respawns rotate names and retire old textures without changing raider IDs"
   manager.eliminateAllForDebug();
   advance(manager, .1);
   assert.deepEqual(feed.sort(), next.map(e => e.name).sort());
+});
+
+test("Bullet Time slows enemy movement and fire while wave time stays at normal speed", () => {
+  function simulate(slow: boolean) {
+    const manager = wave();
+    const enemies = manager["controllers"];
+    const spawn = enemies[0]!.getPosition();
+    const player = { ...spawn, z: spawn.z - 1.5 };
+    const initial = enemies.map(enemy => ({...enemy.getPosition()}));
+    const distances = enemies.map(() => 0);
+    for (let i = 0; i < 90; i++) {
+      manager.update(1/30, player, 100, world, undefined, undefined, slow);
+      for (const [index, enemy] of enemies.entries()) {
+        const p = enemy.getPosition();
+        const prev = initial[index]!;
+        distances[index]! += Math.hypot(p.x - prev.x, p.z - prev.z);
+        Object.assign(prev, p);
+      }
+    }
+    assert.ok(Math.abs(manager.getWaveElapsedS() - 3) < .00001);
+    return { distance: distances.reduce((a,b) => a+b), ammo: enemies[0]!.getMag() };
+  }
+  const normal = simulate(false);
+  const slow = simulate(true);
+  assert.ok(slow.distance > 0 && slow.distance < normal.distance * .65, JSON.stringify({normal, slow}));
+  assert.ok(slow.ammo > normal.ammo, JSON.stringify({normal, slow}));
+});
+
+test("only a witness steps off a fallen teammate's line, without inventing player intel", () => {
+  const manager = wave();
+  manager.suppressPlayerIntelForDebug(5_000);
+  const [ally, witness, other] = manager["controllers"];
+  ally!.reset(28, 8, 1);
+  witness!.reset(28, 10, 2);
+  other!.reset(30, 10, 3);
+  other!.canSeeTarget = () => false;
+  advance(manager, .1);
+  manager.applyDamageToEnemy(ally!.id, 100);
+  const response = advance(manager, 1/30);
+  const dodge = response.enemies.find(e => e.id === witness!.id)!;
+  assert.equal(dodge.debugReason, "break from casualty");
+  assert.ok(dodge.movePoint && Math.abs(dodge.movePoint.x - dodge.position.x) > 1);
+  assert.notEqual(response.enemies.find(e => e.id === other!.id)!.debugReason, dodge.debugReason);
+  assert.equal(response.lastSeenPlayer, null);
+  assert.equal(response.lastHeardPlayer, null);
+  const held = advance(manager, .3).enemies.find(e => e.id === witness!.id)!;
+  assert.deepEqual(held.movePoint, dodge.movePoint);
+  assert.notEqual(advance(manager, 1.2).enemies.find(e => e.id === witness!.id)!.debugReason, dodge.debugReason);
+});
+
+test("the last survivor abandons the squad route on the next tick and follows local clues", () => {
+  const manager = wave();
+  const [last, partner, ...others] = manager["controllers"];
+  for (const other of others) manager.applyDamageToEnemy(other.id, 100);
+  advance(manager, .2);
+  const old = manager["squadTaskByEnemyId"].get(last!.id);
+  assert.ok(old);
+  manager["nextPlanAtSByEnemyId"].set(last!.id, 1);
+  partner!.reset(28, 7, 1);
+  manager.applyDamageToEnemy(partner!.id, 100);
+  const p = last!.getPosition();
+  manager.reportPlayerGunshot({ ...p, z: p.z - 5 });
+  const state = advance(manager, 1/30);
+  assert.equal(state.aliveCount, 1);
+  assert.equal(state.squadTasks.length, 0);
+  assert.equal(state.lastHeardPlayer?.source, "gunshot");
+  assert.equal(state.enemies[0]!.focusPoint?.z, state.lastHeardPlayer?.z);
+  assert.ok(!state.enemies[0]!.directSight);
+});
+
+test("a fresh clue behind the last raider cuts out a needless round trip on the same street", () => {
+  const manager = wave();
+  const [last, ...others] = manager["controllers"];
+  for (const other of others) manager.applyDamageToEnemy(other.id, 100);
+  const graph = manager["tacticalGraph"]!;
+  const origin = graph.nodeById.get("zone:FOUNTAIN_COURT")!;
+  const goal = graph.nodeById.get("zone:COVERED_SOUK")!;
+  last!.reset(origin.x, origin.z, 1);
+  const tick = () => manager.update(1/30, start, 0, world);
+  manager.reportPlayerGunshot(goal);
+  for (let i = 0; i < 21; i++) tick();
+  const approaching = last!.getPosition().x;
+  assert.ok(approaching > origin.x + 1 && approaching < goal.x - 2);
+  manager.reportPlayerGunshot(origin);
+  for (let i = 0; i < 6; i++) tick();
+  assert.deepEqual(last!.getDebugSnapshot().movePoint, { x: origin.x, z: origin.z });
+  // Let acceleration brake the outward stride before it reverses.
+  for (let i = 0; i < 18; i++) tick();
+  assert.ok(last!.getPosition().x < approaching, "turn before the far waypoint");
 });

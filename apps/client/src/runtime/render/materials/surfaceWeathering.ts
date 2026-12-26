@@ -149,7 +149,12 @@ const NORMAL_BODY = /* glsl */ `
     r8DetailFrame(vR8World, dn0, duv, dt, db);
     vec3 dn = texture2D(uR8DetailNormal, duv / uR8DetailTile).xyz * 2.0 - 1.0;
     vec3 perturb = (viewMatrix * vec4(dt * dn.x + db * dn.y, 0.0)).xyz;
-    normal = normalize(normal + perturb * uR8DetailNormalStrength * fade);
+    // Use the same mineral sample for the close-up relief and broken
+    // highlights. Keep the distant finish quiet and timber grain intact.
+    float nearGrain = (1.0 - smoothstep(1.5, 6.5, length(vViewPosition))) * uR8DetailNormalStrength;
+    float slope = min(1., dot(dn.xy, dn.xy) * 5.);
+    roughnessFactor = clamp(roughnessFactor + nearGrain * (slope - .28) * .36, .04, 1.);
+    normal = normalize(normal + perturb * (uR8DetailNormalStrength + nearGrain * .27) * fade);
   }
 }`;
 
@@ -387,7 +392,7 @@ function patchMaterial(
       .replace("#include <color_fragment>", `#include <color_fragment>${FRAGMENT_BODY}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${NORMAL_BODY}`);
   };
-  material.customProgramCacheKey = () => `${previousKey}|bazaar-weathering-v4|${indirectLight?.fragment ?? ""}`;
+  material.customProgramCacheKey = () => `${previousKey}|bazaar-weathering-v5|${indirectLight?.fragment ?? ""}`;
   material.userData.r8Weathering = cls;
   material.needsUpdate = true;
 }

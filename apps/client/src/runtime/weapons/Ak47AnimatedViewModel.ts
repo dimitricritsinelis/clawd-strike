@@ -1,3 +1,5 @@
+import { AK47_MODEL_URL } from "../assetManifests";
+import { loadSceneModel } from "../render/sceneDelivery";
 import {
   AdditiveBlending, AmbientLight, AnimationMixer, CanvasTexture, Color,
   DirectionalLight, Group, HemisphereLight, LatheGeometry,
@@ -25,7 +27,7 @@ export type WeaponViewModel = {
   load: () => Promise<void>;
   setAspect: (aspect: number) => void;
   setFrameInput: (speedMps: number, grounded: boolean, mouseDeltaX: number, mouseDeltaY: number,
-    rightMps?: number, forwardMps?: number) => void;
+    rightMps?: number, forwardMps?: number, verticalMps?: number) => void;
   updateFromMainCamera: (mainCamera: PerspectiveCamera, deltaSeconds: number) => void;
   getAlignmentSnapshot: () => WeaponAlignmentSnapshot;
   dispose: () => void;
@@ -33,7 +35,9 @@ export type WeaponViewModel = {
   triggerShotFx: (event?: Ak47MotionShot) => void;
   /** PlayerGait reports the expected interval in seconds at each footfall. */
   onFootstep?: (intervalS: number) => void;
+  onLanding?: (impactMps: number) => void;
   setAmmoState?: (ammo: Ak47AmmoSnapshot) => void;
+  setBloodlust?: (active: boolean) => void;
   setEnvironment?: (environment: Texture | null) => void;
   /** World light at the eye; null keeps the neutral studio rig (flat preset). */
   setWorldLighting?: (lighting: ViewModelLighting | null) => void;
@@ -225,6 +229,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private readonly weaponRoot = new Group();
   private readonly modelRoot = new Group();
   private readonly motion = new Ak47Motion();
+  private readonly reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)");
   private readonly rng = new DeterministicRng(0x47f1a5);
   private readonly alignment: WeaponAlignmentSnapshot = { loaded: false, dot: -1, angleDeg: 180 };
   private readonly flashTextures = Array.from({ length: FLASH_VARIANTS }, (_, i) => flashTexture(i));
@@ -263,6 +268,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private readonly key = new DirectionalLight(0xffeedc, 1.8);
   private readonly fill = new DirectionalLight(0xfff1dc, .35);
   private readonly edge = new DirectionalLight(0xe3eeff, 0);
+  private bloodlust = false;
   private readonly bounce = new Color(0xfff1de);
   private readonly skylight = new Color(0xdbeaff);
   private readonly hemi = new HemisphereLight(0xf2eee6, 0x554d43, .7);
@@ -295,6 +301,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private speed = 0;
   private rightMps = 0;
   private forwardMps = 0;
+  private verticalMps = 0;
   private grounded = true;
   private flashAge = 1;
   private flashStrength = 0;
@@ -336,8 +343,10 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.flashCore.renderOrder = 1;
     this.flashPlume.position.x = .08;
     this.flashGlow.position.x = .05;
-    this.flashLight.position.x = .12;
-    this.flash.add(this.flashGlow, this.flashPlume, this.flashCore, this.flashLight);
+    // Keep the light in the rig at zero intensity between shots. Hiding it
+    // with the flame would recompile the rifle and glove shaders on first fire.
+    this.flashLight.position.x = .12 * FLASH_SIZE;
+    this.flash.add(this.flashGlow, this.flashPlume, this.flashCore);
     // The key follows the world sun in scene space (the camera sits at the origin with the
     // player's orientation), so the rifle is lit from where the map is lit.
     this.key.position.set(-.6, 1.5, .8);
@@ -370,7 +379,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
 
   load(): Promise<void> {
     if (this.loadPromise) return this.loadPromise;
-    this.loadPromise = new GLTFLoader().loadAsync("/assets/models/weapons/ak47-next/ak47.glb").then((gltf) => {
+    this.loadPromise = loadSceneModel(new GLTFLoader(), AK47_MODEL_URL).then((gltf) => {
       this.model = gltf.scene;
       if (this.disposed) { this.disposeModel(); return; }
       this.muzzle = gltf.scene.getObjectByName("MuzzleSocket") ?? null;
@@ -406,7 +415,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
         }
       });
       applyFirstPersonFinish(gltf.scene);
-      this.muzzle.add(this.flash);
+      this.muzzle.add(this.flash, this.flashLight);
       this.mixer = new AnimationMixer(gltf.scene);
       this.idleAction = this.mixer.clipAction(idle);
       this.idleAction.play().paused = true;
@@ -466,10 +475,11 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   }
 
   setFrameInput(speedMps: number, grounded: boolean, mouseDeltaX: number, mouseDeltaY: number,
-    rightMps = 0, forwardMps = 0): void {
+    rightMps = 0, forwardMps = 0, verticalMps = 0): void {
     this.speed = speedMps;
     this.rightMps = rightMps;
     this.forwardMps = forwardMps;
+    this.verticalMps = verticalMps;
     this.grounded = grounded;
     this.lookDeltaX = mouseDeltaX;
     this.lookDeltaY = mouseDeltaY;
@@ -567,6 +577,10 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.motion.onFootstep(intervalS);
   }
 
+  onLanding(impactMps: number): void {
+    this.motion.onLanding(impactMps);
+  }
+
   triggerShotFx(event?: Ak47MotionShot): void {
     if (!this.alignment.loaded) return;
     this.motion.shot(event);
@@ -612,10 +626,11 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   updateFromMainCamera(mainCamera: PerspectiveCamera, deltaSeconds: number): void {
     const dt = Number.isFinite(deltaSeconds) ? Math.max(0, Math.min(.1, deltaSeconds)) : 0;
     // Intentional look input excludes gameplay recoil and camera shake.
+    this.motion.reducedMotion = this.reducedMotion && this.reducedMotion.matches;
     this.motion.update(dt, this.speed, this.grounded,
       dt > 0 ? -this.lookDeltaX * .002 / dt : 0,
       dt > 0 ? -this.lookDeltaY * .002 / dt : 0,
-      this.rightMps, this.forwardMps);
+      this.rightMps, this.forwardMps, this.verticalMps);
     this.lookDeltaX = this.lookDeltaY = 0;
     this.viewModelCamera.quaternion.copy(mainCamera.quaternion);
     // Casings and smoke stay where they were thrown while the player moves.
@@ -687,6 +702,13 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.alignment.angleDeg = Math.acos(this.alignment.dot) * RAD_TO_DEG;
   }
 
+  setBloodlust(active: boolean): void {
+    if (this.bloodlust === active) return;
+    this.bloodlust = active;
+    // Reuse the grazing light so the metal catches violet without another pass.
+    this.edge.color.setHex(active ? 0xbb55ff : 0xe3eeff);
+  }
+
   private updateLighting(dt: number): void {
     if (!this.worldLit) return;
     // Ease between sun and shade so crossing a shadow edge does not pop.
@@ -703,7 +725,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     // in shade so the silhouette survives a dark wall.
     this.fill.color.copy(this.bounce).lerp(this.hemi.groundColor, .24);
     this.fill.intensity = .55 + .55 * lit;
-    this.edge.intensity = .44 + .22 * lit;
+    this.edge.intensity = this.bloodlust ? 3.1 + 1.5 * lit : .44 + .22 * lit;
     this.key.position.copy(this.lighting.sunDirection).multiplyScalar(2);
     this.key.target.position.set(0, 0, 0);
     this.key.target.updateMatrixWorld();
@@ -713,6 +735,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
 
   reset(): void {
     this.motion.reset();
+    this.speed = this.rightMps = this.forwardMps = this.verticalMps = 0;
+    this.grounded = true;
     this.rng.reset();
     this.mixer?.stopAllAction();
     this.idleAction?.reset().play();
@@ -744,6 +768,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
 
   private disposeModel(): void {
     this.flash.removeFromParent();
+    this.flashLight.removeFromParent();
     const textures = new Set<Texture>();
     const materials = new Set<MeshStandardMaterial>();
     this.model?.traverse((object) => {

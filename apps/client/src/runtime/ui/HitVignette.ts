@@ -3,8 +3,12 @@ import { createEdgeVignetteLayer } from "./EdgeVignette";
 const HIT_COLOR_RGB = "180, 0, 0";
 const HIT_LAYER_MID_ALPHA = 0.18;
 const HIT_LAYER_OUTER_ALPHA = 0.84;
+const ARC_DURATION_S = .68;
 
 export class HitVignette {
+  private readonly arcs = Array.from({ length: 3 }, () => ({
+    el: document.createElement("div"), bearing: 0, remaining: 0,
+  }));
   private readonly hitLayer: HTMLDivElement;   // flash layer — triggered on damage
   private readonly lowHpLayer: HTMLDivElement; // persistent layer — danger signal at low HP
 
@@ -29,6 +33,22 @@ export class HitVignette {
     this.lowHpLayer.style.transition = "opacity 0.5s ease-out";
 
     mountEl.append(this.lowHpLayer, this.hitLayer);
+    for (const { el } of this.arcs) {
+      el.className = "combat-hud hud-incoming";
+      el.hidden = true;
+      el.setAttribute("aria-hidden", "true");
+      mountEl.append(el);
+    }
+  }
+
+  indicate(bearing: number, kind: "damage" | "shield" | "break" | "god" = "damage"): void {
+    // Merge repeated rounds from the same side, even across the ±π seam.
+    const arc = this.arcs.find(a => a.remaining > 0 && Math.cos(a.bearing - bearing) > .88)
+      ?? this.arcs.reduce((a, b) => a.remaining <= b.remaining ? a : b);
+    arc.bearing = bearing;
+    arc.remaining = ARC_DURATION_S;
+    arc.el.dataset.hit = kind;
+    arc.el.hidden = false;
   }
 
   /**
@@ -56,7 +76,18 @@ export class HitVignette {
     }
   }
 
-  update(deltaSeconds: number): void {
+  update(deltaSeconds: number, cameraYaw = 0): void {
+    for (const arc of this.arcs) {
+      if (arc.remaining <= 0) continue;
+      arc.remaining -= deltaSeconds;
+      arc.el.hidden = arc.remaining <= 0;
+      arc.el.style.rotate = (arc.bearing + cameraYaw) + "rad";
+      arc.el.style.opacity = String(Math.min(1, Math.max(0, arc.remaining) / .42));
+      if (arc.el.dataset.hit !== "damage") {
+        const progress = 1 - arc.remaining / ARC_DURATION_S;
+        arc.el.style.setProperty("--ripple", (1 + .78 * progress).toFixed(2));
+      }
+    }
     if (this.timerS <= 0) {
       if (this.hitLayer.style.opacity !== "0") {
         this.hitLayer.style.opacity = "0";
@@ -70,6 +101,10 @@ export class HitVignette {
   }
 
   clear(): void {
+    for (const arc of this.arcs) {
+      arc.el.hidden = true;
+      arc.remaining = 0;
+    }
     this.timerS = 0;
     this.fadeDurationS = 0.4;
     this.peakOpacity = 1.0;
@@ -78,6 +113,7 @@ export class HitVignette {
   }
 
   dispose(): void {
+    for (const arc of this.arcs) arc.el.remove();
     this.hitLayer.remove();
     this.lowHpLayer.remove();
   }

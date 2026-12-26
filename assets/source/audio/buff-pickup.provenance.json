@@ -1,0 +1,11 @@
+{
+  "file": "apps/client/public/assets/audio/ui/buff-pickup.mp3",
+  "sha256": "e4b46f7954446b5739c766b85e4f92e9d1d6a2c7963f8cb259ec07d52cbac88c",
+  "bytes": 47036,
+  "master": "assets/source/audio/buff-pickup.wav",
+  "masterSha256": "5466f3f7173f683e5c4b23656404914bbbb57b0f941371e52969548b459b0552",
+  "author": "Original Clawd Strike sound design using OpenAI Sound.",
+  "licenseEvidence": "Original text-generated sound design for Clawd Strike. The reference was heard for direction only. No third-party audio was sampled.",
+  "format": "2.1 seconds, 48 kHz stereo. Master is 16-bit PCM.",
+  "processing": "Layered original OpenAI Sound recordings of charged air, electrical discharge, thunder and a collapsing force field. Staggered impacts, moving resonant delay, and a slowing stereo flutter. High-pass at 68 Hz, low-pass at 10.9 kHz. Matched to -16.7 LUFS and encoded with FFmpeg libmp3lame -q:a 2."
+}

@@ -25,10 +25,19 @@ Inspect options with `pnpm <command> -- --help` before selecting a target. For t
 | `db:validate-constraints` | Validates database constraints and updates their validation status. |
 | `ops:stats` | Reads protected stats using `BASE_URL` and a bearer token from `STATS_ADMIN_TOKEN`. |
 
+## Desktop performance
+
+Filter runtime logs for `[play-performance]` on `/api/performance` and compare equal time windows by deployment. Count `ready` lines by `preparation`, `submit` and `fps` separately. For example, the share waiting at least 10 seconds after submitting is the sum of the three largest `submit` buckets divided by all `ready` lines. Count `failed` lines by `stage`. A retry can succeed on the same page, so these counts can overlap.
+
+- Preparation starts when the game import begins and ends after graphics readiness, excluding later name entry. Submit measures a valid submission through lobby dismissal. Both use elapsed wall time, so a background tab during loading can inflate them.
+- FPS counts live WebGL submissions over five seconds of visible, active combat, excluding the countdown, pauses and intermissions. It measures submission cadence, not monitor refresh. A page exit or graphics loss before the sample completes records `fps=short`. Exclude these from FPS percentages.
+- The [client](../apps/client/src/runtime/bootstrap/playPerformance.ts) sends at most one combined success and one failure per page. Only desktop human menu launches on the [public origin](../apps/shared/playPerformance.ts) qualify. Local, preview, automated, agent, autostart, QA, diagnostic and graphics override visits are excluded, as are Do Not Track and Global Privacy Control opt-outs.
+- The [endpoint](../api/performance.ts) accepts only approved categories. Requests omit cookies and referrers. The game logs no player, device, URL, identifier or raw error. The host still handles ordinary network metadata. There is no database or custom analytics plan dependency. Logs follow host retention and are capped at 120 reports per minute per instance. Reports can be blocked, forged or lost, especially on early exits. Use them for trends only.
+
 ## From pull request to production
 
 1. On a PR, GitHub runs the [CI job](../.github/workflows/ci.yml) and Vercel builds a preview. The required GitHub check on `main` is `build`.
-2. After merge, GitHub runs the non-browser gates and Vercel builds the production candidate in parallel. CI skips Chromium installation and browser smoke only when a successful PR run tested the identical Git tree. Missing evidence or a changed tree triggers the full suite. Manual runs always run all gates. Vercel requires both `build` and `production-gameplay` before assigning the live domain.
+2. After merge, GitHub runs CI while Vercel builds the production candidate. CI always installs Chromium and runs `pnpm perf:check` against the built game. It skips the separate gameplay smoke suite only when a successful PR run tested the identical Git tree. Manual runs always run all gates. Vercel requires both `build` and `production-gameplay` before assigning the live domain.
 3. Vercel sends `vercel.deployment.ready` to GitHub. The [gameplay workflow](../.github/workflows/public-agent-smoke.yml) opens the candidate through the real menu, waits for a live player and fires. The check passes when the magazine count drops and the browser reports no errors. It also compares the served `skills.md` with the deployed commit. Vercel keeps serving the previous version until both required checks pass.
 4. After promotion, a half-hour [uptime check](../.github/workflows/uptime.yml) probes the homepage and leaderboard API. The daily and manual monitors repeat the same short gameplay check on the live URL. The PR browser suite covers death and restart. For map, animation or device-specific changes, run the additional [focused checks](development.md) before release.
 

@@ -1,10 +1,11 @@
 import { defineConfig } from "vite";
 import { createSharedChampionDevPlugin } from "../../server/highScoreVitePlugin";
+import { coplanarPlans } from "./scripts/coplanarPlansPlugin";
 import { sceneDelivery } from "./scripts/sceneDeliveryPlugin";
 import { mobileFacadeTextures } from "./scripts/mobileFacadeTextures";
 
 export default defineConfig({
-  plugins: [createSharedChampionDevPlugin(), mobileFacadeTextures(), sceneDelivery()],
+  plugins: [createSharedChampionDevPlugin(), mobileFacadeTextures(), sceneDelivery(), coplanarPlans()],
   server: {
     port: parseInt(process.env.PORT || "5174", 10),
     strictPort: true,

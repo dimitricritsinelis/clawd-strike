@@ -9,6 +9,7 @@ import {
   hashQaAssetRequestIds,
   plannedFloorMaterialIds,
   plannedPropModelIds,
+  plannedWallMaterialIds,
   preloadQaDirectTextures,
   qaDirectTextureRequestId,
   resolveQaAssetProfile,
@@ -145,6 +146,21 @@ test("QA asset plan is deterministic and sorts compiled dependencies", () => {
     first.hash,
     hashQaAssetRequestIds(first.profile, first.requiredLogicalRequestIds),
   );
+});
+
+test("gameplay loads legacy paving and decorative finishes when the map actually uses them", () => {
+  const map = fixtureMap();
+  const profile = map.blockout.facadeProfiles![0]!;
+  profile.materialSlots.accent = "ph_band_beige_001";
+  const qa = createQaAssetPlan(map, "cell-review");
+  assert.ok(qa.wallMaterialIds.includes("ph_band_beige_001"));
+  assert.ok(qa.floorMaterialIds.includes("red_sandstone_pavement"));
+  assert.ok(!plannedWallMaterialIds(map, null).includes("ph_band_beige_001"));
+  assert.ok(!plannedFloorMaterialIds(map, null).includes("red_sandstone_pavement"));
+  map.blockout.zones[0]!.floorMaterialId = "red_sandstone_pavement";
+  profile.materialSlots.trim = "ph_band_beige_001";
+  assert.ok(plannedFloorMaterialIds(map, null).includes("red_sandstone_pavement"));
+  assert.ok(plannedWallMaterialIds(map, null).includes("ph_band_beige_001"));
 });
 
 test("the shipped map plans only floor, wall, prop and direct-texture requests", () => {

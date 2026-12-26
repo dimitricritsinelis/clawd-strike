@@ -1,0 +1,293 @@
+import { MathUtils, Matrix4, Quaternion, Vector3, type Object3D } from "three";
+import { type FallGround, STEP, link } from "./RaiderRagdoll";
+
+const GRAVITY = 9.81;
+const EDGE_RADIUS = .082;
+const SIDE_RADIUS = .036;
+const RECEIVER = new Vector3(-.52, -.05, .008);
+const GRIP_TICKS = 7;
+// Stock, front sight and magazine in MuzzleSocket space. The receiver
+// extends farther on the ejection side, so its centre plane is 8 mm off-axis.
+const CONTACTS = [
+  new Vector3(-.962, -.03, .008),
+  new Vector3(-.018, -.03, .008),
+  new Vector3(-.45, -.197, .008),
+] as const;
+
+export type RifleBody = {
+  hips: Vector3; chest: Vector3; head: Vector3;
+  arms: readonly { shoulder: Vector3; elbow: Vector3; hand: Vector3 }[];
+  legs: readonly { hip: Vector3; knee: Vector3; foot: Vector3 }[];
+};
+
+type Ground = Pick<FallGround, "floor" | "constrain">;
+
+/** Keep both mounts on the chest through trigger-hand release. After that
+ * three distance-constrained contacts carry the rigid weapon independently. */
+export class RaiderRifleDrop {
+  private readonly muzzle;
+  private readonly gun;
+  private readonly mounts;
+  private readonly points = CONTACTS.map(local => ({
+    local, start: new Vector3(), kick: new Vector3(), p: new Vector3(), prev: new Vector3(), render: new Vector3(),
+  }));
+  private readonly edges = this.points.map((a, i) => {
+    const b = this.points[(i + 1) % 3]!;
+    return { a, b, length: a.local.distanceTo(b.local) };
+  });
+  private readonly pose = new Matrix4();
+  private readonly inverse = new Matrix4();
+  private readonly gunOffset = new Matrix4();
+  private readonly x = new Vector3();
+  private readonly y = new Vector3();
+  private readonly z = new Vector3();
+  private frame = -1;
+  private hasBody = false;
+  private previousMount: Matrix4 | undefined;
+  private readonly trigger = new Vector3(-.771, -.125, .045);
+  private readonly dip = new Quaternion();
+  private readonly recoil: number;
+  private readonly probe = new Vector3();
+  private readonly axis = new Vector3();
+  private readonly delta = new Vector3();
+  private readonly travel = new Vector3();
+  private readonly escape = new Vector3();
+
+  constructor(model: Object3D, private readonly velocity: Vector3, private readonly fallDirection: Vector3,
+    private readonly ground: Ground, private readonly releaseS: number) {
+    this.muzzle = model.getObjectByName("MuzzleSocket");
+    this.gun = model.getObjectByName("Raider_Rifle");
+    // A shoulder falling away from the stock stops supporting the barrel
+    // while the wrist is still carrying the grip.
+    const bore = this.x.set(1, 0, 0);
+    if (this.muzzle) bore.applyQuaternion(this.muzzle.getWorldQuaternion(this.dip));
+    this.recoil = MathUtils.smoothstep(-bore.dot(fallDirection), .4, .9);
+    const hand = model.getObjectByName("Hand_R");
+    if (hand && this.muzzle) this.muzzle.worldToLocal(hand.getWorldPosition(this.trigger));
+    this.mounts = [this.muzzle, this.gun].flatMap(node =>
+      node ? [{ node, position: node.position.clone(), rotation: node.quaternion.clone(), scale: node.scale.clone() }] : []);
+  }
+
+  /** Called on each joint step, even if this frame is never drawn. */
+  step(t: number, body: RifleBody): void {
+    this.hasBody = true;
+    if (t <= this.releaseS) {
+      this.frame = -1;
+      return;
+    }
+    // The release pose initializes the point velocities at the previous tick.
+    if (this.frame >= 0) {
+      this.advance(body);
+      this.frame++;
+    }
+  }
+
+  update(t: number): void {
+    const { muzzle, gun } = this;
+    if (!muzzle || !gun) return;
+    if (t <= this.releaseS) {
+      for (const { node, position, rotation, scale } of this.mounts) {
+        node.position.copy(position);
+        node.quaternion.copy(rotation);
+        node.scale.copy(scale);
+      }
+      if (this.hasBody) {
+        // After the forward hand lets go the weight of the barrel turns
+        // the rifle around the trigger hand for the remaining seven ticks.
+        const fraction = Math.min(1, Math.max(0, 1 + (t - this.releaseS) / (GRIP_TICKS * STEP)));
+        const dip = this.dip.setFromAxisAngle(this.z.set(0, 0, 1).applyQuaternion(muzzle.quaternion),
+          -(.165 + .158 * this.recoil) * fraction * fraction);
+        this.x.copy(this.trigger).applyQuaternion(muzzle.quaternion).add(muzzle.position);
+        for (const { node } of this.mounts) {
+          node.position.sub(this.x).applyQuaternion(dip).add(this.x);
+          node.quaternion.premultiply(dip);
+        }
+        if (Math.abs(t - this.releaseS + STEP) < 1e-6) {
+          muzzle.updateWorldMatrix(true, false);
+          this.previousMount = muzzle.matrixWorld.clone();
+        }
+      }
+      if (t < this.releaseS) return;
+    }
+    if (this.frame < 0) this.release(muzzle, gun);
+    // A standalone drop can skip directly to any sample. With a falling
+    // body the fixed-step loop has already accounted for each moving limb.
+    const sample = (t - this.releaseS) / STEP;
+    const frame = Math.ceil(sample - 1e-8);
+    if (this.frame < 0 || this.frame > frame) {
+      for (const point of this.points) {
+        point.p.copy(point.start);
+        point.prev.copy(point.start).sub(point.kick);
+      }
+      this.frame = 0;
+    }
+    if (!frame) return;
+    while (this.frame < frame) {
+      this.advance();
+      this.frame++;
+    }
+    // Reconstruct one rigid orientation for both the model and its socket.
+    const [stock, sight, magazine] = this.points;
+    for (const point of this.points) point.render.copy(point.p).lerp(point.prev, frame - sample);
+    this.x.subVectors(sight!.render, stock!.render).normalize();
+    this.y.subVectors(stock!.render, magazine!.render);
+    this.z.crossVectors(this.x, this.y).normalize();
+    this.y.crossVectors(this.z, this.x);
+    this.pose.makeBasis(this.x, this.y, this.z);
+    this.pose.setPosition(this.x.copy(CONTACTS[1]).applyMatrix4(this.pose).negate().add(sight!.render));
+    muzzle.parent!.updateWorldMatrix(true, false);
+    this.pose.premultiply(this.inverse.copy(muzzle.parent!.matrixWorld).invert());
+    this.pose.decompose(muzzle.position, muzzle.quaternion, muzzle.scale);
+    this.pose.multiply(this.gunOffset).decompose(gun.position, gun.quaternion, gun.scale);
+  }
+
+  private release(muzzle: Object3D, gun: Object3D): void {
+    muzzle.updateWorldMatrix(true, false);
+    gun.updateWorldMatrix(true, false);
+    this.gunOffset.copy(muzzle.matrixWorld).invert().multiply(gun.matrixWorld);
+    // Inherit the measured step of each contact relative to the receiver.
+    // Damp the aiming arm's abrupt turn, retaining the running velocity.
+    const center = RECEIVER.clone().applyMatrix4(muzzle.matrixWorld);
+    const drift = this.velocity.clone().clampLength(0, 4);
+    const last = this.previousMount;
+    const observed = last ? center.clone().sub(RECEIVER.clone().applyMatrix4(last)).divideScalar(STEP) : drift.clone();
+    const right = this.z.setFromMatrixColumn(muzzle.matrixWorld, 2);
+    const barrel = this.x.setFromMatrixColumn(muzzle.matrixWorld, 0);
+    const side = right.dot(this.fallDirection) > .45 ? -1 : 1;
+    drift.lerp(observed, .28).addScaledVector(right, .34 * side);
+    drift.y = Math.min(-.66, drift.y - .57) - .68 * this.recoil;
+    // When a forward stride catches, the arms swing down past the braced
+    // shoulder. Carry that last swing through release, clear of the hood.
+    const swing = MathUtils.smoothstep(this.velocity.dot(barrel), 1.6, 2.8);
+    drift.addScaledVector(this.velocity, .19 * swing);
+    drift.y -= 1.7 * swing;
+    // A forward fall across the stock sweeps the barrel across the body.
+    // Preserve the original lateral impulse on a pass parallel to the bore.
+    const sweep = MathUtils.smoothstep(barrel.dot(this.fallDirection), .3, .75)
+      * MathUtils.smoothstep(-right.dot(this.fallDirection), .05, .45);
+    // Set angular momentum toward a first contact on the sight. The final
+    // roll and skid depend on the measured spin and the actual surface.
+    const height = Math.max(.3, center.y - this.ground.floor(center));
+    const time = (Math.sqrt(drift.y ** 2 + 2 * GRAVITY * height) + drift.y) / GRAVITY;
+    const tilt = new Quaternion().setFromAxisAngle(this.y.set(0, 1, 0), Math.atan2(-barrel.z, barrel.x) - .4 * side + .86 * sweep)
+      .multiply(new Quaternion().setFromAxisAngle(this.z.set(0, 0, 1), -.43 + .66 * sweep - .15 * this.recoil))
+      .multiply(new Quaternion().setFromAxisAngle(this.x.set(1, 0, 0), 1.52 * side))
+      .multiply(new Quaternion().setFromRotationMatrix(muzzle.matrixWorld).invert());
+    const spin = new Quaternion().slerp(tilt, STEP / time);
+    for (const point of this.points) {
+      point.start.copy(point.local).applyMatrix4(muzzle.matrixWorld);
+      point.kick.copy(point.start).sub(center).applyQuaternion(spin).add(center).sub(point.start)
+        .addScaledVector(drift, STEP);
+      if (last) {
+        this.delta.copy(point.start).sub(this.probe.copy(point.local).applyMatrix4(last))
+          .addScaledVector(observed, -STEP).clampLength(0, .025);
+        point.kick.addScaledVector(this.delta, .15);
+      }
+    }
+  }
+
+  /** Project one anatomical sphere out of the stock-to-sight capsule.
+   * Move all contacts together to prevent adding a false angular impulse. */
+  private avoid(center: Vector3, radius: number): void {
+    const [stock, sight, magazine] = this.points;
+    const local = this.y.subVectors(center, this.travel);
+    this.axis.subVectors(sight!.p, stock!.p);
+    const distance = this.delta.subVectors(local, stock!.p).dot(this.axis);
+    const t = Math.max(0, Math.min(1, distance / Math.max(.0001, this.axis.lengthSq())));
+    this.delta.copy(stock!.p).addScaledVector(this.axis, t).sub(local);
+    this.axis.subVectors(magazine!.p, local);
+    if (this.axis.lengthSq() < this.delta.lengthSq()) this.delta.copy(this.axis);
+    const combined = radius + .083;
+    if (this.delta.lengthSq() >= combined * combined) return;
+    // Opposing normals can trap the rifle between the boots. Bias grounded
+    // contacts away from the hips so the rifle slides out past the toes.
+    const low = center.y - this.ground.floor(center) < .45;
+    if (low) this.delta.y = 0;
+    const d = this.delta.length();
+    if (d < 1e-6) return;
+    this.delta.divideScalar(d);
+    if (low && this.delta.dot(this.escape) < .4) this.delta.addScaledVector(this.escape, 1.2).normalize();
+    this.travel.addScaledVector(this.delta, Math.min(.048, combined - d));
+  }
+
+  private contactBody(body: RifleBody): void {
+    const opening = Math.min(1, this.frame / 12);
+    this.travel.set(0, 0, 0);
+    this.escape.lerpVectors(this.points[0]!.p, this.points[1]!.p, .5).sub(body.hips).setY(0).normalize();
+    this.avoid(body.hips, .235);
+    this.avoid(body.chest, .245);
+    this.avoid(body.head, .254);
+    for (const { shoulder, elbow, hand } of body.arms) {
+      this.avoid(shoulder, .11);
+      this.avoid(elbow, .13);
+      this.avoid(hand, .04 + .135 * opening);
+      this.avoid(this.probe.lerpVectors(shoulder, elbow, .5), .125);
+      this.avoid(this.probe.lerpVectors(elbow, hand, .5), .082);
+    }
+    for (const { hip, knee, foot } of body.legs) {
+      this.avoid(this.probe.lerpVectors(hip, knee, .5), .135);
+      this.avoid(knee, .13);
+      this.avoid(this.probe.lerpVectors(knee, foot, .5), .123);
+      this.avoid(foot, .26);
+    }
+    // Bound the correction as the grip opens. Shifting the preceding
+    // sample too preserves almost all of the existing flight velocity.
+    const limit = .024 + opening * .012;
+    this.travel.clampLength(0, limit);
+    for (const { p, prev } of this.points) {
+      p.add(this.travel);
+      prev.addScaledVector(this.travel, .985);
+    }
+  }
+
+  private advance(body?: RifleBody): void {
+    for (const { p, prev } of this.points) {
+      this.x.subVectors(p, prev);
+      prev.copy(p);
+      p.add(this.x);
+      p.y -= GRAVITY * STEP * STEP;
+    }
+    if (body) this.contactBody(body);
+    let contact = false;
+    let impact = false;
+    for (let iteration = 0; iteration < 4; iteration++) {
+      for (const { a, b, length } of this.edges) link(a.p, b.p, length, .5);
+      if (!contact && iteration !== 0) continue;
+      for (const { p, prev } of this.points) {
+        this.y.copy(p);
+        // Cover needs enough clearance for the butt plate and raised sight.
+        // Offset the sphere so its bottom still matches the thinner receiver.
+        p.y += EDGE_RADIUS - SIDE_RADIUS;
+        const hit = this.ground.constrain(p, EDGE_RADIUS);
+        p.y -= EDGE_RADIUS - SIDE_RADIUS;
+        if (!hit) continue;
+        contact = true;
+        this.x.subVectors(this.y, prev);
+        this.y.subVectors(p, this.y);
+        const depth = this.y.length();
+        if (depth < 1e-8) continue;
+        this.y.divideScalar(depth);
+        const incoming = Math.min(0, this.x.dot(this.y));
+        if (this.y.y < .7) {
+          // A wall should deflect the whole rifle. Pinning just the muzzle can
+          // turn a glancing hit into a cartwheel or fling a clipped stock.
+          for (const point of this.points) {
+            if (point.p !== p) point.p.addScaledVector(this.y, depth);
+            point.prev.addScaledVector(this.y, depth + 1.1 * incoming);
+          }
+          continue;
+        }
+        if (incoming < -.01) impact = true;
+        this.x.addScaledVector(this.y, -incoming).multiplyScalar(.62).addScaledVector(this.y, -.07 * incoming);
+        prev.subVectors(p, this.x);
+      }
+    }
+    // Resist the rotation induced by the first tip contact. A point mass
+    // on its own would lever the opposite end off the ground repeatedly.
+    if (impact) {
+      for (const { p, prev } of this.points) {
+        if (p.y > prev.y) prev.y += .8 * (p.y - prev.y);
+      }
+    }
+  }
+}

@@ -116,6 +116,8 @@ export function wallFrame(origin: Vector3, inward: Vec2): Matrix4 {
 export class Batches {
   private readonly parts = new Map<string, BufferGeometry[]>();
 
+  constructor(private readonly breezeTime?: { value: number }) {}
+
   add(key: string, g: BufferGeometry, matrix?: Matrix4): void {
     // Keep shared vertices on curves and woven panels. mergeGeometries
     // needs a consistent index convention across the entire draw.
@@ -126,7 +128,7 @@ export class Batches {
     }
     if (matrix) g.applyMatrix4(matrix);
     for (const name of Object.keys(g.attributes)) {
-      if (!["position", "normal", "uv", "color"].includes(name)) g.deleteAttribute(name);
+      if (!["position", "normal", "uv", "color", "breeze"].includes(name)) g.deleteAttribute(name);
     }
     if (!g.getAttribute("uv")) {
       const count = g.getAttribute("position").count;
@@ -160,6 +162,14 @@ export class Batches {
     for (const [key, list] of this.parts) {
       const material = materials[key];
       if (!material || list.length === 0) continue;
+      if (list.some(g => g.hasAttribute("breeze"))) {
+        for (const g of list) {
+          if (!g.hasAttribute("breeze")) {
+            g.setAttribute("breeze", new Float32BufferAttribute(new Float32Array(g.getAttribute("position").count * 4), 4));
+          }
+        }
+        if (this.breezeTime) applyBreeze(material, this.breezeTime);
+      }
       const merged = mergeGeometries(list, false);
       for (const g of list) g.dispose();
       if (!merged) throw new Error(`[r8-atmosphere] failed to merge ${key}`);
@@ -172,6 +182,33 @@ export class Batches {
       root.add(mesh);
     }
   }
+}
+
+// Baking the travel vector and phase into the existing draw keeps hinges
+// fixed and lets disconnected pieces of the same object move together.
+export function sway(g: BufferGeometry, write: (out: Float32BufferAttribute, i: number, x: number, y: number, z: number) => void): BufferGeometry {
+  const p = g.getAttribute("position");
+  const wind = new Float32BufferAttribute(new Float32Array(p.count * 4), 4);
+  for (let i = 0; i < p.count; i++) write(wind, i, p.getX(i), p.getY(i), p.getZ(i));
+  return g.setAttribute("breeze", wind);
+}
+
+function applyBreeze(material: MeshStandardMaterial, time: { value: number }): void {
+  const previous = material.onBeforeCompile;
+  const previousKey = material.customProgramCacheKey();
+  material.onBeforeCompile = (shader, renderer) => {
+    previous.call(material, shader, renderer);
+    shader.uniforms.uBreezeS = time;
+    // Project the weave in its rest pose to keep the fibres attached to the cloth.
+    shader.vertexShader = shader.vertexShader
+      .replace("vec4 wallWp = vec4(transformed, 1.0);", "vec4 wallWp = vec4(position, 1.0);")
+      .replace("#include <common>", "#include <common>\nattribute vec4 breeze;\nuniform float uBreezeS;")
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        float sway = .72 * sin(2.28 * uBreezeS - breeze.w)
+                   + .28 * sin(3.87 * uBreezeS - 1.62 * breeze.w);
+        transformed += breeze.xyz * (sway * smoothstep(0., .75, uBreezeS));`);
+  };
+  material.customProgramCacheKey = () => previousKey + "|street-breeze";
 }
 
 export function srgb(hex: string): Color {
@@ -264,7 +301,12 @@ function buildAwning(batches: Batches, a: Awning): void {
   cloth.setAttribute("position", new Float32BufferAttribute(positions, 3));
   cloth.setAttribute("color", new Float32BufferAttribute(colors, 3));
   cloth.computeVertexNormals();
-  batches.add("cloth", cloth, frame);
+  const phase = a.center[0] * .81 + a.center[1] * .57;
+  // Both bars and the two braced side edges stay fixed.
+  batches.add("cloth", sway(cloth, (out, i, x, _y, z) => {
+    const slack = Math.sin(Math.PI * z / a.depthM) * Math.cos(Math.PI * x / a.widthM);
+    out.setXYZW(i, 0, .021 * slack, 0, phase + x * 1.66 + z);
+  }), frame);
   // Valance with a scalloped hem.
   const top: Vector3[] = [];
   const bottom: Vector3[] = [];
@@ -276,10 +318,14 @@ function buildAwning(batches: Batches, a: Awning): void {
     top.push(new Vector3(x, y, a.depthM + 0.005));
     bottom.push(new Vector3(x, y - a.valanceM + scallop, a.depthM + 0.02));
   }
-  batches.tinted("cloth", ribbon(top, bottom), (stripe ?? base).clone().multiplyScalar(0.88), frame);
+  const skirt = (g: BufferGeometry) => sway(g, (out, i, x, y) => {
+    const bow = .14 * (a.frontZ - y) * Math.cos(Math.PI * x / a.widthM);
+    out.setXYZW(i, a.inward[0] * bow, 0, a.inward[1] * bow, phase + x * 1.66 + a.depthM);
+  });
+  batches.tinted("cloth", skirt(ribbon(top, bottom)), (stripe ?? base).clone().multiplyScalar(0.88), frame);
   const braid = bottom.map(p => p.clone().add(new Vector3(0, 0.041, 0.002)));
   const seam = bottom.map(p => p.clone().add(new Vector3(0, 0.019, 0.003)));
-  batches.tinted("cloth", ribbon(braid, seam), srgb("#e5bf7e"), frame);
+  batches.tinted("cloth", skirt(ribbon(braid, seam)), srgb("#e5bf7e"), frame);
   // A brace connects each wall plate directly to the load-bearing bar.
   batches.add("iron", box(a.widthM + 0.04, 0.035, 0.035, 0, a.frontZ, a.depthM), frame);
   batches.add("timber", box(a.widthM + 0.08, 0.09, 0.07, 0, a.topZ + 0.03, 0.035), frame);
@@ -323,6 +369,12 @@ function buildSpan(batches: Batches, s: Span): void {
   batches.add("cable", tube(rope, 0.008));
   const along = new Vector3().subVectors(b, a).setY(0).normalize();
   const side = new Vector3().crossVectors(along, UP).normalize();
+  const hanging = (g: BufferGeometry) => sway(g, (out, i, x, y, z) => {
+    const t = ((x - a.x) * along.x + (z - a.z) * along.z) / length;
+    const drop = a.y + (b.y - a.y) * t - s.sagM * 4 * t * (1 - t) - y;
+    const travel = Math.min(.084, Math.max(0, drop * .11));
+    out.setXYZW(i, side.x * travel, 0, side.z * travel, x * 1.48 + z * .93 + drop * .61);
+  });
   const ropeAt = (t: number): Vector3 => {
     const p = new Vector3().lerpVectors(a, b, t);
     p.y -= s.sagM * 4 * t * (1 - t);
@@ -337,7 +389,7 @@ function buildSpan(batches: Batches, s: Span): void {
       const p1 = ropeAt(t1);
       const tip = ropeAt(i / count).add(new Vector3(0, -s.dropM * rng.range(0.85, 1.05), 0)).addScaledVector(side, rng.range(-0.03, 0.03));
       const color = srgb(CLOTH_COLORS[rng.int(0, CLOTH_COLORS.length)]!);
-      batches.tinted("cloth", triangle(p0, p1, tip), color);
+      batches.tinted("cloth", hanging(triangle(p0, p1, tip)), color);
     }
     return;
   }
@@ -366,11 +418,11 @@ function buildSpan(batches: Batches, s: Span): void {
     if (banners) {
       const stitch = (t: number) => top.map((p,i) => p.clone().lerp(bottom[i]!, t));
       const neck = stitch(0.07), hem = stitch(0.83), trim = stitch(0.89);
-      batches.tinted("cloth", ribbon(top, neck), color.clone().multiplyScalar(0.61));
-      batches.tinted("cloth", ribbon(neck, hem), color);
-      batches.tinted("cloth", ribbon(hem, trim), srgb("#f3d192"));
-      batches.tinted("cloth", ribbon(trim, bottom), color.clone().multiplyScalar(0.81));
-    } else batches.tinted("cloth", ribbon(top, bottom), color);
+      batches.tinted("cloth", hanging(ribbon(top, neck)), color.clone().multiplyScalar(0.61));
+      batches.tinted("cloth", hanging(ribbon(neck, hem)), color);
+      batches.tinted("cloth", hanging(ribbon(hem, trim)), srgb("#f3d192"));
+      batches.tinted("cloth", hanging(ribbon(trim, bottom)), color.clone().multiplyScalar(0.81));
+    } else batches.tinted("cloth", hanging(ribbon(top, bottom)), color);
     t = t1 + (banners ? rng.range(0.04, 0.12) : rng.range(0.03, 0.1));
   }
 }
@@ -682,10 +734,14 @@ function atmosphereMaterialFactory(wallMaterials: WallMaterialLibrary | null, qu
   return { std, packed };
 }
 
+function wovenCloth({ packed }: AtmosphereMaterialFactory): MeshStandardMaterial {
+  return packed("ph_hessian_230", "r8_awning_cloth", "#ffffff", { tint: "#ffffff", gain: 2.4, tileScale: 2.2, side: DoubleSide });
+}
+
 function materialSet(wallMaterials: WallMaterialLibrary | null, quality: WallTextureQuality, floorTopY: number): Record<string, MeshStandardMaterial> {
   const { std, packed } = atmosphereMaterialFactory(wallMaterials, quality, floorTopY);
   return {
-    cloth: packed("ph_hessian_230", "r8_awning_cloth", "#ffffff", { tint: "#ffffff", gain: 2.4, tileScale: 2.2, side: DoubleSide }),
+    cloth: wovenCloth({ std, packed }),
     iron: packed("ph_rusty_metal_02", "r8_dark_iron", "#2e2924", { tint: "#6d6258", tileScale: 0.35, roughness: 0.75, metalness: 0.4 }),
     cable: std("r8_cable_iron", "#1c1916", 0.8, 0.1),
     appliance: packed("ph_painted_metal_shutter", "r8_appliance_metal", "#b3a88f", { tint: "#d6ccb4", tileScale: 0.4, roughness: 0.62 }),
@@ -722,6 +778,7 @@ export type BuildStreetAtmosphereOptions = {
   floorTopY: number;
   data?: StreetAtmosphere;
   circuit?: boolean;
+  breezeTime?: { value: number } | undefined;
 };
 
 // The new cover pieces remain visible on the untextured touch profile.
@@ -739,7 +796,7 @@ export function* buildStreetAtmosphereSteps(options: BuildStreetAtmosphereOption
   const data = options.data ?? dressDistricts(STREET_ATMOSPHERE);
   const root = new Group();
   root.name = "r8-atmosphere";
-  const batches = new Batches();
+  const batches = new Batches(options.breezeTime);
   for (const a of data.awnings) buildAwning(batches, a);
   yield;
   for (const s of data.spans) buildSpan(batches, s);
@@ -751,16 +808,17 @@ export function* buildStreetAtmosphereSteps(options: BuildStreetAtmosphereOption
   for (const c of data.clutter) if (!c.model) buildClutterProcedural(batches, c);
   yield;
   const materials = materialSet(options.wallMaterials, options.wallQuality, options.floorTopY);
+  const factory = atmosphereMaterialFactory(options.wallMaterials, options.wallQuality, options.floorTopY);
   if (!options.data) {
     buildCourtShade(batches);
     yield;
-    yield* buildDistrictSteps(root, atmosphereMaterialFactory(options.wallMaterials, options.wallQuality, options.floorTopY), materials["cloth"]!, options.circuit ? "all" : "original");
+    yield* buildDistrictSteps(root, factory, wovenCloth(factory), options.circuit ? "all" : "original");
   }
   batches.build(root, materials, new Set(["cloth", "appliance", "metalBox", "tank", "roomPlaster", "roomTrim", "panel", "dish", "iron", "brick", "concrete", "timber", "void"]));
 
   yield;
   if (data.market) {
-    root.add(yield* buildMarketDressingSteps(data.market, atmosphereMaterialFactory(options.wallMaterials, options.wallQuality, options.floorTopY)));
+    root.add(yield* buildMarketDressingSteps(data.market, factory, options.breezeTime));
   }
 
   yield;
