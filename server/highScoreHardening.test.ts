@@ -6,6 +6,7 @@ import { handleSharedChampionRunFinishRequest } from "./highScoreRunApi.js";
 import {
   MAX_HEADSHOTS_PER_WAVE_ENTRIES,
   normalizeSharedChampionRunSummary,
+  validateSharedChampionRunSummary,
 } from "../apps/shared/highScore.js";
 import type { SharedChampionAuditEvent, SharedChampionStore } from "./highScoreStoreImpl.js";
 
@@ -150,6 +151,23 @@ test("a normal run summary still normalizes unchanged", () => {
   assert.ok(normalized);
   assert.deepEqual(normalized.headshotsPerWave, [0]);
   assert.equal(normalized.kills, 1);
+});
+
+test("multi-kill credit requires a hit, stays in one wave and cannot add headshots", () => {
+  const clear = { ...validSummary(), kills: 10, extraKills: 9, finalScore: 50 };
+  assert.equal(validateSharedChampionRunSummary(clear, 1_000).ok, true);
+  for (const forged of [
+    { ...clear, extraKills: 0 },
+    { ...clear, extraKills: 10, shotsFired: 0, shotsHit: 0, accuracy: 0 },
+    { ...clear, extraKills: 10, kills: 11, headshotsPerWave: [0, 0], finalScore: 57 },
+    { ...clear, headshots: 2, headshotsPerWave: [2], finalScore: 60 },
+    { ...clear, kills: 11, headshots: 2, headshotsPerWave: [2, 0], shotsFired: 2, shotsHit: 2, finalScore: 67 },
+  ]) {
+    assert.equal(validateSharedChampionRunSummary(forged, 1_000).ok, false);
+  }
+  for (const extraKills of [-1, 1.5, "9", null, Infinity]) {
+    assert.equal(normalizeSharedChampionRunSummary({ ...clear, extraKills }), null);
+  }
 });
 
 // Regression: the in-memory limiter is per lambda instance, so the run

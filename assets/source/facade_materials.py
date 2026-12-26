@@ -125,7 +125,7 @@ def stained_glass():
     existing = bpy.data.materials.get(name)
     if existing:
         return existing
-    folder = PACK.parent.parent / 'windows' / name
+    folder = Path(__file__).resolve().parent / name
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nodes, links = mat.node_tree.nodes, mat.node_tree.links

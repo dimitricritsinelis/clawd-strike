@@ -21,7 +21,7 @@ import {
 } from "three";
 import { DeterministicRng } from "../../utils/Rng";
 import {
-  Batches, box, catenary, cylinder, srgb, tube, w, wallFrame,
+  Batches, box, catenary, cylinder, srgb, sway, tube, w, wallFrame,
   type AtmosphereMaterialFactory, type Vec2, type Vec3,
 } from "./buildStreetAtmosphere";
 
@@ -367,12 +367,17 @@ function lanternCluster(batches: Batches, c: LanternCluster): void {
   for (const l of c.lanterns) {
     const top = new Vector3(0, 0, l.outM);
     const hang = new Vector3(0, -l.chainM, l.outM);
-    batches.add("iron", tube(catenary(top, hang, 0, 4), 0.006, 4), frame);
+    // Small-angle rotation about the chain anchor, parallel to the shopfront.
+    // The metalwork and its glowing glass use the same pivot and phase.
+    const phase = c.center[0] * .81 + c.center[1] * .57 + l.outM * 2;
+    const swing = (g: BufferGeometry) => sway(g, (out, i, x, y) =>
+      out.setXYZW(i, -.023 * y * c.inward[1], .023 * x, .023 * y * c.inward[0], phase));
+    batches.add("iron", swing(tube(catenary(top, hang, 0, 4), 0.006, 4)), frame);
     const r = l.radiusM;
     const h = l.heightM;
     const y0 = -l.chainM;
     const m = new Matrix4().makeTranslation(0, y0, l.outM);
-    const place = (g: BufferGeometry): BufferGeometry => g.applyMatrix4(m);
+    const place = (g: BufferGeometry): BufferGeometry => swing(g.applyMatrix4(m));
     // Moroccan silhouette, top down: ring, onion dome, neck band, pierced
     // bulb that swells then pinches, collar and drop finial.
     const dome: [number, number][] = [[0.0, 0.0], [0.012, -0.004], [0.012, -0.03], [r * 0.35, -0.05], [r * 0.8, -h * 0.16], [r * 0.95, -h * 0.24], [r * 0.7, -h * 0.27]];
@@ -500,10 +505,12 @@ function marketMaterials(factory: AtmosphereMaterialFactory): Record<string, Mes
 
 const MARKET_SHADOW_CASTERS = new Set(["rug", "timber", "brass", "pierced", "iron", "stock", "sack", "ceramic", "trim"]);
 
-export function* buildMarketDressingSteps(data: MarketDressing, factory: AtmosphereMaterialFactory): Generator<void, Group> {
+export function* buildMarketDressingSteps(
+  data: MarketDressing, factory: AtmosphereMaterialFactory, breezeTime?: { value: number },
+): Generator<void, Group> {
   const root = new Group();
   root.name = "r8-market";
-  const batches = new Batches();
+  const batches = new Batches(breezeTime);
   for (const a of data.wallArt) {
     if (a.kind === "rug") hangingRug(batches, a);
     else if (a.kind === "sill_rug") sillRug(batches, a);

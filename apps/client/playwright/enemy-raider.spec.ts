@@ -405,6 +405,34 @@ test("Blender raider plants feet and animates independent clones", async ({ page
         if (i >= 60 && boots(0).every(boot => boot.gap > .004)) unsupportedWalkFrames++;
       }
     }
+    first.reset();
+    first.update(0, .4, 0, 0, true, 1/60, true, ramp);
+    const rifle = root.getObjectByName("Raider_Rifle");
+    const otherGun = otherRoot.getObjectByName("Raider_Rifle");
+    const body = root.getObjectByName("Raider_High");
+    const grip = rifle.position.clone();
+    first.startDeathFade({ dirX: 0, dirZ: 1, headshot: true });
+    first.updateDeathFade(.8);
+    const shadow = point(root.getObjectByName("Raider_ContactShadow"));
+    const gunVertices = rifle.geometry.getAttribute("position");
+    let rifleGap = Infinity;
+    for (let i = 0; i < gunVertices.count; i++) {
+      const v = rifle.localToWorld(new Vector3().fromBufferAttribute(gunVertices, i));
+      rifleGap = Math.min(rifleGap, v.y - (.4 - v.z * .1));
+    }
+    first.updateDeathFade(.4);
+    const resting = root.visible && body.material.opacity === 1 && rifle.material.opacity === 1;
+    // The articulated body now rests until 3.12 s. Sample the middle of
+    // the 3.12–3.65 s fade, then advance beyond the end of the fade.
+    first.updateDeathFade(1.8);
+    const held = root.visible && body.material.opacity === 1 && rifle.material.opacity === 1;
+    first.updateDeathFade(.38);
+    const fade = [body.material.opacity, rifle.material.opacity, otherGun.material.opacity];
+    const hidden = first.updateDeathFade(.3) && !root.visible;
+    first.reset();
+    const death = { held, rifleGap, shadowGap: shadow[1] - (.4 - shadow[2] * .1), resting, fade, hidden,
+      restored: root.visible && rifle.position.distanceTo(grip) < .001
+        && body.material.opacity === 1 && rifle.material.opacity === 1 && !rifle.material.transparent };
     first.dispose(scene);
     second.update(3,0,-.1,0,true,1/60,true);
     const survivor = point(otherRoot.getObjectByName("Foot_R"));
@@ -416,8 +444,17 @@ test("Blender raider plants feet and animates independent clones", async ({ page
     pending.dispose(scene);
     await new Promise((resolve)=>setTimeout(resolve,0));
     const attachedAfterDispose=!!pendingRoot.getObjectByName("RaiderRig");
-    return {peeks,unsupportedWalkFrames,settle,forwardGaits,strides,legLengthWorst,torsoMotion,plantedSamples,rollingPlantSamples,plantedGroundError,plantedFrameDrift,transitionFrameTravel,frames,legLengths,standingHipHeight,bootSampleCount:bootSamples.length,bootDeformation,bootWorst,runLegLengthError,passingHipHeight,passingHipSamples,strafeBootClearance,strafeLegClearance,otherRest,otherAfter,frozen,paused,beforeFire,afterFire,torsoStart,torsoSettled,slopeRotations,farLod,reset,rampSamples,survivor,attachedAfterDispose,remaining:scene.children.length};
+    return {death,peeks,unsupportedWalkFrames,settle,forwardGaits,strides,legLengthWorst,torsoMotion,plantedSamples,rollingPlantSamples,plantedGroundError,plantedFrameDrift,transitionFrameTravel,frames,legLengths,standingHipHeight,bootSampleCount:bootSamples.length,bootDeformation,bootWorst,runLegLengthError,passingHipHeight,passingHipSamples,strafeBootClearance,strafeLegClearance,otherRest,otherAfter,frozen,paused,beforeFire,afterFire,torsoStart,torsoSettled,slopeRotations,farLod,reset,rampSamples,survivor,attachedAfterDispose,remaining:scene.children.length};
   });
+  expect(Math.abs(result.death.rifleGap)).toBeLessThan(.02);
+  expect(result.death.shadowGap).toBeCloseTo(.006, 4);
+  expect(result.death.resting).toBe(true);
+  expect(result.death.held).toBe(true);
+  expect(result.death.fade[0]).toBeGreaterThan(.2);
+  expect(result.death.fade[0]).toBeLessThan(.8);
+  expect(result.death.fade[1]).toBe(result.death.fade[0]);
+  expect(result.death.fade[2]).toBe(1);
+  expect(result.death.hidden && result.death.restored).toBe(true);
   for (const peek of result.peeks) {
     expect(peek.travel, JSON.stringify(peek)).toBeGreaterThan(1.5);
     expect(peek.samples, JSON.stringify(peek)).toBeGreaterThan(peek.hz);

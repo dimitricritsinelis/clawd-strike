@@ -63,6 +63,19 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
   const pausedAdvance = (await readWaveClock(page)) - pausedBefore;
   expect(pausedAdvance).toBe(0);
 
+  // Resizing clears the canvas. Require a fresh paused frame, then keep
+  // updating the menu for several turns without submitting the scene again.
+  const heartbeat = () => page.evaluate(() => window.__qa_heartbeat!());
+  const beforeResize = await heartbeat();
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: viewport.width - 8, height: viewport.height });
+  await expect.poll(async () => (await heartbeat()).renderedFrameCounter)
+    .toBeGreaterThan(beforeResize.renderedFrameCounter);
+  const resized = await heartbeat();
+  await expect.poll(async () => (await heartbeat()).frameCounter)
+    .toBeGreaterThan(resized.frameCounter + 5);
+  expect((await heartbeat()).renderedFrameCounter).toBe(resized.renderedFrameCounter);
+
   const guide = page.getByRole("button", { name: "How to play" });
   await guide.click();
   const dialog = page.getByRole("dialog", { name: "How to play" });
@@ -70,10 +83,16 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
   await expect(dialog.locator("img")).toHaveCount(0);
   expect(icons.size).toBe(0);
   await expect(dialog.locator("tbody th")).toHaveText([
-    "Adrenaline Rush", "Bloodlust", "Bottomless Mag", "Iron Skin",
+    "Adrenaline Rush", "Bloodlust", "Bottomless Mag", "Iron Skin", "Vampire", "One Tap", "God Mode",
+    "Chain Lightning", "Explosive Rounds", "Bullet Time", "Aimbot", "Berserker",
   ]);
   await expect(dialog.locator("thead th")).toHaveText(["Buff", "Effect", "Duration"]);
-  await expect(dialog.locator("tbody td:last-child")).toHaveText(["10s", "10s", "10s", "Until depleted"]);
+  await expect(dialog.locator("tbody td:last-child")).toHaveText([
+    "10s", "10s", "10s", "Until depleted", "10s", "10s", "10s", "10s", "10s", "10s", "10s", "10s",
+  ]);
+  const lastBuff = dialog.getByRole("rowheader", { name: "Berserker" });
+  await lastBuff.scrollIntoViewIfNeeded();
+  await expect(lastBuff).toBeInViewport({ ratio: 1 });
   await expect(dialog.getByText(/Rallying Cry/i)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(guide).toBeFocused();
@@ -89,4 +108,6 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
   expect(await readWaveClock(page)).toBe(pausedBefore);
   await page.keyboard.press("Escape");
   await expect(page.getByText("Paused", { exact: true })).toBeHidden();
+  await expect.poll(async () => (await heartbeat()).renderedFrameCounter)
+    .toBeGreaterThan(resized.renderedFrameCounter);
 });

@@ -1,9 +1,12 @@
+import { resolvePlayerShot, type ShotBuffs } from "../combat/playerShot";
+import type { Ak47ShotEvent } from "../weapons/Ak47FireController";
 import { SHARED_CHAMPION_WAVE_ENEMY_COUNT as ENEMIES_PER_WAVE } from "../../../../shared/highScore";
 import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import { clamp01 } from "../utils/math";
 import { Mesh, PerspectiveCamera, Raycaster, Scene, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { computeListenerSpatial, type EnemyAk47ShotOptions, type WeaponAudio } from "../audio/WeaponAudio";
+import { computeListenerSpatial, createShotEnclosureSampler, type EnemyAk47ShotOptions, type WeaponAudio } from "../audio/WeaponAudio";
+import { closestPass, footingAt } from "../audio/worldSounds";
 import { RaiderCallsigns } from "./RaiderCallsigns";
 import { RaiderFormation } from "./RaiderFormation";
 import { EnemyCalls } from "./EnemyCalls";
@@ -195,10 +198,12 @@ type DirectiveMemory = {
   state: EnemyState;
   targetNodeId: string | null;
   moveNodeId: string | null;
+  fromNodeId: string | null;
   score: number;
   startedAtS: number;
   commitUntilS: number;
   hadDirectSight: boolean;
+  cover: { point: { x: number; z: number }; untilS: number; reload: boolean; reason: string } | undefined;
 };
 
 type PressureProfile = {
@@ -373,7 +378,7 @@ export function resolveVisualHitReaction(
   if (impact && Math.hypot(impact.dirX, impact.dirZ) > 1e-6) {
     return {
       dirX: impact.dirX, dirZ: impact.dirZ, headshot: reaction.headshot,
-      hitX: impact.hitX, hitZ: impact.hitZ,
+      hitX: impact.hitX, hitY: impact.hitY, hitZ: impact.hitZ,
     };
   }
   return { dirX: enemyPos.x - playerPos.x, dirZ: enemyPos.z - playerPos.z, headshot: reaction.headshot };
@@ -528,6 +533,8 @@ export class EnemyManager {
   private readonly nextFootstepAtS = new Float64Array(ENEMIES_PER_WAVE);
   private nameplatesVisible = true;
   private readonly labels: EnemyNameplate[] = [];
+  private readonly labelSight = createLineOfSightScratch();
+  private readonly labelBlockers: EnemyAabb[] = [];
   private visualsVisible = true;
   private readonly publicTargetIds = new WeakMap<EnemyController, string>();
   private nextPublicTargetId = 1;
@@ -608,10 +615,27 @@ export class EnemyManager {
     camera.updateMatrixWorld();
     const labels = this.labels;
     labels.length = 0;
+    const world = this.worldCollidersRef;
+    const blockers = this.labelBlockers;
+    blockers.length = 0;
+    for (const enemy of this.controllers) {
+      if (!enemy.isDead()) blockers.push(enemy.getAabb());
+    }
     for (let i = 0; i < this.visuals.length; i++) {
       const label = this.visuals[i]!.nameSprite;
-      if (this.controllers[i]!.isDead()) label.visible = false;
-      else if (label.projectLabel(camera, viewportHeight)) labels.push(label);
+      const enemy = this.controllers[i]!;
+      if (enemy.isDead()) label.visible = false;
+      else if (label.projectLabel(camera, viewportHeight)) {
+        // Only combat geometry decides whether a shot can reach the head
+        // or center mass. No scene traversal or mesh raycasts per label.
+        const pos = enemy.getPosition();
+        const exposed = world && (
+          hasLineOfSight(camera.position, 0, pos, ENEMY_HEIGHT_M * .9, world, blockers, this.labelSight, enemy.id)
+          || hasLineOfSight(camera.position, 0, pos, ENEMY_HEIGHT_M * .6, world, blockers, this.labelSight, enemy.id)
+        );
+        label.material.opacity = exposed ? 1 : .58;
+        labels.push(label);
+      }
     }
     // Nearer raiders get first choice of a full name. Keep every V.
     labels.sort((a, b) => a.depth - b.depth);
@@ -627,6 +651,7 @@ export class EnemyManager {
   private readonly callsigns = new RaiderCallsigns();
   private readonly formation = new RaiderFormation();
   private readonly audioLosScratch = createLineOfSightScratch();
+  private shotEnclosure?: (x: number, z: number) => number;
   /** Main camera used to pan enemy gunshots; null keeps them centred. */
   private audioListener: { matrixWorld: { elements: ArrayLike<number> } } | null = null;
   private onEnemyKilled: EnemyKillCallback | null = null;
@@ -644,6 +669,7 @@ export class EnemyManager {
   private lastSpawnTelemetry: EnemySpawnTelemetry | null = null;
   private searchPhase: SearchPhase = "caution";
   private closingWave = false;
+  private loneSurvivor = false;
   private readonly lastReportAtS = new Map<string, number>();
   private assumedPlayerSpawnZoneId: string | null = null;
   private debugPlayerIntelSuppressedUntilS = 0;
@@ -702,6 +728,7 @@ export class EnemyManager {
   private nextAttackTokenCandidateIndex = 0;
   private nextAttackTokenGrantAtS: number | null = 0;
   private readonly lastPlayerPosition = { x: 0, y: 0, z: 0 };
+  private readonly viewerEye = new Vector3();
   private hasLastPlayerPosition = false;
 
   constructor(
@@ -727,8 +754,15 @@ export class EnemyManager {
     this.targetPool[0]!.team = "player";
   }
 
-  private readonly handleEnemyShot = (targetId: string, damage: number): void => {
-    this.resolveEnemyShot(targetId, damage);
+  onPlayerHit: ((bearing: number, damage: number) => void) | null = null;
+  private readonly handleEnemyShot = (targetId: string, damage: number, x: number, z: number): void => {
+    if (targetId === "player") {
+      this.playerHealthDelta += damage;
+      // Fixed world bearing from the shot, never track a shooter after impact.
+      this.onPlayerHit?.(Math.atan2(x - this.lastPlayerPosition.x, this.lastPlayerPosition.z - z), damage);
+    } else {
+      this.preventedFriendlyFireCount += 1;
+    }
   };
 
   private readonly handlePerception = (event: EnemyPerceptionEvent): void => {
@@ -757,6 +791,7 @@ export class EnemyManager {
 
   setTacticalContext(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec | null): void {
     this.calloutMap = blockout;
+    this.shotEnclosure = createShotEnclosureSampler(blockout);
     this.tacticalMapId = blockout.mapId;
     this.tacticalGraph = buildTacticalGraph(blockout, anchors);
     this.tacticalPathCache.clear();
@@ -833,6 +868,10 @@ export class EnemyManager {
     return this.waveRespawnTimer;
   }
 
+  finishFalls(dt: number): void {
+    for (const visual of this.visuals) visual.updateDeathFade(dt, this.viewerEye);
+  }
+
   spawn(worldColliders: WorldColliders, request: SpawnRequest = { mode: "initial" }): void {
     this.worldCollidersRef = worldColliders;
     this.waveNumber += 1;
@@ -867,6 +906,7 @@ export class EnemyManager {
       : null;
     this.searchPhase = "caution";
     this.closingWave = false;
+    this.loneSurvivor = false;
     this.framePressureProfile = null;
     this.debugPlayerIntelSuppressedUntilS = 0;
     this.initializeSearchState();
@@ -1996,7 +2036,10 @@ export class EnemyManager {
     worldColliders: WorldColliders,
     playerHeightM = PLAYER_HEIGHT_M,
     playerEyeHeightM = PLAYER_EYE_HEIGHT_M,
+    bulletTime = false,
   ): void {
+    // Keep wave progression, intermissions and player tracking on the run clock.
+    const enemyDt = bulletTime ? deltaSeconds * this.gameplayTuning.buffs.enemyTimeScale : deltaSeconds;
     const travel = Math.hypot(playerPos.x - this.lastPlayerPosition.x, playerPos.z - this.lastPlayerPosition.z);
     const running = this.hasLastPlayerPosition && deltaSeconds > 0
       && travel > 4 * deltaSeconds && travel < 10 * deltaSeconds;
@@ -2006,6 +2049,7 @@ export class EnemyManager {
     this.hasLastPlayerPosition = true;
     this.currentPlayerHeightM = playerHeightM;
     this.currentPlayerEyeHeightM = playerEyeHeightM;
+    this.viewerEye.set(playerPos.x, playerPos.y + playerEyeHeightM, playerPos.z);
     this.playerHealthDelta = 0;
     if (!this.allDead()) {
       this.waveElapsedS += Math.max(0, deltaSeconds);
@@ -2060,12 +2104,14 @@ export class EnemyManager {
     // the live position of a silent player walking back through a spawn.
     const survivors = targetCount - 1;
     const closing = survivors > 0 && survivors <= FINAL_SEARCH_COUNT;
-    if (closing && !this.closingWave) {
-      this.squadTaskByEnemyId.clear();
+    // A lone survivor no longer needs to hold an alternate entrance.
+    if (closing && (!this.closingWave || (survivors === 1 && !this.loneSurvivor))) {
       this.directiveMemoryByEnemyId.clear();
+      this.squadTaskByEnemyId.clear();
       this.nextPlanAtSByEnemyId.clear();
     }
     this.closingWave = closing;
+    this.loneSurvivor = survivors === 1;
     const tierProfile = resolveEnemyTierProfile(this.blackboard.currentTier, this.gameplayTuning);
     const pressureTiming = resolveEnemyPressureTiming(this.waveNumber, this.gameplayTuning);
     const pressureDurationS = Math.max(0.001, pressureTiming.fullPressureS - pressureTiming.searchStartS);
@@ -2088,10 +2134,16 @@ export class EnemyManager {
     this.refreshSearchBeliefs();
     this.framePressureProfile = pressureProfile;
 
+    // Only a teammate who actually saw the fall reacts. No player
+    // coordinates or sound settings participate in witnessing a death.
+    const fallen: EnemyTarget[] = [];
     this.blackboard.occupiedNodeIds.clear();
     for (const controller of this.controllers) {
       if (controller.isDead()) {
-        this.lastDirectiveByEnemyId.delete(controller.id);
+        if (this.lastDirectiveByEnemyId.delete(controller.id)) {
+          fallen.push({ id: controller.id, position: controller.getPosition(),
+            aimHeightM: ENEMY_EYE_HEIGHT_M, team: "enemy", health: 0 });
+        }
         this.squadTaskByEnemyId.delete(controller.id);
         this.nextPlanAtSByEnemyId.delete(controller.id);
         this.healthAtLastPlanByEnemyId.delete(controller.id);
@@ -2127,7 +2179,10 @@ export class EnemyManager {
       const previousPlanAtS = this.nextPlanAtSByEnemyId.get(controller.id);
       const planDue = this.waveElapsedS >= (previousPlanAtS ?? 0);
 
-      if (!directive || planDue || gainedSight || tookDamage) {
+      const casualty = fallen.length ? fallen.find(ally =>
+        distanceSq(controllerPos.x, controllerPos.z, ally.position.x, ally.position.z) <= 12 * 12
+        && controller.canSeeTarget(ally, worldColliders, this.aabbScratch)) : undefined;
+      if (!directive || planDue || gainedSight || tookDamage || casualty) {
         if (directive?.targetNodeId && this.blackboard.occupiedNodeIds.get(directive.targetNodeId) === controller.id) {
           this.blackboard.occupiedNodeIds.delete(directive.targetNodeId);
         }
@@ -2138,6 +2193,8 @@ export class EnemyManager {
           pressureProfile,
           hasDirectSight,
           playerDistance,
+          tookDamage,
+          casualty,
         );
         this.lastDirectiveByEnemyId.set(controller.id, directive);
         if (directive.targetNodeId) {
@@ -2165,11 +2222,11 @@ export class EnemyManager {
     }
 
     this.coordinateAttackTokens(preparedUpdates, this.blackboard.currentTier);
-    this.formation.plan(preparedUpdates, worldColliders, deltaSeconds, this.gameplayTuning.enemy.movement.formationSpacingM);
+    this.formation.plan(preparedUpdates, worldColliders, enemyDt, this.gameplayTuning.enemy.movement.formationSpacingM);
 
     for (const { controller, directive } of preparedUpdates) {
       controller.step(
-        deltaSeconds,
+        enemyDt,
         directive,
         this.targetsScratch,
         worldColliders,
@@ -2190,12 +2247,18 @@ export class EnemyManager {
       const visual = this.visuals[i]!;
       const pos = controller.getPosition();
       const hitReaction = resolveVisualHitReaction(controller.consumeHitReaction(), pos, playerTarget.position);
+      const distanceToPlayerM = distanceM(pos.x, pos.z, playerTarget.position.x, playerTarget.position.z);
+      // The first-person near fade only applies at the same elevation.
+      const eyeY = playerPos.y + playerEyeHeightM - pos.y;
+      const viewerDistanceM = distanceToPlayerM < 1
+        ? Math.hypot(distanceToPlayerM, Math.max(0, -eyeY, eyeY - ENEMY_HEIGHT_M))
+        : distanceToPlayerM;
 
       if (controller.isDead()) {
         if (!this.deathFadeStarted.has(i)) {
           this.deathFadeStarted.add(i);
           if (audio && playerHealth > 0) this.reportWitnessedDeath(controller, playerTarget, worldColliders);
-          visual.startDeathFade(hitReaction);
+          visual.startDeathFade(hitReaction, worldColliders);
           const deathPos = controller.getPosition();
           this.onEnemyKilled?.(
             controller.name,
@@ -2204,13 +2267,12 @@ export class EnemyManager {
             i,
           );
         }
-        visual.updateDeathFade(deltaSeconds);
+        visual.updateDeathFade(enemyDt, this.viewerEye);
         continue;
       }
 
       if (hitReaction) visual.triggerHitReaction(hitReaction);
 
-      const distanceToPlayerM = distanceM(pos.x, pos.z, playerTarget.position.x, playerTarget.position.z);
       // Only track a visible target. Sight, firing and damage still use the
       // simulation's own ray and the unchanged controller bounds.
       const yaw = controller.getYaw();
@@ -2218,8 +2280,8 @@ export class EnemyManager {
       const yawDelta = engaged ? Math.atan2(pos.x - playerPos.x, pos.z - playerPos.z) - yaw : 0;
       const targetY = playerPos.y + Math.min(playerTarget.aimHeightM, ENEMY_EYE_HEIGHT_M);
       visual.update(pos.x, pos.y, pos.z, yaw, true,
-        deltaSeconds, controller.isGrounded(), worldColliders.traversalSurfaces,
-        distanceToPlayerM, {
+        enemyDt, controller.isGrounded(), worldColliders.traversalSurfaces,
+        viewerDistanceM, {
           engaged, distance: distanceToPlayerM,
           aimYaw: Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta)),
           aimPitch: engaged ? Math.atan2(targetY - pos.y - ENEMY_EYE_HEIGHT_M, distanceToPlayerM) : 0,
@@ -2245,14 +2307,24 @@ export class EnemyManager {
         const options = firing || call || reload || (step && distanceToPlayerM < 20)
           ? this.enemySoundPosition(controller, playerTarget, distanceToPlayerM, worldColliders)
           : undefined;
-        if (step) audio.playEnemyFootstep(Math.min(1, distanceToPlayerM / 20), options);
+        if (step) audio.playEnemyFootstep(Math.min(1, distanceToPlayerM / 20), options,
+          distanceToPlayerM < 20 ? footingAt(this.calloutMap, pos) : undefined);
         if (options) {
           if (call) this.enemyCalls.consider(kind, options);
           if (reload) audio.playEnemyReload(options);
-          if (firing) audio.playAk47ShotQuiet(options);
+          if (firing) {
+            options.enclosure = this.shotEnclosure?.(pos.x, pos.z) ?? 0;
+            const miss = controller.missedShot();
+            if (miss && this.audioListener && playerHealth > 0) {
+              const pass = closestPass(miss, playerTarget.position, playerTarget.aimHeightM, this.audioListener.matrixWorld.elements);
+              if (pass && hasLineOfSight(pass.point, 0, playerTarget.position, playerTarget.aimHeightM,
+                worldColliders, [], this.audioLosScratch)) options.pass = pass;
+            }
+            audio.playAk47ShotQuiet(options);
+          }
         }
       }
-      visual.updateFx(deltaSeconds);
+      visual.updateFx(enemyDt);
     }
     if (audio) {
       this.enemyCalls.dispatch(this.waveElapsedS, audio, this.controllers, playerTarget, running, this.calloutMap,
@@ -2274,7 +2346,8 @@ export class EnemyManager {
     // shooter's facing direction do not block sound.
     const occluded = !hasLineOfSight(pos, ENEMY_EYE_HEIGHT_M, player.position, player.aimHeightM,
       world, [], this.audioLosScratch);
-    return { sourceId: source.id, distanceM: rangeM, ...spatial, occluded };
+    const solid = occluded && this.audioLosScratch.hit.colliderKind !== "prop";
+    return { sourceId: source.id, distanceM: rangeM, ...spatial, occluded, solid };
   }
 
   private reportWitnessedDeath(fallen: EnemyController, player: EnemyTarget, world: WorldColliders): void {
@@ -2471,6 +2544,8 @@ export class EnemyManager {
     pressureProfile: PressureProfile,
     hasDirectSight: boolean,
     playerDistance: number,
+    tookDamage = false,
+    casualty?: EnemyTarget,
   ): EnemyDirective {
     const role = this.blackboard.assignedRoleByEnemyId.get(controller.id) ?? "rifler";
     const roleRank = this.blackboard.roleRankByEnemyId.get(controller.id) ?? 0;
@@ -2504,11 +2579,11 @@ export class EnemyManager {
     const previousTask = this.squadTaskByEnemyId.get(controller.id);
     this.squadTaskByEnemyId.delete(controller.id);
     const searchBelief = !fallingBack && !knowledge && this.searchPhase !== "caution"
-      ? this.pickSearchBelief(controller.id, activeRole, currentNode, controllerPos, previousTask)
+      ? this.pickSearchBelief(controller, activeRole, currentNode, controllerPos, previousTask)
       : null;
     const report = this.sharedKnowledgeByEnemyId.get(controller.id);
     const supported = knowledge && report?.zoneId === knowledge.zoneId && this.isHeldPosition(report);
-    const flank = !fallingBack && knowledge && currentNode && (supported || previousTask?.entryId)
+    const flank = !fallingBack && !previousTask?.advancing && knowledge && currentNode && (supported || previousTask?.entryId)
       ? this.pickFlankEntry(controller.id, activeRole, currentNode, knowledge, previousTask, report?.sourceEnemyId)
       : null;
     // Reserve one direct approach and one flank. The other shooters
@@ -2685,6 +2760,7 @@ export class EnemyManager {
       const scoreImprovedEnough = targetScore >= previous.score + SCORE_IMPROVEMENT_THRESHOLD;
       const criticalOverride =
         (hasDirectSight && !previous.hadDirectSight)
+        || previous.cover
         || state === "RELOAD"
         || state === "FALLBACK"
         || pressureProfile.fullHunt;
@@ -2731,14 +2807,18 @@ export class EnemyManager {
       const node = this.tacticalGraph?.nodeById.get(id);
       return node && (!pathStart || node.x !== pathStart.x || node.y !== pathStart.y || node.z !== pathStart.z);
     }) ?? targetNode?.id ?? null;
-    const moveNode = previousMoveNode && !atPreviousMoveNode
+    // A fresh report can make the new route immediately retrace this
+    // edge. Turn here instead of running to the far end and back.
+    const finishLeg = previousMoveNode && !atPreviousMoveNode
+      && !(this.closingWave && continueLeg && knowledgeAgeS < 1 && nextMoveNodeId === previous?.fromNodeId);
+    const moveNode = finishLeg
       ? previousMoveNode
       : nextMoveNodeId ? this.tacticalGraph?.nodeById.get(nextMoveNodeId) ?? null : targetNode;
     const holdPoint = targetNode ? { x: targetNode.x, z: targetNode.z } : null;
     const movePoint = moveNode ? { x: moveNode.x, z: moveNode.z } : holdPoint;
     // A sweep around the final hold point can drive straight through a
     // wall. Follow each intermediate doorway before sweeping the room.
-    if (moveNode && (moveNode !== targetNode || ((advance || flank) && !atTargetNode))
+    if (moveNode && (moveNode !== targetNode || ((advance || flank || (this.loneSurvivor && !hasDirectSight)) && !atTargetNode))
       && state !== "RELOAD" && state !== "FALLBACK") {
       state = "ROTATE";
     }
@@ -2746,6 +2826,23 @@ export class EnemyManager {
     const focusPoint = !knowledge && searchBelief && moveNode && state === "ROTATE"
       ? { x: moveNode.x, y: moveNode.y, z: moveNode.z }
       : this.resolveFocusPoint(targetNode, knowledge);
+    // Commit to a single short move. Recomputing a lateral offset from
+    // the moving bot every plan would slide it along the entire wall.
+    let cover = previous?.cover;
+    if (cover && (cover.reload !== fallingBack || this.waveElapsedS >= cover.untilS)) cover = undefined;
+    const threat = knowledge ?? casualty?.position;
+    if (!cover && threat && this.worldCollidersRef && (casualty || tookDamage || fallingBack)) {
+      const point = this.formation.defensiveStep(controller, threat, this.worldCollidersRef, Boolean(casualty));
+      if (point) {
+        cover = { point, reload: fallingBack, untilS: this.waveElapsedS + (fallingBack ? tierProfile.reloadTimeS : this.closingWave ? .55 : 1.1),
+          reason: fallingBack ? "reload in cover" : casualty ? "break from casualty" : "break sight" };
+      }
+    }
+    if (cover) {
+      state = fallingBack ? "RELOAD" : "FALLBACK";
+      allowFire = false;
+      debugReason = cover.reason;
+    }
     const changedDirective =
       previous?.targetNodeId !== targetNode?.id
       || previous?.state !== state;
@@ -2759,10 +2856,12 @@ export class EnemyManager {
       state,
       targetNodeId: targetNode?.id ?? null,
       moveNodeId: moveNode?.id ?? null,
+      fromNodeId: finishLeg ? previous?.fromNodeId ?? null : pathStart?.id ?? null,
       score: targetScore,
       startedAtS,
       commitUntilS,
       hadDirectSight: hasDirectSight,
+      cover,
     });
     return {
       role: activeRole,
@@ -2771,8 +2870,9 @@ export class EnemyManager {
       tierProfile,
       assignedNodeId: targetNode?.id ?? null,
       targetNodeId: targetNode?.id ?? null,
-      movePoint,
-      holdPoint,
+      movePoint: cover?.point ?? movePoint,
+      approachingDoor: !cover && !!moveNode?.tags.includes("entry-node"),
+      holdPoint: cover?.point ?? holdPoint,
       focusPoint,
       peekOffsetM: activeRole === "anchor" ? 0.7 : activeRole === "flanker" ? 1.1 : 0.9,
       tacticalAllowFire: allowFire,
@@ -2951,16 +3051,21 @@ export class EnemyManager {
   ): TacticalNode | null {
     const graph = this.tacticalGraph;
     const room = lead.zoneId;
-    if (!graph || !room || current.zoneId === room) return null;
+    if (!graph || !room || current.zoneId === room || this.loneSurvivor) return null;
     if (previous?.entryId && previous.zoneId === room && previous.untilS > this.waveElapsedS) {
       this.squadTaskByEnemyId.set(enemyId, previous);
       return graph.nodeById.get(previous.entryId) ?? null;
     }
     if (role !== "flanker" && role !== "roamer" && !this.closingWave) return null;
+    // Split from the actual point man when one is advancing. The radio
+    // witness may be holding a third angle, or may already be down.
+    let partnerId = witnessId;
     for (const task of this.squadTaskByEnemyId.values()) {
-      if (task.zoneId === room && task.entryId) return null;
+      if (task.zoneId !== room) continue;
+      if (task.entryId) return null;
+      if (task.advancing) partnerId = task.enemyId;
     }
-    const partner = this.controllers.find(bot => !bot.isDead() && bot.id === witnessId);
+    const partner = this.controllers.find(bot => bot.id === partnerId && !bot.isDead() && bot.id !== enemyId);
     if (!partner) return null;
     const entries = graph.zoneNodes.get(room)?.filter(n => n.tags.includes("entry-node")) ?? [];
     if (entries.length < 2) return null;
@@ -2995,7 +3100,7 @@ export class EnemyManager {
   }
 
   private pickSearchBelief(
-    enemyId: string,
+    controller: EnemyController,
     role: EnemyRole,
     current: TacticalNode | null,
     position: { x: number; z: number },
@@ -3003,6 +3108,7 @@ export class EnemyManager {
   ): SearchBelief | null {
     const graph = this.tacticalGraph;
     if (!graph || !current) return null;
+    const enemyId = controller.id;
     const centerOf = (id: string) => graph.nodeById.get(graph.zoneCenterNodeIds.get(id)!);
     const assign = (task: SquadTask, destination: TacticalNode, score: number): SearchBelief => {
       this.squadTaskByEnemyId.set(enemyId, task);
@@ -3035,6 +3141,7 @@ export class EnemyManager {
     const scout = role === "roamer" && !this.closingWave;
     const patrolLane = this.blackboard.roleRankByEnemyId.get(enemyId) === 0 ? "west" : "east";
     const distances = this.buildZoneDistanceMap(current.zoneId);
+    const heading = this.loneSurvivor ? controller.getYaw() : undefined;
     let best = -Infinity;
     let destination: TacticalNode | null = null;
     for (const zone of this.zoneSearchStateByZoneId.values()) {
@@ -3051,7 +3158,13 @@ export class EnemyManager {
       if (this.closingWave) {
         // Without a lead, cross the busiest junctions instead of repeatedly
         // clearing neighbouring rooms on the same side of the map.
-        if (node.lane !== current.lane) score += 0.45;
+        // With nobody left to cover the other lane, finish sweeping
+        // forward instead of doubling back the instant a clue expires.
+        if (heading !== undefined) {
+          const dx = node.x - position.x, dz = node.z - position.z;
+          const ahead = -dx * Math.sin(heading) - dz * Math.cos(heading);
+          if (ahead < 0) score -= 1.2;
+        } else if (node.lane !== current.lane) score += 0.45;
         if (room.type === "main_lane_segment") score += 0.42;
         score += Math.min(4, graph.zoneAdjacency.get(node.zoneId)?.length ?? 0) * 0.14;
       } else if (node.lane === current.lane) score += 0.23;
@@ -3548,6 +3661,21 @@ export class EnemyManager {
     return this.playerHealthDelta;
   }
 
+  resolvePlayerShot(camera: PerspectiveCamera, direction: Vector3, shot: Ak47ShotEvent, buffs: ShotBuffs) {
+    if (!this.worldCollidersRef) return null;
+    const hit = this.checkRaycastHit(camera.position, direction, shot.travelDistance + 0.1);
+    const direct = hit.hit && hit.distance <= shot.travelDistance + 0.05 ? hit : { hit: false } as const;
+    const result = resolvePlayerShot(camera, this.controllers, this.worldCollidersRef, shot, direct, buffs, this.gameplayTuning);
+    if (result.aimPoint) {
+      // A running raider can lean well clear of the combat box center.
+      // Follow the animated skull for the glint only, never for targeting.
+      const index = this.controllers.findIndex(enemy => enemy.id === result.hits[0]!.enemyId);
+      const visual = this.visuals[index];
+      if (visual) result.aimPoint = visual.headGlintPosition();
+    }
+    return result;
+  }
+
   checkRaycastHit(origin: Vector3, dir: Vector3, maxDist: number): EnemyHitResult {
     let bestDist = maxDist;
     let bestId: string | null = null;
@@ -3612,6 +3740,7 @@ export class EnemyManager {
     this.pendingSharedReports.length = 0;
     this.lastReportAtS.clear();
     this.closingWave = false;
+    this.loneSurvivor = false;
     this.lastSpawnTelemetry = null;
     this.spawnDebugByEnemyId.clear();
     this.attackTokenHolders.clear();
@@ -3629,14 +3758,6 @@ export class EnemyManager {
     this.tacticalGraph = null;
     this.tacticalPathCache.clear();
     this.zoneDistanceCache.clear();
-  }
-
-  private resolveEnemyShot(targetId: string, damage: number): void {
-    if (targetId === "player") {
-      this.playerHealthDelta += damage;
-      return;
-    }
-    this.preventedFriendlyFireCount += 1;
   }
 
   private isPlayerIntelSuppressed(): boolean {

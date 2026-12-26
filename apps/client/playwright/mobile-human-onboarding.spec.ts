@@ -62,7 +62,7 @@ for (const viewport of VIEWPORTS) {
       await expectWithinViewport(human, viewport.width, viewport.height);
       await human.tap();
 
-      const name = page.getByPlaceholder("HUMAN NAME", { exact: true });
+      const name = page.getByPlaceholder("Enter your name", { exact: true });
       await expectWithinViewport(name, viewport.width, viewport.height);
       expect((await name.boundingBox())!.height).toBeGreaterThanOrEqual(40);
       await name.fill("TouchPilot");

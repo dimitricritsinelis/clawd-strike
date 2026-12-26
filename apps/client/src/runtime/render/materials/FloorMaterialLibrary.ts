@@ -1,3 +1,4 @@
+import { loadSurfaceMap } from "../sceneDelivery";
 import {
   type PbrTextureSet,
   asRecord,
@@ -36,6 +37,7 @@ export type FloorMaterialLoadOptions = {
 export type FloorTexturePreloadOptions = {
   materialIds?: ReadonlySet<string>;
   allowUpscale?: boolean;
+  onTexture?: (texture: Texture) => void;
   requestObserver?: {
     expectChild?: (id: string) => void;
     start: (id: string) => void;
@@ -225,6 +227,7 @@ export class FloorMaterialLibrary {
       preloadTasks.push(
         this.loadTexture(relativeOrAbsoluteUrl, colorSpace, aniso)
           .then((texture) => {
+            options.onTexture?.(texture);
             options.requestObserver?.complete(requestId);
             return texture;
           })
@@ -367,8 +370,9 @@ export class FloorMaterialLibrary {
     material.aoMap = armTex;
     material.aoMapIntensity = entry.aoIntensity ?? 0.7;
     material.roughnessMap = armTex;
-    material.metalnessMap = armTex;
     material.roughness = entry.roughness ?? 0.96;
+    // Floors are nonmetallic. Sampling ARM's blue channel would only
+    // multiply zero, while its red and green channels still matter above.
     material.metalness = 0;
     material.needsUpdate = true;
   }
@@ -377,7 +381,7 @@ export class FloorMaterialLibrary {
     const resolvedUrl = this.resolveTextureUrl(url);
     let promise = FloorMaterialLibrary.textureCache.get(resolvedUrl);
     if (!promise) {
-      promise = this.textureLoader.loadAsync(resolvedUrl).then((texture) => {
+      promise = loadSurfaceMap(this.textureLoader, resolvedUrl).then((texture) => {
         texture.colorSpace = colorSpace;
         texture.wrapS = RepeatWrapping;
         texture.wrapT = RepeatWrapping;

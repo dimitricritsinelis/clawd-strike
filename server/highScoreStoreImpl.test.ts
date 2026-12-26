@@ -708,6 +708,60 @@ test("in-memory competitive champions and losing run records stay isolated by pr
   assert.equal(await store.getChampion(), null, "legacy combined board must remain read-only");
 });
 
+test("revisions share a champion but keep strict run identity and season boundaries", async () => {
+  const current = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
+  const earlier = { ...current, tuningRevision: "previous-release" };
+  const nextSeason = { ...current, balanceSeason: "next-season" };
+  assert.equal(deriveSharedChampionBoardKey(current), deriveSharedChampionBoardKey(earlier));
+  assert.notEqual(deriveSharedChampionBoardKey(current), deriveSharedChampionBoardKey(nextSeason));
+
+  const store = createInMemorySharedChampionStore();
+  const previous = createRunTokenRecord({
+    runId: "incumbent", playerName: "Keeper", controlMode: "human", identity: earlier,
+  });
+  await store.finalizeValidatedRun({
+    tokenRecord: previous, score: 5, elapsedMs: 1_000, summary: createValidRunFinishSummary(),
+    clientIpFingerprint: null, userAgentFingerprint: null,
+  });
+  const champion = await store.getChampion(current);
+  assert.equal(champion?.holderName, "Keeper");
+  assert.equal(champion.tuningRevision, earlier.tuningRevision);
+  assert.equal(await store.getChampion(nextSeason), null);
+
+  const mismatched = createSharedChampionStoreStub({
+    async consumeRunToken() { return { status: "consumed", record: previous }; },
+    async finalizeValidatedRun() { throw new Error("must reject a mismatched revision before scoring"); },
+  });
+  const response = await handleSharedChampionRunFinishRequest(
+    createRunFinishRequest({ identity: current }), mismatched,
+  );
+  assert.equal(response.status, 409);
+  assert.equal((await response.json() as { reason: string }).reason, "profile-identity-mismatch");
+});
+
+test("an in-flight v1 token retains its exact original board and revision in history", async () => {
+  const current = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
+  const earlier = { ...current, tuningRevision: "older-release" };
+  const token = createRunTokenRecord({
+    runId: "during-rollout", playerName: "Runner", controlMode: "human", identity: earlier,
+  });
+  token.boardKey = ["profile-v1", SHARED_CHAMPION_SCORE_RULESET, earlier.balanceSeason,
+    earlier.profileId, earlier.tuningRevision].join(":");
+  const store = createInMemorySharedChampionStore();
+  const input = {
+    tokenRecord: token, summary: createValidRunFinishSummary(), elapsedMs: 1_000,
+    score: 5, clientIpFingerprint: null, userAgentFingerprint: null,
+  };
+  const result = await store.finalizeValidatedRun(input);
+  assert.equal(result.run.boardKey, token.boardKey);
+  assert.equal(result.run.tuningRevision, earlier.tuningRevision);
+  assert.equal(result.champion?.boardKey, deriveSharedChampionBoardKey(current));
+  assert.deepEqual(await store.getChampion(current), result.champion);
+  await assert.rejects(store.finalizeValidatedRun({
+    ...input, tokenRecord: { ...token, tuningRevision: current.tuningRevision },
+  }), /profile identity/);
+});
+
 test("run finish consumes but cannot switch a token to another profile board", async () => {
   const tokenIdentity = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
   const requestedIdentity = GAMEPLAY_PROFILE_IDENTITIES["mobile-human"];

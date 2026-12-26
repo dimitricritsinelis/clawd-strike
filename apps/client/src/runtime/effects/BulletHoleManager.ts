@@ -91,6 +91,8 @@ export type ColliderShotHit = {
 export type BulletHoleManagerOptions = {
   /** Render roots of the static world (blockout, facades, props). */
   getSurfaceRoots?: () => readonly Object3D[];
+  onImpact?: (surface: ImpactSurface, position: Vec3Like) => void;
+  reducedMotion?: Pick<MediaQueryList, "matches">;
 };
 
 export type LastDecalInfo = {
@@ -240,7 +242,6 @@ export class BulletHoleManager {
   private readonly cells: InstancedBufferAttribute;
   private readonly rng: DeterministicRng;
   private readonly impactParticle: ImpactParticle;
-  private readonly getSurfaceRoots: (() => readonly Object3D[]) | null;
   private readonly atlasSeed: number;
   private surfaces: BulletDecalSurfaces | null = null;
   private atlasReady = false;
@@ -249,9 +250,8 @@ export class BulletHoleManager {
   private count = 0;
   private lastDecal: LastDecalInfo = { placement: "none", surface: null, objectName: null, scale: 0 };
 
-  constructor(scene: Scene, seed: number, options: BulletHoleManagerOptions = {}) {
+  constructor(scene: Scene, seed: number, private readonly options: BulletHoleManagerOptions = {}) {
     this.rng = new DeterministicRng(deriveSubSeed(seed, "bullet-holes"));
-    this.getSurfaceRoots = options.getSurfaceRoots ?? null;
     this.atlasSeed = deriveSubSeed(seed, "bullet-hole-atlas");
 
     // 1x1 placeholders so the program compiles once with every map define;
@@ -344,8 +344,8 @@ export class BulletHoleManager {
   }
 
   private resolveSurfaces(): BulletDecalSurfaces | null {
-    if (!this.getSurfaceRoots) return null;
-    const roots = this.getSurfaceRoots();
+    if (!this.options.getSurfaceRoots) return null;
+    const roots = this.options.getSurfaceRoots();
     if (roots.length === 0) return null;
     const current = this.surfaces;
     if (current && current.roots.length === roots.length && current.roots.every((root, i) => root === roots[i])) {
@@ -370,6 +370,14 @@ export class BulletHoleManager {
     if (surfaces) {
       const far = colliderHit ? colliderHit.distance + SURFACE_BEHIND_COLLIDER_TOLERANCE_M : maxDistance;
       if (surfaces.raycast(origin, direction, SURFACE_SEARCH_NEAR_M, far, _hit)) {
+        if (_hit.surface === "water") {
+          this.lastDecal = { placement: "none", surface: null, objectName: null, scale: 0 };
+          // The tolerance for recessed shop fronts must never create a
+          // splash behind a gameplay blocker. Water leaves no permanent mark.
+          if (colliderHit && _hit.distance > colliderHit.distance) this.impact(colliderHit.point, colliderHit.normal, "default");
+          else this.impact(_hit.point, _hit.normal, "water", _hit.basin);
+          return;
+        }
         const scale = this.placeDecal(
           _hit.point,
           _hit.normal,
@@ -379,12 +387,12 @@ export class BulletHoleManager {
           surfaces,
         );
         this.lastDecal = { placement: "surface", surface: _hit.surface, objectName: _hit.objectName, scale };
-        this.impactParticle.emit(_hit.point, _hit.normal, impactSurfaceFor(_hit.surface));
+        this.impact(_hit.point, _hit.normal, _hit.surface === "masonry" ? "default" : _hit.surface);
         return;
       }
       // Invisible blocker (clip box with no art near it): no hole in thin air.
       this.lastDecal = { placement: "none", surface: null, objectName: null, scale: 0 };
-      if (colliderHit) this.impactParticle.emit(colliderHit.point, colliderHit.normal, "default");
+      if (colliderHit) this.impact(colliderHit.point, colliderHit.normal, "default");
       return;
     }
     if (colliderHit) this.spawn(colliderHit.point, colliderHit.normal);
@@ -397,14 +405,19 @@ export class BulletHoleManager {
   spawn(
     hitPoint: Vec3Like,
     hitNormal: Vec3Like,
-    options?: { surface?: ImpactSurface },
+    options?: { surface?: "default" | "metal" },
   ): void {
     _position.set(hitPoint.x, hitPoint.y, hitPoint.z);
     _normal.set(hitNormal.x, hitNormal.y, hitNormal.z).normalize();
     const surface: DecalSurfaceClass = options?.surface === "metal" ? "metal" : "masonry";
     const scale = this.placeDecal(_position, _normal, surface, _tint.setRGB(0.55, 0.47, 0.36), null, null);
     this.lastDecal = { placement: "collider", surface, objectName: null, scale };
-    this.impactParticle.emit(hitPoint, hitNormal, options?.surface ?? "default");
+    this.impact(hitPoint, hitNormal, options?.surface ?? "default");
+  }
+
+  private impact(point: Vec3Like, normal: Vec3Like, surface: ImpactSurface, basin: typeof _hit.basin = null): void {
+    if (!this.options.reducedMotion?.matches) this.impactParticle.emit(point, normal, surface, basin);
+    this.options.onImpact?.(surface, point);
   }
 
   private placeDecal(
@@ -508,10 +521,6 @@ export class BulletHoleManager {
     material.dispose();
     this.impactParticle.dispose(scene);
   }
-}
-
-function impactSurfaceFor(surface: DecalSurfaceClass): ImpactSurface {
-  return surface === "metal" ? "metal" : "default";
 }
 
 function rotateAboutNormal(vector: Vector3, normal: Vector3, angle: number): void {

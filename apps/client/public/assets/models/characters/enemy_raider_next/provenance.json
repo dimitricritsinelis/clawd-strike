@@ -3,13 +3,13 @@
   "status": "Owner-approved HD Raider, optimized game export",
   "surface": {
     "clipFrames": 573,
-    "masterTriangles": 80400,
+    "masterTriangles": 79566,
     "retainedMidpoints": 8,
-    "fittedVertices": 8067
+    "fittedVertices": 7700
   },
   "maps": "8K cloth, leather, dedicated glove and mask panels filtered to 4096 color and tangent normal, 2048 surface response. Fixed 1K rifle with blue steel and oiled wood.",
   "source": "repo://assets/source/enemy-raider/build.py",
-  "sourceMd5": "0aa2baf63dca453397d444efed756b32",
+  "sourceMd5": "063919363edb5444cf884e7419fdf632",
   "license": "Existing project Tripo character; rifle derivative CC-BY-NC-4.0; new rig and motion Project-Original",
   "dependencies": [
     {
@@ -35,6 +35,10 @@
   "bones": 20,
   "heightM": 1.8,
   "motion": "Pivoting lead and follow sidesteps, heel recovery, calibrated rifle and hand contact, suspended pack and thigh-mounted holster.",
+  "gripShapes": [
+    "Release_L",
+    "Release_R"
+  ],
   "detailSources": [
     {
       "file": "assets/source/enemy-raider/wardrobe.py",
@@ -42,7 +46,7 @@
     },
     {
       "file": "assets/source/enemy-raider/grip.py",
-      "md5": "594ef6089b660c3ee9ccf6a52beae17e"
+      "md5": "df832b9a1888f6cd74bbea61a0737200"
     },
     {
       "file": "assets/source/enemy-raider/surface.py",
@@ -68,7 +72,7 @@
   "files": [
     {
       "file": "raider.glb",
-      "md5": "679dbdad57a0d2781dd0132a4b052cbd"
+      "md5": "bd2b59fca37fe3972945f03303ce64c2"
     }
   ]
 }

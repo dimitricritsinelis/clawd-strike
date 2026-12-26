@@ -1,9 +1,10 @@
 import type { Game } from "../game/Game";
 import type { RuntimeControlMode } from "../utils/UrlParams";
-import type { RuntimeWarmupAssets } from "../warmup";
+import type { RuntimeLaunchSelection } from "../../loading-screen/types";
 import type { GameplayProfileIdentity } from "../../../../shared/gameplayProfile";
 import type { SharedChampion } from "../../../../shared/highScore";
 import type { RuntimeVisibleAsset, ScenePerfSnapshot } from "./sceneTelemetry";
+import type { PlayPerformance } from "./playPerformance";
 
 export type RevealPhase = "warming" | "ready" | "revealing" | "active";
 
@@ -355,7 +356,7 @@ export type RuntimeHandle = {
   teardown: () => void;
   getRootElement: () => HTMLDivElement;
   beginReveal: () => void;
-  activate: () => void;
+  activate: (fromLobby: boolean) => void;
 };
 
 export type RuntimeBootstrapOptions = {
@@ -363,6 +364,8 @@ export type RuntimeBootstrapOptions = {
   playerName?: string;
   /** Resolves only after the player submits a valid name. */
   player?: Promise<string>;
-  signal?: AbortSignal;
-  warmup?: RuntimeWarmupAssets | null;
+  controller: AbortController;
+  onPrepared: () => void;
+  performanceReport?: PlayPerformance | undefined;
+  onGraphicsLost: (selection: RuntimeLaunchSelection) => void;
 };

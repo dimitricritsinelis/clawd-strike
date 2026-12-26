@@ -420,21 +420,17 @@ function createGroundContactTexture(): DataTexture {
     for (let x = 0; x < size; x += 1) {
       const nx = (x + 0.5) / size - 0.5;
       const ny = (y + 0.5) / size - 0.5;
-      const radial = Math.min(1, Math.hypot(nx, ny) / 0.5);
-      // Hold the occlusion across the footprint and release it over the outer
-      // third, so the darkening still reads where an object actually meets the
-      // ground instead of fading out before it clears the object's silhouette.
-      // A real contact seam is dark and short: it holds full strength right up
-      // to the silhouette and dies within a fraction of the object's own size.
-      // A wide, weak apron only reads under a zoom and looks like a decal at
-      // playing distance.
-      const t = Math.max(0, Math.min(1, (1 - radial) / 0.28));
-      const core = t * t * (3 - 2 * t);
+      // Round the corners of the footprint, keeping the shading underneath
+      // crate corners without leaving a square edge around jars and baskets.
+      const radial = 2 * Math.sqrt(Math.sqrt(nx ** 4 + ny ** 4));
+      const t = Math.max(0, Math.min(1, (.88 - radial) / .25));
+      const rim = Math.max(0, Math.min(1, (1 - radial) / .34));
+      const core = .74 * t * t * (3 - 2 * t) + .26 * rim * rim * (3 - 2 * rim);
       // Dust and sweepings gather in a broken ring around anything that has sat
       // still, so the outer falloff carries a little grain rather than fading
       // as a perfect circle.
-      const drift = 0.88 + 0.12 * Math.sin(Math.atan2(ny, nx) * 5.5 + radial * 7.3);
-      const alpha = Math.max(0, Math.min(0.82, core * 0.82 * drift));
+      const drift = .94 + .06 * Math.sin(Math.atan2(ny, nx) * 5 + radial * 7.3);
+      const alpha = core * .87 * drift;
       const offset = (y * size + x) * 4;
       data[offset] = 38;
       data[offset + 1] = 30;

@@ -243,6 +243,12 @@ export class Ak47FireController {
     this.fireIntervalS = Math.max(0.02, interval);
   }
 
+  /** A tap already released between frames must never create a buffered round. */
+  canFireTap(): boolean {
+    return !this.fireHeldLastFrame && !this.bufferedShot
+      && this.timeSinceLastShotS >= this.fireIntervalS - FIRE_TIME_EPSILON_S;
+  }
+
   reset(): void {
     this.fireIntervalS = DEFAULT_FIRE_INTERVAL_S;
     this.spreadRng.reset();
@@ -489,6 +495,10 @@ export class Ak47FireController {
     return this.shotIndex === 0 && this.timeSinceLastShotS >= RECOIL_RESET_DELAY_S;
   }
 
+  hasFirstShotAccuracy(grounded: boolean, speedMps: number): boolean {
+    return grounded && speedMps <= STATIONARY_SPEED_EPS_MPS && this.isFirstShotReady();
+  }
+
   private computeSpreadDeg(grounded: boolean, speedMps: number): number {
     const speed = Math.max(0, speedMps);
     const speedNorm = Math.min(1, speed / RUN_SPEED_MPS);
@@ -506,7 +516,7 @@ export class Ak47FireController {
     // First-shot accuracy bonus: if the spray has fully reset and the player
     // is stationary and grounded, suppress bloom entirely and tighten the base
     // spread for a near-perfect first bullet.
-    if (this.isFirstShotReady() && grounded && speed <= STATIONARY_SPEED_EPS_MPS) {
+    if (this.hasFirstShotAccuracy(grounded, speed)) {
       return baseSpreadDeg * 0.4; // near-perfect accuracy for the first clean tap
     }
 

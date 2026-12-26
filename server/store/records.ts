@@ -52,6 +52,30 @@ function warnMalformedChampionRow(context: string, holderName: string): void {
   console.warn(`[shared-champion] ignoring malformed champion row from ${context}: ${JSON.stringify(holderName)}`);
 }
 
+// The released v1 format also occurs on unexpired tokens and in audit history.
+function revisionBoardKey(identity: GameplayProfileIdentity): string {
+  return [
+    "profile-v1",
+    SHARED_CHAMPION_SCORE_RULESET,
+    identity.balanceSeason,
+    identity.profileId,
+    identity.tuningRevision,
+  ].map(encodeURIComponent).join(":");
+}
+
+function matchesStoredBoard(key: string | null, identity: GameplayProfileIdentity): boolean {
+  return key === deriveSharedChampionBoardKey(identity) || key === revisionBoardKey(identity);
+}
+
+/** Carry the last published competition forward, leaving retired boards archived. */
+export function releasedChampionKey(identity: GameplayProfileIdentity): string | null {
+  if (identity.balanceSeason !== "preseason-2026-08") return null;
+  return revisionBoardKey({
+    ...identity,
+    tuningRevision: `${identity.profileId}-baseline-ae7e6e5c23ae-r8`,
+  });
+}
+
 export function mapRowToChampion(row: ChampionRow, context: string): SharedChampion | null {
   const holderName = parseStoredPlayerName(row.holder_name);
   if (holderName === null) {
@@ -74,7 +98,8 @@ export function mapRowToChampion(row: ChampionRow, context: string): SharedChamp
   if (hasProfileMetadata && (
     identity === null
     || row.ruleset !== SHARED_CHAMPION_SCORE_RULESET
-    || row.board_key !== deriveSharedChampionBoardKey(identity)
+    || !isGameplayProfileCompatibleWithControlMode(identity, row.holder_mode)
+    || !matchesStoredBoard(row.board_key, identity)
   )) {
     return null;
   }
@@ -199,7 +224,7 @@ export function getSharedChampionRunTokenProfileIdentity(
   const identity = parseStoredGameplayProfileIdentity(record);
   if (!identity) return null;
   if (record.ruleset !== SHARED_CHAMPION_SCORE_RULESET) return null;
-  if (record.boardKey !== deriveSharedChampionBoardKey(identity)) return null;
+  if (!matchesStoredBoard(record.boardKey, identity)) return null;
   return identity;
 }
 
@@ -246,7 +271,7 @@ export function normalizeRunRecord(input: {
     balanceSeason: derived.balanceSeason,
     profileId: derived.profileId,
     tuningRevision: derived.tuningRevision,
-    boardKey: derived.boardKey,
+    boardKey: input.tokenRecord.boardKey,
     startedAt: new Date(input.tokenRecord.issuedAt).toISOString(),
     endedAt: endedAt.toISOString(),
     elapsedMs: derived.elapsedMs,

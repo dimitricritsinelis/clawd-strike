@@ -217,6 +217,37 @@ def sculpt(arm):
     arm['sculptedGlove'] = 1
 
 
+def fit_support_glove(arm):
+    """Round the thumb cap and fill the hollow behind the index in the open pattern.
+
+    The suede and its seam need the same cut as the knit. Keep the pad face
+    planted when the distal joint curls around either magazine.
+    """
+    if arm.get('supportFit'):
+        return
+    hand = arm.data.bones['SupportHand'].matrix_local
+    tip = arm.data.bones['L_thumb.03'].matrix_local.inverted() @ hand
+    from_tip = tip.to_3x3().transposed()
+    for ob in bpy.context.scene.objects:
+        if ob.name != 'L_GloveAndForearm' and not ob.name.startswith(('Palm heel', 'Palm overlay')):
+            continue
+        frame = hand.inverted() @ arm.matrix_world.inverted() @ ob.matrix_world
+        inverse = frame.inverted()
+        for v in ob.data.vertices:
+            point = frame @ v.co
+            x, y, z = point * 1000
+            if x < -44:
+                a, b, _ = (tip @ point) * 1000
+                # Pad the back, leaving the end and its contact with the
+                # incoming magazine at the full length of the finger.
+                swell = bell((b-15)/8) * ramp(3,-3,a) * ramp(24,18,b)
+                point += from_tip @ Vector((-.004, .0011, .0019)) * swell * ramp(-44,-53,x)
+            point.z += .00355 * bell((x+26)/15, (y-74)/13) * bell((z-17)/10)
+            v.co = inverse @ point
+        ob.data.update()
+    arm['supportFit'] = True
+
+
 def prepare_palm(arm):
     """Independent hypothenar and thumb-side skin, separate from fingertip IK."""
     if arm.data.bones.get('PalmCup'):

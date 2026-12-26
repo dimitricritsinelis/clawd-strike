@@ -158,6 +158,15 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
     const get = (name: string) => scene.getObjectByName(name) as Object3D;
     const bolt = get("Bolt"), magazine = get("Magazine"), spare = get("MagazineSpare"), hand = get("SupportHand");
     const flash = get("MuzzleFlame"), pose = get("AK47_AnimatedPose"), rig = get("AK47_Rig");
+    const muzzleLights = () => {
+      const lights: number[] = [];
+      flash.parent!.traverseVisible(object => {
+        const light = object as import("three").PointLight;
+        if (light.isPointLight) lights.push(light.intensity);
+      });
+      return lights;
+    };
+    const idleLights = muzzleLights();
     const world = (object: Object3D) => object.getWorldPosition(new Vector3());
     const worldScale = (object: Object3D) => object.getWorldScale(new Vector3()).x;
     const packageScale = {
@@ -204,6 +213,7 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
     vm.triggerShotFx();
     vm.updateFromMainCamera(camera, .1);
     const fired = { bolt: bolt.position.x, flash: flash.visible, rise: pose.rotation.x };
+    const shotLights = muzzleLights();
     const frozen = { bolt: bolt.position.toArray(), pose: pose.position.toArray(), rotation: pose.rotation.toArray() };
     vm.updateFromMainCamera(camera, 0);
     const paused = { bolt: bolt.position.toArray(), pose: pose.position.toArray(), rotation: pose.rotation.toArray() };
@@ -215,6 +225,7 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
     }
     vm.updateFromMainCamera(camera, .1);
     const flashEnded = !flash.visible;
+    const fadedLights = muzzleLights();
     vm.reset();
     const marks = AK47_RELOAD_MARKS as Record<string, number>;
     const duration = AK47_RELOAD_DURATION_S as number;
@@ -436,7 +447,7 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
     const landscapeZoom = vm.viewModelCamera.zoom;
     vm.dispose();
     return {
-      portrait, landscapeZoom,
+      portrait, landscapeZoom, idleLights, shotLights, fadedLights,
       packageScale, marks, duration, clip, provenance: { animations: provenance.animations, clips: provenance.reload?.clips, audioMarks: provenance.reload?.audioMarks },
       rest, readyGrip, foreEndFingerGaps, fired, frozen, paused, lowFpsBolt, flashEnded, reloadWeight, start, end, windows, hold,
       maxBoltTravel, minSeatedScale, partialScale, midSwap, afterLatch, armBones, maxArmStepDeg, maxDigitStepDeg, maxDigitDisplacement, wrists,
@@ -456,7 +467,7 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
   expect(result.provenance.animations).toEqual(["Idle", "Fire", "Reload"]);
   expect(result.provenance.clips).toEqual({ Reload: result.duration });
   expect(result.provenance.audioMarks).toEqual(result.marks);
-  // Idle support grip on the handguard (unchanged from the approved ready pose).
+  // Idle support grip on the handguard.
   expect(result.readyGrip.thumbSide).toBeLessThan(-.015);
   expect(result.readyGrip.fingerSides.every((side: number) => side > .005)).toBe(true);
   expect(result.readyGrip.palmAcrossGun, "palm must cup from near side to far side").toBeGreaterThan(.04);
@@ -468,6 +479,10 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
   expect(result.fired.bolt).toBeLessThan(result.rest.bolt - .01);
   expect(result.fired.rise).toBeGreaterThan(.005);
   expect(result.fired.flash).toBe(true);
+  expect(result.idleLights).toEqual([0]);
+  expect(result.shotLights).toHaveLength(1);
+  expect(result.shotLights[0]).toBeGreaterThan(0);
+  expect(result.fadedLights).toEqual([0]);
   expect(result.socketParent).toBe("MuzzleSocket");
   expect(result.frozen).toEqual(result.paused);
   expect(result.lowFpsBolt.every((x: number) => x < -.01)).toBe(true);
@@ -944,10 +959,13 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
       }
       return odd;
     };
-    const gameView = () => {
+    const renderIds = () => {
       renderer.render(scene, vm.viewModelCamera);
       const gl = renderer.getContext();
       gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    };
+    const gameView = () => {
+      renderIds();
       // In a left hand, wrist-to-knuckles crossed with index-to-little-finger points out of the back of the hand.
       const row = knuckles.map((bone) => bone.getWorldPosition(new Vector3()));
       const center = row.reduce((sum, point) => sum.add(point), new Vector3()).divideScalar(row.length);
@@ -1014,6 +1032,28 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
     // The best opposing fingertip can hide three floating fingers. Measure
     // the actual skinned tip regions independently throughout both carries.
     const fingerTips = fingers.map((finger) => skinned(`L_f_${finger}03`));
+    // A touching fingertip can still leave a strip of street between the
+    // thumb web and the wood. Check the whole seam in the player's view.
+    const ready = [0, marks.handOnHandguard!].map((seconds) => {
+      poseAt(seconds);
+      renderIds();
+      const [left, top] = toScreen(thumb[2]!);
+      const [right, bottom] = toScreen(knuckles[1]!);
+      let contactRows = 0, widestGap = 0;
+      for (let y = Math.ceil(bottom); y < top; y++) {
+        let lastGlove = -1;
+        for (let x = Math.floor(left); x < right; x++) {
+          const i = 4 * (y * W + x);
+          if (pixels[i]! > 200) lastGlove = x;
+          else if (lastGlove >= 0 && pixels[i + 2]! > 200) {
+            widestGap = Math.max(widestGap, x - lastGlove - 1);
+            contactRows++;
+            break;
+          }
+        }
+      }
+      return { seconds, contactRows, widestGap };
+    });
     const samples = times.map((seconds) => {
       poseAt(seconds);
       const head = thumb.map((bone) => bone.getWorldPosition(new Vector3()));
@@ -1068,12 +1108,12 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
     });
     vm.dispose();
     renderer.dispose();
-    return { alongBone, padOffHingeSideDeg, distalCount: distal.length, padSideCount: padSide.filter(Boolean).length, proximalCount: proximal.length, samples, windows, opposition };
+    return { alongBone, padOffHingeSideDeg, distalCount: distal.length, padSideCount: padSide.filter(Boolean).length, proximalCount: proximal.length, samples, windows, opposition, ready };
   }, { hingeArray: [...THUMB_HINGE] as [number, number, number] });
   const r = (value: number, digits = 1) => +value.toFixed(digits);
   console.info("Reload held thumb:", JSON.stringify({
     alongBoneDeg: r(result.alongBone, 3), padOffHingeSideDeg: r(result.padOffHingeSideDeg), distal: result.distalCount, padSide: result.padSideCount, proximal: result.proximalCount,
-    opposition: result.opposition,
+    ready: result.ready, opposition: result.opposition,
     samples: result.samples.map((s) => `${s.seconds} ${s.magazine}: mcp ${r(s.mcpDeg)} (side ${r(s.mcpSideDeg)}) ip ${r(s.ipDeg)} (side ${r(s.ipSideDeg)}) distal ${r(s.distalMin * 1000, 2)} mm, ${r(s.distalShare * 100)}% <= 2 mm, pad side ${r(s.padSideShare * 100)}%; proximal ${r(s.proximalMin * 1000, 2)} mm; tip ${r(s.tipBehindRear * 1000)} mm behind rear edge; screen mcp ${s.screenMcpDeg === null ? "out of frame" : r(s.screenMcpDeg)} ip ${s.screenIpDeg === null ? "out of frame" : r(s.screenIpDeg)}; ring magazine ${r(s.ringMagazineShare * 100)}% ${JSON.stringify(s.ring)}`),
   }));
   console.info("Reload held thumb ring, top-left pixels (thumb CMC, MCP, IP, tip, index tip, DIP, PIP, MCP):", JSON.stringify(result.samples.map((s) => [s.seconds, s.ringScreen])));
@@ -1085,6 +1125,10 @@ test("reload thumb wraps each held magazine: bent at MCP and IP, pad on the maga
   expect(result.distalCount).toBeGreaterThan(100);
   expect(result.proximalCount).toBeGreaterThan(100);
   expect(result.padSideCount, "suede-facing distal vertices").toBeGreaterThan(100);
+  for (const pose of result.ready) {
+    expect(pose.contactRows, `visible thumb against handguard at ${pose.seconds}s`).toBeGreaterThan(12);
+    expect(pose.widestGap, `daylight under handguard at ${pose.seconds}s`).toBeLessThanOrEqual(1);
+  }
   // The screen checks skip samples where the thumb has left the frame (the old
   // magazine is carried out of the bottom-left before the let-go); they must
   // still judge most of the hold.

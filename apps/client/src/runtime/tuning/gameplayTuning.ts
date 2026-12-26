@@ -135,8 +135,15 @@ export type GameplayTuning = DeepReadonly<{
     speedMultiplier: number;
     rapidFireIntervalS: number;
     rapidReloadSpeedMultiplier: number;
-    /** Bottomless Mag: magazines still empty and reload, but reloads never drain reserve ammo. */
+    /** Bottomless Mag fills the magazine and suspends ammunition use. */
     freeReloads: boolean;
+    vampireKillHeal: number;
+    chainRadiusM: number;
+    chainDamage: number;
+    splashRadiusM: number;
+    splashDamage: number;
+    enemyTimeScale: number;
+    killExtensionS: number;
     shieldHealth: number;
     /** Iron Skin: the shield stays until damage breaks it instead of expiring on a timer. */
     shieldPersistsUntilBroken: boolean;
@@ -335,6 +342,7 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
   if (economy.regeneration.cap <= 0 || economy.regeneration.cap > economy.maxHealth) errors.push("player.economy.regeneration.cap must be within player health bounds");
 
   if (!isFiniteNumber(buffs.dropChancePerKill) || buffs.dropChancePerKill < 0 || buffs.dropChancePerKill > 1) errors.push("buffs.dropChancePerKill must be in [0, 1]");
+  if (buffs.enemyTimeScale >= 1) errors.push("buffs.enemyTimeScale must be less than 1");
   if (buffs.pity.enabled) {
     if (!Number.isInteger(buffs.pity.maxConsecutiveMisses) || (buffs.pity.maxConsecutiveMisses ?? 0) < 1) {
       errors.push("enabled buffs.pity must define a positive maxConsecutiveMisses");
@@ -502,6 +510,13 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
     rapidFireIntervalS: 0.08,
     rapidReloadSpeedMultiplier: 1.35,
     freeReloads: true,
+    vampireKillHeal: 30,
+    chainRadiusM: 8,
+    chainDamage: 60,
+    splashRadiusM: 4,
+    splashDamage: 40,
+    enemyTimeScale: 0.4,
+    killExtensionS: 2,
     shieldHealth: 30,
     shieldPersistsUntilBroken: true,
   },

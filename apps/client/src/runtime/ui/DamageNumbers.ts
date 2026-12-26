@@ -17,7 +17,7 @@ type DamageEntry = {
   timerS: number;
   velY: number; // pixels per second, upward
   currentY: number;
-  startX: number;
+  startX: number; // percentage of viewport width
   total: number;
   isHeadshot: boolean;
   punchElapsedS: number;
@@ -127,16 +127,34 @@ export class DamageNumbers {
     // Cull if behind camera or out of view
     if (v.z > 1 || screenX < -5 || screenX > 105 || screenY < -5 || screenY > 105) return;
 
-    // Horizontal jitter so separate numbers don't perfectly overlap
-    const jitterX = (Math.random() - 0.5) * 3.5; // in % units
-    const jitterY = (Math.random() - 0.5) * 1.5;
+    // Keep the hit marker and the struck surface clear. Spread a burst
+    // across both sides of the reticle before opening another row.
+    const height = window.innerHeight;
+    const width = window.innerWidth;
+    const gap = Math.min(width * .23, Math.max(58, height * .11));
+    const centered = Math.abs(screenX - 50) * width / 100 < gap;
+    const side = gap * 100 / width;
+    let startX = centered ? 50 + side : screenX;
+    let startY = screenY * height / 100;
+    const occupied = (x: number) => this.entries.some(entry =>
+      entry.timerS > .14 && Math.abs(entry.startX - x) * width / 100 < 48
+      && Math.abs(entry.currentY - startY) < (isHeadshot || entry.isHeadshot ? 32 : 23));
+    // Fill downward on center hits to keep head-level labels legible.
+    const step = screenY > 65 ? -28 : 28;
+    while (startY > 38 && startY < height - 38 && occupied(startX)) {
+      if (centered && !occupied(50 - side)) {
+        startX = 50 - side;
+        break;
+      }
+      startY += step;
+    }
 
     const el = this.freeEls.pop() ?? document.createElement("div");
 
     Object.assign(el.style, {
       position: "absolute",
-      left: `${(screenX + jitterX).toFixed(1)}%`,
-      top: `${(screenY + jitterY).toFixed(1)}%`,
+      left: `${startX.toFixed(1)}%`,
+      top: `${startY}px`,
       fontFamily: SANS_FONT,
       pointerEvents: "none",
       userSelect: "none",
@@ -147,14 +165,12 @@ export class DamageNumbers {
 
     this.root.append(el);
 
-    const startY = ((screenY + jitterY) / 100) * window.innerHeight;
-
     const entry: DamageEntry = {
       el,
       timerS: FADE_DURATION_S,
       velY: RISE_SPEED_PX,
       currentY: startY,
-      startX: screenX + jitterX,
+      startX,
       total: damage,
       isHeadshot,
       punchElapsedS: 0,

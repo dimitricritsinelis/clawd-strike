@@ -88,7 +88,7 @@ export class RaiderPosture {
   }
 
   apply(pose: RaiderPose | undefined, position: Vector3, heading: number, dt: number, run: number, brake: number,
-    shotAge: number): void {
+    shotAge: number, brace: number): void {
     if (!this.barrel) return;
     this.restoreWeapon();
     if (!pose && shotAge >= .6) return;
@@ -132,7 +132,9 @@ export class RaiderPosture {
     this.offset.addScaledVector(this.aim, ray).normalize();
     this.correction.setFromUnitVectors(this.offset, this.direction.normalize());
     this.correction.slerp(IDENTITY, pose ? 1 - .98 * this.ready : 1);
-    const carry = (1 - this.ready) * (.21 + .14 * run);
+    // Walk at low ready. Tuck the stock closer and lower the muzzle
+    // further when running, releasing the carry as sight is acquired.
+    const carry = (1 - this.ready) * (.2 + .28 * run);
     // Let the shoulders finish the turn. Keep the chest and head upright
     // when the arms lower the muzzle into a running carry.
     this.weaponTurn.identity().slerp(this.correction, .23);
@@ -160,7 +162,8 @@ export class RaiderPosture {
     this.chest.getWorldQuaternion(this.rotation);
     this.inverse.copy(this.rotation).invert();
     this.weaponTurn.premultiply(this.inverse).multiply(this.rotation);
-    this.offset.copy(this.direction).multiplyScalar(-.018 * kick).applyQuaternion(this.inverse);
+    const tuck = .032 * run * (1 - this.ready) + .012 * brace;
+    this.offset.copy(this.direction).multiplyScalar(-.018 * kick - tuck).applyQuaternion(this.inverse);
     for (const { node, position: rest, rotation } of this.mounts) {
       node.position.copy(rest).applyQuaternion(this.weaponTurn).add(this.offset);
       node.quaternion.multiplyQuaternions(this.weaponTurn, rotation);
@@ -169,7 +172,7 @@ export class RaiderPosture {
       this.wrist.copy(arm.position).applyQuaternion(this.weaponTurn).add(this.offset).applyMatrix4(this.chest.matrixWorld);
       this.correction.setFromAxisAngle(this.lateral, arm.side * (.018 * inhale - .042 * absorb));
       this.rotateWorld(arm.shoulder, this.correction);
-      this.solveArm(arm.upper, arm.elbow, arm.hand, arm.side * (.10 * run + .055 * absorb + .045 * brake));
+      this.solveArm(arm.upper, arm.elbow, arm.hand, arm.side * (.10 * run + .055 * absorb + .045 * brake + .07 * brace));
       arm.elbow.getWorldQuaternion(this.inverse).invert();
       arm.hand.quaternion.copy(this.inverse).multiply(this.chest.getWorldQuaternion(this.rotation))
         .multiply(this.weaponTurn).multiply(arm.rotation).normalize();

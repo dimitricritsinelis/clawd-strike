@@ -9,7 +9,7 @@ import {
   type Texture,
   Vector2,
   type Vector3,
-  WebGLRenderer,
+  type WebGLRenderer,
   WebGLRenderTarget,
   DepthTexture,
 } from "three";
@@ -18,8 +18,10 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { SceneDepthGtaoPass } from "./SceneDepthGtaoPass";
-import { resolveDesktopMaxPixelRatio, resolveDynamicResolution } from "../utils/UrlParams";
+import { resolveDesktopMaxPixelRatio, resolveDynamicResolution, type RuntimeControlMode } from "../utils/UrlParams";
+import type { GraphicsContext } from "./graphicsContext";
 import { DynamicResolution } from "./DynamicResolution";
+import type { WallFootVisibility } from "./wallFootVisibility";
 
 
 // ── Ambient-occlusion tuning constants ──────────────────────────────
@@ -40,24 +42,20 @@ const AO_SAMPLES = 24;
 // (see SCENE_ENVIRONMENT_INTENSITY in Game.ts), not from this pass: taking it to
 // 0 closed only 6-12% of each camera's gap.
 const AO_BLEND_INTENSITY = 0.78;
-// Lowest pixel ratio dynamic resolution may use: the standard tier's budget.
-const DYNAMIC_RESOLUTION_FLOOR = 1.1;
-
-// Occlusion grid density in CSS pixels. At 2x DPR the horizon search runs on
-// the CSS grid (a quarter of the device pixels) and a depth-aware upsample
-// restores full-resolution silhouettes; at 1x or below it is full resolution.
-// Normals come from full-resolution depth either way.
-const AO_PIXEL_RATIO = 1;
+// Give ordinary 1x displays some headroom only after reducing effects.
+const DYNAMIC_RESOLUTION_FLOOR = 0.75;
+// An RGBA16F color sample and depth sample use 12 bytes together. Retain
+// at most the existing 1440p 4x attachments (~169 MiB) during AA probes.
+const MAX_REUSABLE_SAMPLES = 2560 * 1440 * 4;
 
 /**
- * The AO pass reads the beauty pass's depth, so both composer targets carry a
- * depth texture (the composer ping-pongs them). Occluders are exactly what the
+ * AO reads the beauty pass's depth. Occluders are exactly what the
  * player sees: alpha-tested palm fronds only where they are opaque, canopy
  * cloth from below, and nothing that does not write depth.
  */
 export function attachComposerDepth(composer: EffectComposer): void {
   for (const target of [composer.renderTarget1, composer.renderTarget2]) {
-    if (!target.depthTexture) target.depthTexture = new DepthTexture(target.width, target.height);
+    if (target.depthBuffer && !target.depthTexture) target.depthTexture = new DepthTexture(target.width, target.height);
   }
 }
 
@@ -135,6 +133,8 @@ const GOLDEN_POST_SHADER = {
   `,
 };
 type RendererOptions = {
+  controlMode: RuntimeControlMode;
+  graphics: GraphicsContext;
   ao: boolean;
   post: boolean;
   maxPixelRatio?: number | undefined;
@@ -150,68 +150,15 @@ export type RendererPerfInfo = {
   textures: number;
 };
 
-type WebGLContextLike = WebGLRenderingContext | WebGL2RenderingContext;
-
-function tryCreateWebGLContext(canvas: HTMLCanvasElement, needsAA: boolean): WebGLContextLike | null {
-  try {
-    const attributes: WebGLContextAttributes = {
-      alpha: false,
-      antialias: needsAA,
-      depth: true,
-      stencil: false,
-      premultipliedAlpha: true,
-      preserveDrawingBuffer: false,
-      powerPreference: "high-performance",
-      failIfMajorPerformanceCaveat: false,
-      desynchronized: true,
-    };
-
-    const webgl2 = canvas.getContext("webgl2", attributes) as WebGL2RenderingContext | null;
-    if (webgl2) return webgl2;
-
-    const webgl1 = canvas.getContext("webgl", attributes) as WebGLRenderingContext | null;
-    if (webgl1) return webgl1;
-
-    const experimental = canvas.getContext("experimental-webgl", attributes) as WebGLRenderingContext | null;
-    if (experimental) return experimental;
-  } catch {
-    // Ignore and treat WebGL as unavailable.
-  }
-  return null;
-}
-
 export class Renderer {
   readonly softwareRendering: boolean;
   readonly canvas: HTMLCanvasElement;
   readonly hasWebGL: boolean;
-  private contextLost = false;
+  private reducedGraphics: boolean;
   private softwareFrameFence: WebGLSync | null = null;
-  private onContextLostCallback: (() => void) | null = null;
-  private onContextRestoredCallback: (() => void) | null = null;
 
-  private readonly onContextLost = (event: Event): void => {
-    // Without preventDefault the browser will not attempt a restore at all.
-    event.preventDefault();
-    this.contextLost = true;
-    this.softwareFrameFence = null;
-    console.warn("[renderer] WebGL context lost");
-    this.onContextLostCallback?.();
-  };
-
-  private readonly onContextRestored = (): void => {
-    this.contextLost = false;
-    console.info("[renderer] WebGL context restored");
-    this.onContextRestoredCallback?.();
-  };
-
-  /** True while the GPU context is gone and draw calls would be discarded. */
   isContextLost(): boolean {
-    return this.contextLost;
-  }
-
-  setContextLossHandlers(handlers: { onLost?: () => void; onRestored?: () => void }): void {
-    this.onContextLostCallback = handlers.onLost ?? null;
-    this.onContextRestoredCallback = handlers.onRestored ?? null;
+    return this.renderer?.getContext().isContextLost() ?? false;
   }
 
   private readonly renderer: WebGLRenderer | null;
@@ -222,60 +169,18 @@ export class Renderer {
   private environmentTarget: WebGLRenderTarget | null = null;
   private width = 1;
   private height = 1;
-  private readonly effectiveMaxPixelRatio: number;
+  private effectiveMaxPixelRatio: number;
   private readonly dynamicResolution: DynamicResolution | null = null;
+  private reusableWorldSamples = 0;
   private lastPresentAtMs: number | null = null;
   constructor(private readonly mountEl: HTMLElement, options: RendererOptions) {
-    this.effectiveMaxPixelRatio = options.maxPixelRatio ?? resolveDesktopMaxPixelRatio(window.location.search);
-    const fullPixelRatio = Math.min(window.devicePixelRatio || 1, this.effectiveMaxPixelRatio);
-    const minPixelRatio = options.minPixelRatio ?? DYNAMIC_RESOLUTION_FLOOR;
-    const adaptive = options.minPixelRatio !== undefined || options.maxPixelRatio === undefined;
-    // Mobile has an explicit budget independent of the desktop quality tier,
-    // but keeps QA, authored shots, agent runs and explicit overrides unchanged.
-    const dynamicResolutionEnabled = resolveDynamicResolution(window.location.search, {
-      bypassQualityTier: options.minPixelRatio !== undefined,
-    });
-    if (adaptive && fullPixelRatio > minPixelRatio && dynamicResolutionEnabled) {
-      this.dynamicResolution = new DynamicResolution({ maxPixelRatio: fullPixelRatio, minPixelRatio });
-    }
-    // Pixel-ratio caps determine actual supersampling, even on Retina displays.
-    const needsAA = Math.min(window.devicePixelRatio || 1, this.effectiveMaxPixelRatio) < 1.5;
-    let canvas = document.createElement("canvas");
-    let context = tryCreateWebGLContext(canvas, needsAA);
-    let rendererName = "unavailable";
-    try {
-      const rendererInfo = context?.getExtension("WEBGL_debug_renderer_info");
-      if (context) rendererName = String(context.getParameter(rendererInfo ? rendererInfo.UNMASKED_RENDERER_WEBGL : context.RENDERER));
-    } catch {
-      // Driver telemetry is optional and must not prevent a supported boot.
-    }
-    this.softwareRendering = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(rendererName);
-    if (this.softwareRendering && context?.getContextAttributes()?.antialias) {
-      // Context attributes are immutable. Release the unmounted probe and
-      // keep software's default framebuffer single-sample like its HDR targets.
-      context.getExtension("WEBGL_lose_context")?.loseContext();
-      canvas = document.createElement("canvas");
-      context = tryCreateWebGLContext(canvas, false);
-    }
-
-    let renderer: WebGLRenderer | null = null;
-    if (context) {
-      try {
-        renderer = new WebGLRenderer({
-          canvas,
-          context,
-          antialias: needsAA && !this.softwareRendering,
-          alpha: false,
-          powerPreference: "high-performance",
-        });
-      } catch {
-        renderer = null;
-      }
-    }
-
+    const { renderer, rendererName, softwareRendering, reducedGraphics, canvas } = options.graphics;
+    this.softwareRendering = softwareRendering;
+    this.reducedGraphics = reducedGraphics || Boolean(renderer && !renderer.extensions.has("EXT_color_buffer_float"));
+    this.effectiveMaxPixelRatio = this.reducedGraphics ? 1 : options.maxPixelRatio ?? resolveDesktopMaxPixelRatio(window.location.search);
     this.renderer = renderer;
     this.hasWebGL = Boolean(renderer);
-    this.canvas = renderer ? renderer.domElement : canvas;
+    this.canvas = canvas;
     this.canvas.dataset.testid = "game-canvas";
     this.canvas.style.width = "100%";
     this.canvas.style.height = "100%";
@@ -283,13 +188,6 @@ export class Renderer {
     this.canvas.style.touchAction = "none";
 
     this.mountEl.append(this.canvas);
-
-    // A lost context leaves the canvas frozen while the simulation keeps
-    // running invisibly — the player sees a still image and keeps taking
-    // damage. Preventing the default lets the browser restore the context, and
-    // the flag lets the loop skip drawing into a dead context meanwhile.
-    this.canvas.addEventListener("webglcontextlost", this.onContextLost);
-    this.canvas.addEventListener("webglcontextrestored", this.onContextRestored);
 
     if (this.renderer) {
       this.renderer.outputColorSpace = SRGBColorSpace;
@@ -313,9 +211,12 @@ export class Renderer {
     this.resize();
 
     // ── Golden-hour composer (world-only; viewmodel is rendered directly after) ──
-    if (this.renderer && (options.ao || options.post)) {
+    if (this.renderer && !this.reducedGraphics && (options.ao || options.post)) {
       this.composer = new EffectComposer(this.renderer);
-      this.resize();
+      // RenderPass always fills readBuffer. The fullscreen AO composite swaps
+      // once, then grading swaps back. Without AO neither pass needs a swap.
+      // Only the world therefore needs depth, MSAA or a multisample resolve.
+      this.composer.writeBuffer.depthBuffer = false;
       const dpr = this.renderer.getPixelRatio();
 
       // Placeholder scene/camera — swapped each frame before render
@@ -323,13 +224,11 @@ export class Renderer {
       this.composer.addPass(this.worldPass);
 
       if (options.ao) {
-        // The occlusion this pass has to deliver is a 120 mm jamb reveal and a
-        // shutter sitting proud of its recess, about 12 CSS pixels at 10 m.
-        // Below the CSS grid it smears back into the wall plane, so the AO
-        // grid never drops under one sample per CSS pixel (AO_PIXEL_RATIO).
+        // The full CSS grid resolves a 120 mm jamb reveal at 10 m. Only shrink
+        // it after sustained misses, keeping full depth for the upsample.
         attachComposerDepth(this.composer);
         this.aoPass = new SceneDepthGtaoPass(this.width, this.height);
-        this.aoPass.aoPixelRatio = AO_PIXEL_RATIO;
+        this.aoPass.aoPixelRatio = 1;
         this.aoPass.blendIntensity = AO_BLEND_INTENSITY;
         this.aoPass.updateGtaoMaterial({
           radius: AO_RADIUS_M,
@@ -346,20 +245,35 @@ export class Renderer {
 
       if (options.post) {
         this.goldenPostPass = new ShaderPass(GOLDEN_POST_SHADER);
-        this.goldenPostPass.uniforms["resolution"]!.value.set(
-          this.width * dpr,
-          this.height * dpr,
-        );
+        this.goldenPostPass.needsSwap = options.ao;
         this.composer.addPass(this.goldenPostPass);
       } else {
         // With grading enabled its shader already writes ACES/sRGB straight
         // to the canvas, avoiding another full-resolution HDR round trip.
         this.composer.addPass(new OutputPass());
       }
+      this.resize();
+    }
+
+    const mobile = options.minPixelRatio !== undefined;
+    const adaptive = mobile || options.maxPixelRatio === undefined;
+    if (this.renderer && adaptive && resolveDynamicResolution(window.location.search, {
+      bypassQualityTier: mobile,
+      controlMode: options.controlMode,
+    })) {
+      this.dynamicResolution = new DynamicResolution({
+        maxPixelRatio: this.renderer.getPixelRatio(),
+        minPixelRatio: options.minPixelRatio ?? DYNAMIC_RESOLUTION_FLOOR,
+        ...(!mobile && { desktop: {
+          ao: Boolean(this.aoPass) && !new URLSearchParams(window.location.search).has("ao"),
+          msaa: Boolean(this.composer?.readBuffer.samples),
+        } }),
+      });
     }
     console.info(`[renderer] ${JSON.stringify({
       renderer: rendererName,
       softwareRendering: this.softwareRendering,
+      reducedGraphics: this.reducedGraphics,
       pixelRatioCap: this.effectiveMaxPixelRatio,
       shadows: this.renderer?.shadowMap.enabled ?? false,
       ao: this.aoPass !== null,
@@ -368,6 +282,16 @@ export class Renderer {
       composerSamples: this.composer
         ? [this.composer.renderTarget1.samples, this.composer.renderTarget2.samples]
         : [],
+    })}`);
+    this.logQuality();
+  }
+
+  private logQuality(): void {
+    console.info(`[renderer:quality] ${JSON.stringify({
+      pixelRatio: this.getCurrentPixelRatio(),
+      aoPixelRatio: this.aoPass ? this.aoPass.gtaoRenderTarget.width / this.width : 0,
+      composerSamples: this.composer?.readBuffer.samples ?? 0,
+      post: Boolean(this.goldenPostPass),
     })}`);
   }
 
@@ -415,16 +339,20 @@ export class Renderer {
   }
 
   resize(): void {
+    this.reusableWorldSamples = 0;
     const nextWidth = Math.max(1, this.mountEl.clientWidth || window.innerWidth);
     const nextHeight = Math.max(1, this.mountEl.clientHeight || window.innerHeight);
 
+    const sizeChanged = nextWidth !== this.width || nextHeight !== this.height;
     this.width = nextWidth;
     this.height = nextHeight;
     if (this.renderer) {
       const nativeDpr = window.devicePixelRatio || 1;
-      this.renderer.setPixelRatio(Math.min(nativeDpr, this.effectiveMaxPixelRatio, this.dynamicResolution?.pixelRatio ?? Infinity));
-      this.renderer.setSize(nextWidth, nextHeight, false);
-      const dpr = this.renderer.getPixelRatio();
+      const dpr = Math.min(nativeDpr, this.effectiveMaxPixelRatio, this.dynamicResolution?.pixelRatio ?? Infinity);
+      // Three's setPixelRatio also resizes the canvas. An AO-only change
+      // should leave the world, weapon and drawing buffer untouched.
+      if (dpr !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(dpr);
+      if (sizeChanged) this.renderer.setSize(nextWidth, nextHeight, false);
       if (this.composer) {
         // Canvas MSAA does not cover composer targets. Both HDR color and
         // depth attachments must support the selected low-DPR sample count.
@@ -433,7 +361,7 @@ export class Renderer {
         // SwiftShader advertises compatible counts, but repeatedly resolving
         // multisampled HDR targets stalls its GL queue. Keep the single-sample
         // composer used before MSAA was introduced on software renderers.
-        if (!this.softwareRendering && dpr < 1.5 && "getInternalformatParameter" in gl) {
+        if (!this.softwareRendering && dpr < 1.5 && (this.dynamicResolution?.allowMsaa ?? true) && "getInternalformatParameter" in gl) {
           const limit = Math.min(4, this.renderer.capabilities.maxSamples);
           const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
           const depthSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) as Int32Array | null;
@@ -442,14 +370,19 @@ export class Renderer {
           }
         }
         for (const target of [this.composer.renderTarget1, this.composer.renderTarget2]) {
-          if (target.samples !== samples) {
+          const targetSamples = target.depthBuffer ? samples : 0;
+          if (target.samples !== targetSamples) {
             target.dispose();
-            target.samples = samples;
+            target.samples = targetSamples;
           }
         }
-        this.aoPass?.setDevicePixelRatio(dpr);
+        if (this.aoPass) {
+          if (this.dynamicResolution) this.aoPass.aoPixelRatio = this.dynamicResolution.aoPixelRatio;
+          this.aoPass.setDevicePixelRatio(dpr);
+        }
         this.composer.setPixelRatio(dpr);
         this.composer.setSize(nextWidth, nextHeight);
+        if (this.worldPass) this.validateComposer(this.renderer, this.composer);
       }
       this.goldenPostPass?.uniforms["resolution"]!.value.set(nextWidth * dpr, nextHeight * dpr);
       return;
@@ -458,6 +391,53 @@ export class Renderer {
     // Headless / no-WebGL fallback: keep a correctly-sized canvas for layout and overlays.
     this.canvas.width = nextWidth;
     this.canvas.height = nextHeight;
+  }
+
+  /** Check the actual attachments once at allocation, never on the frame path. */
+  private validateComposer(renderer: WebGLRenderer, composer: EffectComposer): void {
+    const gl = renderer.getContext();
+    const previous = renderer.getRenderTarget();
+    const targets = [composer.readBuffer];
+    if (this.aoPass) targets.push(composer.writeBuffer, this.aoPass.gtaoRenderTarget, this.aoPass.pdRenderTarget);
+    try {
+      for (const target of targets) {
+        renderer.setRenderTarget(target);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error("Incomplete HDR framebuffer");
+        }
+      }
+      // In Three's explicit resolve path, a multisampled world target
+      // already has a second, single-sample framebuffer for color and
+      // depth. Validate both now so switching between them during play
+      // needs neither a reallocation nor a synchronous driver query.
+      const world = composer.readBuffer;
+      if (world.samples > 0 && world.width * world.height * world.samples <= MAX_REUSABLE_SAMPLES
+        && !renderer.extensions.has("WEBGL_multisampled_render_to_texture")) {
+        const samples = world.samples;
+        try {
+          world.samples = 0;
+          renderer.setRenderTarget(world);
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            throw new Error("Incomplete HDR resolve framebuffer");
+          }
+          // If this backend keeps the multisampled framebuffer bound,
+          // use the normal dispose/reallocate path on every change.
+          if (gl.getParameter(gl.SAMPLES) === 0) this.reusableWorldSamples = samples;
+        } finally {
+          world.samples = samples;
+        }
+      }
+    } catch (error) {
+      if (gl.isContextLost()) throw error;
+      console.warn("[renderer:recovery] HDR targets unavailable, rendering directly to canvas", gl.getError(), error);
+      renderer.setRenderTarget(previous);
+      this.disposeComposer();
+      this.reducedGraphics = true;
+      this.effectiveMaxPixelRatio = 1;
+      this.resize();
+    } finally {
+      renderer.setRenderTarget(previous);
+    }
   }
 
   render(scene: Scene, camera: PerspectiveCamera): void {
@@ -470,7 +450,7 @@ export class Renderer {
   /** Poll without blocking JavaScript; software GL must not accumulate draws. */
   isFrameReady(): boolean {
     if (!this.softwareRendering || !this.renderer) return true;
-    if (this.contextLost) return false;
+    if (this.isContextLost()) return false;
     if (!this.softwareFrameFence) return true;
     const gl = this.renderer.getContext();
     if (!("clientWaitSync" in gl)) return true;
@@ -485,7 +465,7 @@ export class Renderer {
   async waitForFrameReady(timeoutMs = 9_000): Promise<void> {
     const deadline = performance.now() + timeoutMs;
     while (!this.isFrameReady()) {
-      if (this.contextLost) throw new Error("Cannot render while the GPU context is lost");
+      if (this.isContextLost()) throw new Error("Cannot render while the GPU context is lost");
       if (performance.now() >= deadline) throw new Error(`Software GPU frame exceeded ${timeoutMs}ms`);
       await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
     }
@@ -507,22 +487,28 @@ export class Renderer {
     viewModelScene: Scene | null,
     viewModelCamera: PerspectiveCamera | null,
     renderViewModel: boolean,
+    visibility?: WallFootVisibility | null,
   ): void {
     if (!this.renderer) return;
     this.renderer.info.reset();
     this.updateDynamicResolution();
 
-    if (this.composer && this.worldPass) {
-      // Swap scene/camera into the passes for this frame
-      this.worldPass.scene = worldScene;
-      this.worldPass.camera = worldCamera;
-      if (this.aoPass) {
-        this.aoPass.scene = worldScene;
-        this.aoPass.camera = worldCamera;
+    try {
+      visibility?.beforeDraw(worldCamera, this.renderer.shadowMap);
+      if (this.composer && this.worldPass) {
+        // Swap scene/camera into the passes for this frame
+        this.worldPass.scene = worldScene;
+        this.worldPass.camera = worldCamera;
+        if (this.aoPass) {
+          this.aoPass.scene = worldScene;
+          this.aoPass.camera = worldCamera;
+        }
+        this.composer.render();
+      } else {
+        this.renderer.render(worldScene, worldCamera);
       }
-      this.composer.render();
-    } else {
-      this.renderer.render(worldScene, worldCamera);
+    } finally {
+      visibility?.restore();
     }
 
     if (renderViewModel && viewModelScene && viewModelCamera) {
@@ -536,13 +522,31 @@ export class Renderer {
     this.markSoftwareFrameSubmitted();
   }
 
+  resetFrameTiming(): void {
+    this.lastPresentAtMs = null;
+  }
+
   private updateDynamicResolution(): void {
     if (!this.dynamicResolution) return;
+    if (document.visibilityState !== "visible") {
+      this.lastPresentAtMs = null;
+      return;
+    }
     const now = performance.now();
     const interval = this.lastPresentAtMs === null ? 0 : now - this.lastPresentAtMs;
     this.lastPresentAtMs = now;
-    if (document.visibilityState !== "visible") return;
-    if (this.dynamicResolution.sample(interval, now)) this.resize();
+    if (this.dynamicResolution.sample(interval, now)) {
+      const world = this.composer?.readBuffer;
+      const samples = this.dynamicResolution.allowMsaa ? this.reusableWorldSamples : 0;
+      if (world && this.reusableWorldSamples && world.samples !== samples
+        && this.dynamicResolution.pixelRatio === this.getCurrentPixelRatio()
+        && (!this.aoPass || this.aoPass.aoPixelRatio === this.dynamicResolution.aoPixelRatio)) {
+        world.samples = samples;
+      } else {
+        this.resize();
+      }
+      this.logQuality();
+    }
   }
 
   async compileSceneAsync(
@@ -569,6 +573,10 @@ export class Renderer {
     if (renderViewModel && viewModelScene && viewModelCamera) {
       await this.renderer.compileAsync(viewModelScene, viewModelCamera);
     }
+    // compileAsync waits for linking. Three still asks the driver about the
+    // program on its first draw, stalling the queued frames for a material
+    // first seen mid-burst. Populate its uniform and attribute caches here.
+    for (const program of this.renderer.info.programs ?? []) program.getUniforms();
   }
 
   getWebGLRenderer(): WebGLRenderer | null {
@@ -576,7 +584,7 @@ export class Renderer {
   }
 
   createPmremEnvironment(scene: Scene, position: Vector3): Texture | null {
-    if (!this.renderer) return null;
+    if (!this.renderer || this.reducedGraphics) return null;
 
     const startedAtMs = performance.now();
     const generator = new PMREMGenerator(this.renderer);
@@ -618,16 +626,22 @@ export class Renderer {
     }
   }
 
+  private disposeComposer(): void {
+    if (!this.composer) return;
+    for (const pass of this.composer.passes) pass.dispose();
+    this.composer.dispose();
+    this.composer = null;
+    this.worldPass = null;
+    this.aoPass = null;
+    this.goldenPostPass = null;
+  }
+
   dispose(): void {
-    this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
-    this.canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
-    this.onContextLostCallback = null;
-    this.onContextRestoredCallback = null;
     const gl = this.renderer?.getContext();
     if (this.softwareFrameFence && gl && "deleteSync" in gl) gl.deleteSync(this.softwareFrameFence);
     this.softwareFrameFence = null;
     this.environmentTarget?.dispose();
     this.environmentTarget = null;
-    this.renderer?.dispose();
+    this.disposeComposer();
   }
 }

@@ -1,3 +1,4 @@
+import { createBuffVeins } from "./BuffVeins";
 import { clamp01 } from "../utils/math";
 import { type BuffType, BUFF_DEFINITIONS } from "../buffs/BuffTypes";
 import { createEdgeVignetteLayer, setEdgeVignetteColor } from "./EdgeVignette";
@@ -14,8 +15,6 @@ const BASE_LAYER_OPACITY = 0.19;
 const PULSE_LAYER_MIN_OPACITY = 0.055;
 const PULSE_LAYER_RANGE = 0.15;
 const FLASH_LAYER_OPACITY = 0.22;
-const PULSE_SCALE_RANGE = 0.026;
-const FLASH_SCALE_RANGE = 0.028;
 
 export type BuffVignetteDebugState = {
   dominantBuff: BuffType | null;
@@ -40,8 +39,10 @@ function easeOutQuad(value: number): number {
 export class BuffVignette {
   private readonly root: HTMLDivElement;
   private readonly baseLayer: HTMLDivElement;
-  private readonly pulseLayer: HTMLDivElement;
-  private readonly flashLayer: HTMLDivElement;
+  private readonly motion = document.createElement("div");
+  private rushing = false;
+  private readonly veins = createBuffVeins();
+  private readonly reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   private readonly activeBuffs = new Set<BuffType>();
   private promotionOrder: BuffType[] = [];
   private dominantBuff: BuffType | null = null;
@@ -72,36 +73,14 @@ export class BuffVignette {
       shoulderStopPct: SHOULDER_STOP_PCT,
       zIndex: 0,
     });
-    this.pulseLayer = createEdgeVignetteLayer({
-      colorRgb: this.currentColorRgb,
-      midAlpha: BASE_LAYER_MID_ALPHA,
-      outerAlpha: BASE_LAYER_OUTER_ALPHA,
-      innerClearStopPct: INNER_CLEAR_STOP_PCT,
-      shoulderStopPct: SHOULDER_STOP_PCT,
-      zIndex: 0,
-    });
-    this.flashLayer = createEdgeVignetteLayer({
-      colorRgb: this.currentColorRgb,
-      midAlpha: BASE_LAYER_MID_ALPHA,
-      outerAlpha: BASE_LAYER_OUTER_ALPHA,
-      innerClearStopPct: INNER_CLEAR_STOP_PCT,
-      shoulderStopPct: SHOULDER_STOP_PCT,
-      zIndex: 0,
-    });
-
-    this.root.append(this.baseLayer, this.pulseLayer, this.flashLayer);
+    this.motion.hidden = true;
+    this.veins.hidden = true;
+    this.root.append(this.baseLayer, this.motion, this.veins);
     mountEl.append(this.root);
     this.applyColorToLayers(this.currentColorRgb);
   }
 
   activate(type: BuffType): void {
-    this.activeBuffs.add(type);
-    this.promote(type);
-    this.triggerFlash();
-    this.syncVisualColor();
-  }
-
-  refresh(type: BuffType): void {
     this.activeBuffs.add(type);
     this.promote(type);
     this.triggerFlash();
@@ -119,7 +98,9 @@ export class BuffVignette {
     this.syncVisualColor();
   }
 
-  update(deltaSeconds: number): void {
+  update(deltaSeconds: number, rushing = false): void {
+    if (!this.dominantBuff && this.visibility === 0) return;
+    this.rushing = rushing;
     this.elapsedS += deltaSeconds;
     this.flashTimerS = Math.max(0, this.flashTimerS - deltaSeconds);
     const targetVisibility = this.dominantBuff !== null ? 1 : 0;
@@ -133,6 +114,7 @@ export class BuffVignette {
     this.promotionOrder = [];
     this.dominantBuff = null;
     this.elapsedS = 0;
+    this.rushing = false;
     this.visibility = 0;
     this.flashTimerS = 0;
     this.render(true);
@@ -161,12 +143,14 @@ export class BuffVignette {
   }
 
   private triggerFlash(): void {
-    this.flashTimerS = PICKUP_FLASH_DURATION_S;
+    this.elapsedS = 0;
+    this.flashTimerS = this.reducedMotion.matches ? 0 : PICKUP_FLASH_DURATION_S;
     this.visibility = Math.max(this.visibility, 0.82);
   }
 
   private syncVisualColor(): void {
     if (this.dominantBuff === null) return;
+    this.veins.hidden = this.dominantBuff !== "vampire" && this.dominantBuff !== "berserker";
     const nextColor = BUFF_DEFINITIONS[this.dominantBuff].vignetteColor;
     if (nextColor === this.currentColorRgb) {
       return;
@@ -181,16 +165,13 @@ export class BuffVignette {
       this.lastPulseOpacity = 0;
       this.lastFlashOpacity = 0;
       this.root.style.opacity = "0";
-      this.baseLayer.style.opacity = "0";
-      this.pulseLayer.style.opacity = "0";
-      this.flashLayer.style.opacity = "0";
-      this.baseLayer.style.transform = "scale(1)";
-      this.pulseLayer.style.transform = "scale(1)";
-      this.flashLayer.style.transform = "scale(1)";
+      this.motion.hidden = true;
+      this.veins.hidden = true;
       return;
     }
 
-    const pulse = this.computePulse();
+    const pulse = this.reducedMotion.matches ? .28
+      : this.veins.hidden ? .4 + .35 * Math.sin(this.elapsedS * 3) : this.computePulse();
     const flashStrength = this.flashTimerS > 0
       ? easeOutQuad(this.flashTimerS / PICKUP_FLASH_DURATION_S)
       : 0;
@@ -205,33 +186,35 @@ export class BuffVignette {
     this.lastFlashOpacity = flashOpacity;
 
     this.root.style.opacity = "1";
-    this.baseLayer.style.opacity = baseOpacity.toFixed(3);
-    this.pulseLayer.style.opacity = pulseOpacity.toFixed(3);
-    this.flashLayer.style.opacity = flashOpacity.toFixed(3);
-    this.baseLayer.style.transform = "scale(1)";
-    this.pulseLayer.style.transform = `scale(${(1 + pulse * PULSE_SCALE_RANGE).toFixed(3)})`;
-    this.flashLayer.style.transform = `scale(${(1 + flashStrength * FLASH_SCALE_RANGE).toFixed(3)})`;
+    // A single translucent surface can carry the tint, pulse and pickup flash.
+    // The old three fullscreen gradients cost just as much for a steady buff.
+    const opacity = 1 - (1 - baseOpacity) * (1 - pulseOpacity) * (1 - flashOpacity);
+    this.baseLayer.style.opacity = opacity.toFixed(3);
+    if (!this.veins.hidden) {
+      const charge = this.flashTimerS > 0 ? .55 * Math.sqrt(flashStrength) : 0;
+      this.veins.style.opacity = (this.visibility * (.13 + pulse * .32 + charge)).toFixed(3);
+      this.veins.style.transform = this.flashTimerS > 0
+        ? `translateY(${Math.sin(this.elapsedS * 104) * 4 * flashStrength}px)`
+        : "none";
+    }
+
+    // Stacked motion effects share one layer. Never bend or obscure the sights.
+    const time = this.activeBuffs.has("bullet_time");
+    const show = (time || this.rushing) && !this.reducedMotion.matches;
+    if (show === this.motion.hidden) this.motion.hidden = !show;
+    if (show) {
+      const name = time ? "hud-time-lens" : "hud-speed-lines";
+      if (this.motion.className !== name) this.motion.className = name;
+      const phase = (this.elapsedS * (time ? .54 : 2.35)) % 1;
+      this.motion.style.transform = `scale(${(1 + phase * (time ? .13 : .23)).toFixed(3)})`;
+      this.motion.style.opacity = (Math.sin(phase * Math.PI) * (time ? .36 : .58)).toFixed(3);
+    }
   }
 
   private applyColorToLayers(colorRgb: string): void {
+    this.veins.style.color = `rgb(${colorRgb})`;
     setEdgeVignetteColor(
       this.baseLayer,
-      colorRgb,
-      BASE_LAYER_MID_ALPHA,
-      BASE_LAYER_OUTER_ALPHA,
-      INNER_CLEAR_STOP_PCT,
-      SHOULDER_STOP_PCT,
-    );
-    setEdgeVignetteColor(
-      this.pulseLayer,
-      colorRgb,
-      BASE_LAYER_MID_ALPHA,
-      BASE_LAYER_OUTER_ALPHA,
-      INNER_CLEAR_STOP_PCT,
-      SHOULDER_STOP_PCT,
-    );
-    setEdgeVignetteColor(
-      this.flashLayer,
       colorRgb,
       BASE_LAYER_MID_ALPHA,
       BASE_LAYER_OUTER_ALPHA,
@@ -248,7 +231,9 @@ export class BuffVignette {
   }
 
   private computePulse(): number {
-    const wave = 0.5 - 0.5 * Math.cos(this.elapsedS * Math.PI * 2 * PULSE_FREQUENCY_HZ);
-    return easeInOut(wave);
+    const beat = (this.elapsedS * PULSE_FREQUENCY_HZ) % 1;
+    const primary = easeInOut(1 - Math.abs(beat - .19) / .19);
+    const echo = easeInOut(1 - Math.abs(beat - .48) / .18);
+    return primary + .55 * echo;
   }
 }

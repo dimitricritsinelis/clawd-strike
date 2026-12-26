@@ -75,3 +75,71 @@ test("refresh misses hold a lower ratio while isolated stalls do not", () => {
   assert.deepEqual(changes, [1.75, 2, 1.75]);
   assert.equal(controller.pixelRatio, 1.75);
 });
+
+function desktop(maxPixelRatio = 1, ao = true, msaa = true): DynamicResolution {
+  return new DynamicResolution({ maxPixelRatio, minPixelRatio: 0.75, desktop: { ao, msaa } });
+}
+
+test("1x desktop protects image detail before reducing world resolution", () => {
+  const controller = desktop();
+  const clock = { now: 0 };
+  assert.deepEqual(run(controller, clock, 16.67, 8), []);
+  assert.equal(controller.aoPixelRatio, 1);
+  assert.equal(controller.allowMsaa, true);
+  // Reducing the AO grid alone fixes the missed refreshes.
+  run(controller, clock, () => controller.aoPixelRatio === 1 ? 32 : 16.67, 15);
+  assert.equal(controller.aoPixelRatio, 0.5);
+  assert.equal(controller.allowMsaa, true);
+  assert.equal(controller.pixelRatio, 1);
+  // Further pressure can drop world MSAA while retaining full resolution.
+  run(controller, clock, () => controller.allowMsaa ? 30 : 16.67, 10);
+  assert.equal(controller.allowMsaa, false);
+  assert.equal(controller.pixelRatio, 1);
+  // A heavier load reduces pixels, with quality returning in reverse order.
+  run(controller, clock, ratio => 40 * ratio ** 2, 15);
+  assert.equal(controller.pixelRatio, 0.75);
+  run(controller, clock, 16.67, 100);
+  assert.equal(controller.pixelRatio, 1);
+  assert.equal(controller.allowMsaa, true);
+  assert.equal(controller.aoPixelRatio, 1);
+});
+
+test("unchanged CPU cadence undoes both effect probes and backs off", () => {
+  const controller = desktop();
+  const changes = run(controller, { now: 0 }, 33.33, 30);
+  assert.deepEqual(changes, [1, 1, 1]);
+  assert.equal(controller.aoPixelRatio, 1);
+  assert.equal(controller.allowMsaa, true);
+});
+
+test("resume gaps and isolated stalls are ignored, sustained visible 3 FPS still counts", () => {
+  const controller = desktop();
+  const clock = { now: 0 };
+  run(controller, clock, 16.67, 5);
+  run(controller, clock, 40, 0.5);
+  clock.now += 60_000;
+  assert.equal(controller.sample(0, clock.now), false, "reset on visibility change");
+  let frame = 0;
+  const changes = run(controller, clock, () => ++frame % 61 === 0 ? 400 : 16.67, 20);
+  assert.deepEqual(changes, []);
+  run(controller, clock, () => controller.aoPixelRatio === 1 ? 333 : 16.67, 10);
+  assert.equal(controller.aoPixelRatio, 0.5);
+  assert.equal(controller.pixelRatio, 1);
+});
+
+test("pinned AO and unsupported MSAA never create phantom steps at fractional DPR", () => {
+  const controller = desktop(1.375, false, false);
+  assert.deepEqual(controller.levels, [1.375, 1.125, 1, 0.875, 0.75]);
+  run(controller, { now: 0 }, ratio => 45 * ratio ** 2, 20);
+  assert.equal(controller.aoPixelRatio, 1);
+  assert.equal(controller.allowMsaa, false);
+  assert.equal(controller.pixelRatio, 0.75);
+  assert.throws(() => new DynamicResolution({ minPixelRatio: 0.75, maxPixelRatio: 1, step: 0 }), RangeError);
+});
+
+test("a short burst of readback stalls leaves fast desktop settings intact", () => {
+  const controller = desktop();
+  let frame = 0;
+  const changes = run(controller, { now: 0 }, () => ++frame % 14 === 0 ? 200 : 16.67, 12);
+  assert.deepEqual(changes, []);
+});

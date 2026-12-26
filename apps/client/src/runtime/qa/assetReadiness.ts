@@ -1,7 +1,7 @@
 import { hashString32 } from "../utils/Rng";
 import { STREET_ATMOSPHERE, STREET_DETAIL_MATERIAL_IDS, STREET_PROP_MATERIAL_IDS, atmosphereAppliesTo } from "../map/atmosphere/buildStreetAtmosphere";
 import { WALL_FOOT_CLUTTER_MODEL_IDS } from "../map/atmosphere/buildWallFootClutter";
-import type { RuntimeMapAssets } from "../map/spec/types";
+import type { RuntimeFacadeMaterialSlots, RuntimeMapAssets } from "../map/spec/types";
 
 import type { QaAssetProfile } from "../utils/UrlParams";
 export { resolveQaAssetProfile, resolveQaAssetTimeoutMs } from "../utils/UrlParams";
@@ -77,14 +77,11 @@ export type QaAssetRequestObserver = {
   fail: (id: string, error: unknown) => void;
 };
 
-const QA_FLOOR_DIRECT_MATERIAL_IDS = [
+const FLOOR_DIRECT_MATERIAL_IDS = [
   // buildPbrFloors transition courses. These can be emitted even when no
   // authored zone selects the material directly.
   "large_sandstone_blocks_01",
   "grey_tiles",
-  // buildBlockout visual-only floor details.
-  "cobblestone_pavement",
-  "red_sandstone_pavement",
   // buildSandAccumulation's golden-lighting pass.
   "sand_01",
 ] as const;
@@ -94,7 +91,6 @@ const QA_FLOOR_DIRECT_MATERIAL_IDS = [
 // visible to the QA plan without changing the authored map contract.
 const QA_WALL_DIRECT_MATERIAL_IDS = [
   "ph_aged_plaster_ochre",
-  "ph_beige_wall_001",
   "ph_beige_wall_002",
   "ph_lime_plaster_sun",
   "ph_plastered_wall",
@@ -189,26 +185,29 @@ export function hashQaAssetRequestIds(
   }));
 }
 
-/** Floor-pack materials the compiled map builds with; both boot paths preload only these. */
-export function plannedFloorMaterialIds(mapAssets: RuntimeMapAssets): string[] {
+// QA also checks the legacy finishes. Gameplay needs those only when selected
+// by the map. Derived paving still requests its own shared normal and ARM maps.
+export function plannedFloorMaterialIds(mapAssets: RuntimeMapAssets, profile: QaAssetProfile | null = "qa"): string[] {
   return sortedUnique([
-    ...QA_FLOOR_DIRECT_MATERIAL_IDS,
+    ...FLOOR_DIRECT_MATERIAL_IDS,
+    ...(profile ? ["cobblestone_pavement", "red_sandstone_pavement"] : []),
     ...mapAssets.blockout.zones.flatMap((zone) => zone.floorMaterialId ? [zone.floorMaterialId] : []),
   ]);
 }
 
-/** Wall-pack materials the compiled map builds with; both boot paths preload only these. */
-export function plannedWallMaterialIds(mapAssets: RuntimeMapAssets): string[] {
+/** Only wall, trim and timber feed wallMaterialAssignment. QA also checks
+ * decorative slot metadata, including finishes baked into the facades. */
+export function plannedWallMaterialIds(mapAssets: RuntimeMapAssets, profile: QaAssetProfile | null = "qa"): string[] {
+  const slots = (materials: RuntimeFacadeMaterialSlots) => (
+    profile ? Object.values(materials) : [materials.wall, materials.trim, materials.timber]
+  ).filter(id => id.startsWith("ph_"));
   return sortedUnique([
     ...QA_WALL_DIRECT_MATERIAL_IDS,
+    ...(profile ? ["ph_beige_wall_001"] : []),
     ...(atmosphereAppliesTo(mapAssets.blockout.mapId) ? [...Object.values(STREET_DETAIL_MATERIAL_IDS), ...STREET_PROP_MATERIAL_IDS] : []),
-    ...(mapAssets.blockout.facadeProfiles ?? []).flatMap((facade) => (
-      Object.values(facade.materialSlots).filter((id) => id.startsWith("ph_"))
-    )),
+    ...(mapAssets.blockout.facadeProfiles ?? []).flatMap((facade) => slots(facade.materialSlots)),
     ...(mapAssets.blockout.architecturePlacements ?? []).flatMap((placement) => (
-      placement.kind === "massing"
-        ? Object.values(placement.materialSlots).filter((id) => id.startsWith("ph_"))
-        : []
+      placement.kind === "massing" ? slots(placement.materialSlots) : []
     )),
     // Authored section GLBs name pack materials; the runtime rebinds them, so they must load too.
     ...(mapAssets.blockout.sectionModels ?? []).flatMap((section) => section.materialIds),
@@ -236,8 +235,8 @@ export function createQaAssetPlan(
   profile: QaAssetProfile,
   options: QaAssetPlanOptions = {},
 ): QaAssetPlan {
-  const floorMaterialIds = options.floorPbr === false ? [] : plannedFloorMaterialIds(mapAssets);
-  const wallMaterialIds = options.wallPbr === false ? [] : plannedWallMaterialIds(mapAssets);
+  const floorMaterialIds = options.floorPbr === false ? [] : plannedFloorMaterialIds(mapAssets, profile);
+  const wallMaterialIds = options.wallPbr === false ? [] : plannedWallMaterialIds(mapAssets, profile);
   const propModelIds = options.bazaarProps === false ? [] : plannedPropModelIds(mapAssets);
   const hasDecorativePalms = atmosphereAppliesTo(mapAssets.blockout.mapId) && STREET_ATMOSPHERE.palms.length > 0;
   const textureTier = options.textureTier ?? "1k";

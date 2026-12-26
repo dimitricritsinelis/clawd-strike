@@ -15,7 +15,7 @@ from mathutils import Quaternion, Vector
 
 # Spend the sample budget on the gathered cloth near the camera. Explicit
 # rings at each roll joint also keep the stitch lines on the animated surface.
-RINGS = ([55, 56, 57, 58, 59.5, 61, 62.5, 64, 66, 68, 70, 73]
+RINGS = ([55, 56, 57, 58, 59.5, 62, 66, 69, 70.5, 71.5, 72, 73]
          + list(range(76, 170, 3)) + list(range(175, 218, 6))
          + list(range(225, 307, 9)) + [314, 328, 345, 365, 386, 410, 438, 470, 504, 541, 581])
 SIDES = 56
@@ -99,18 +99,22 @@ def gathered_point(s, angle, edge):
     if s == RINGS[0]:
         return edge
     target = sleeve_point(s, angle)
-    if s >= 74:
+    if s >= 88:
         return target
-    # Uneven pleats rise from the binding into the looser cross-grain folds.
-    p = Vector((edge.x, -s, edge.z)).lerp(target, smooth(55, 74, s))
-    dart = angle*7 + .8*math.sin(3*angle) + .09*(s-55)
-    crest = 63. + 3.5*math.sin(2*angle+.45) + 1.2*math.cos(5*angle)
-    rise = 4.3 + 1.6*math.cos(dart) + 1.1*math.sin(3*angle)
-    fold = rise*math.exp(-((s-crest)/4.2)**2) + .85*math.cos(dart)*math.exp(-((s-62)/6)**2)
-    # Turn the cloth back on itself just beyond the edge of the ribbing.
-    lip = (2.5 + 1.*math.cos(4*angle) + .45*math.sin(dart))*smooth(55,58,s)*smooth(63,58,s)
-    p += Vector((math.cos(angle),0,math.sin(angle)))*(lip + fold*smooth(55,59,s)*smooth(74,67,s))
-    return p
+    # A flat cinch fitted to the rolled glove binding. Use the existing rings
+    # for both turned edges so the fabric never separates from the strap.
+    c, z = math.cos(angle), math.sin(angle)
+    p = Vector((edge.x,-s,edge.z)).lerp(Vector((34*c-1.35,-s,27*z-1.05)), smooth(55,65,s))
+    rim = smooth(55,57,s)*smooth(73,71.5,s)
+    welt = math.exp(-((s-57)/1.2)**2) + math.exp(-((s-71)/1.15)**2)
+    # The reinforced end of the webbing overlaps the palm side at column 51.
+    tab = smooth(.43,.24,abs(angle-SEAM-math.tau*51/SIDES))*smooth(56,58,s)*smooth(72,70,s)
+    # Broad asymmetric gathers start behind the cinch and open into darts.
+    crest = 79. + 3.2*math.sin(2*angle+.45) + 1.9*math.cos(5*angle)
+    dart = math.cos(7*angle + .8*math.sin(3*angle) + .09*(s-73))
+    gathers = (5.4 + 1.6*dart)*math.exp(-((s-crest)/4.3)**2)
+    p += Vector((c,0,z))*(2.35*rim+.55*welt+1.3*tab+gathers*smooth(73,77,s))
+    return p.lerp(target, smooth(73,88,s))
 
 
 def install_mesh(ob, points, faces, uv_name, uv, mirror):
@@ -139,18 +143,20 @@ def cloth(ob, cuff, mirror):
                 i = (j-1)*SIDES+k
                 other = (j-1)*SIDES+(k+1) % SIDES
                 faces.append((i, other, other+SIDES, i+SIDES))
-                uv.append(tuple(cloth_uv(row, col) for row, col in (
+                uv.append(tuple(cloth_uv(row, col, s <= 73) for row, col in (
                     (j-1,k), (j-1,k+1), (j,k+1), (j,k))))
     install_mesh(ob, points, faces, 'BakeUV', uv, mirror)
     return points
 
 
-def cloth_uv(row, col):
+def cloth_uv(row, col, band):
     # The original cylindrical bake in glove_finish.py grows with the arm.
     # Stay inside its packed, nonrectangular boundary after reshaping.
     s = RINGS[row]
-    # Skip the atlas border that was hidden beneath the old cuff.
-    s += 2.3*smooth(69,55,s)
+    # The unoccupied half of this atlas gives the cinch ten texels per mm.
+    # The adjacent ripstop panel retains the original cylindrical UVs.
+    if band:
+        return (.56+(s-55)*.005, .96-.92*col/SIDES)
     r = 26.5 + 5*smooth(55,150,s) + 6*smooth(150,220,s) + 3*smooth(250,340,s)
     return (.012 + (math.tau*col/SIDES)*r/539.5, .012 + (s-55)/539.5)
 
@@ -160,7 +166,7 @@ def topstitch(ob, points, column, mirror):
     # of that edge, even where a dart pulls the cloth away from a cylinder.
     verts, faces, uv = [], [], []
     for j, (a,b) in enumerate(zip(RINGS, RINGS[1:])):
-        if a < 58 or a > 400:
+        if a < 73 or a > 400:
             continue
         start, end = points[j*SIDES+column], points[(j+1)*SIDES+column]
         across = (points[j*SIDES+column+1]-points[j*SIDES+column-1]).normalized()
@@ -182,12 +188,17 @@ def fit_cuff(ob, lining):
     # Keep the rolled binding, rib knit and saddle stitches together. Tuck
     # only the unseen end of the underlying glove into the overlapping hem.
     version = ob.data.get('tailored_cuff', 0)
-    if version == 2:
+    if version == 3:
         return
     for vertex in ob.data.vertices:
         p = vertex.co
         s = -p.y*1000
-        if s < 35:
+        # The rolled trim overhangs the open cuff by a fraction of a mm,
+        # visible as daylight during the magazine turn. Carry the elastic
+        # underneath it while preserving the stitched edge and sleeve rim.
+        if s < 40 and ob.name.endswith('Bound wrist cuff'):
+            p.y += .001
+        if version == 2 or s < 35:
             continue
         if version == 1:
             scale = 1.
@@ -205,7 +216,39 @@ def fit_cuff(ob, lining):
         p.x *= scale
         p.z *= scale
     ob.data.update()
-    ob.data['tailored_cuff'] = 2
+    ob.data['tailored_cuff'] = 3
+
+
+def fit_closure(arm, mirror):
+    # The original glove strap overhangs the wrist at both ends. Set its
+    # underside into the knit and turn the two stitched ends in together.
+    if arm.get('fittedClosure'):
+        return
+    for ob in arm.children_recursive:
+        if ob.type != 'MESH' or 'closure' not in ob.name.lower():
+            continue
+        for vertex in ob.data.vertices:
+            p = vertex.co
+            a = math.atan2(p.z, -p.x if mirror else p.x)
+            end = smooth(.32, -.16, a) + smooth(1.64, 2.04, a)
+            p -= Vector((p.x, 0., p.z)).normalized() * (.0011 + .00155*end)
+        ob.data.update()
+    arm['fittedClosure'] = True
+
+
+def glove_band(cuff, mirror):
+    # The original UVs share a patch of the glove which stretches the
+    # elastic on the thumb side. Fit the full loop into a free atlas strip.
+    mesh = cuff.data
+    uv = mesh.uv_layers['UVMap'].data
+    for face in mesh.polygons:
+        pts = [mesh.vertices[i].co for i in face.vertices]
+        turns = [(math.atan2(p.z, -p.x if mirror else p.x)/math.tau) % 1 for p in pts]
+        seam = max(turns)-min(turns) > .5
+        for index,p,t in zip(face.loop_indices,pts,turns):
+            if seam and t < .5:
+                t += 1
+            uv[index].uv = (.8 - 5*(p.y+.045), .96-.92*t)
 
 
 def add_joints(arm, side):
@@ -391,13 +434,16 @@ def tailor_arms(L, R):
         prefix = 'R_' if side=='R' else ''
         controls = add_joints(arm, side)
         fit_cuff(bpy.data.objects[side+'_GloveAndForearm'], True)
+        fit_closure(arm, side=='R')
         for name in ('Bound wrist cuff', 'Rolled cuff edge', 'Rolled cuff edge.001',
                      'Cuff saddle stitch', 'Cuff saddle stitch.001'):
             ob = bpy.data.objects[prefix+name]
             fit_cuff(ob, False)
             bind_cloth(ob, controls[:1])
         sleeve = bpy.data.objects[prefix+'Tailored ripstop sleeve']
-        points = cloth(sleeve, bpy.data.objects[prefix+'Bound wrist cuff'], side=='R')
+        cuff = bpy.data.objects[prefix+'Bound wrist cuff']
+        glove_band(cuff, side=='R')
+        points = cloth(sleeve, cuff, side=='R')
         bind_cloth(sleeve, controls)
         for suffix, column in [('',22), ('.001',23)]:
             stitch = bpy.data.objects[prefix+'Sleeve double topstitch'+suffix]

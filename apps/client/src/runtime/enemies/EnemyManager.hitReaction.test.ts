@@ -3,6 +3,8 @@ import test from "node:test";
 import { Scene, Vector3 } from "three";
 import { EnemyController } from "./EnemyController";
 import { EnemyManager, resolveVisualHitReaction } from "./EnemyManager";
+import { selectFall } from "./RaiderFall";
+import { resolveEnemyHitDamage } from "../combat/enemyHitZone";
 
 function managerWith(controllers: EnemyController[]): EnemyManager {
   const manager = new EnemyManager(new Scene());
@@ -11,6 +13,33 @@ function managerWith(controllers: EnemyController[]): EnemyManager {
 }
 
 const IMPACT = { dirX: 0.6, dirY: -0.1, dirZ: 0.8, hitX: 2.1, hitY: 1.2, hitZ: 3.2 };
+
+test("hit height takes priority over running momentum and facing on a raised floor", () => {
+  const feetY = 1.8;
+  const fall = (height: number, speed: number, facing: number) => {
+    const hitY = feetY + height;
+    const damage = resolveEnemyHitDamage(hitY, feetY);
+    return selectFall(damage.isHeadshot, hitY - feetY, speed, facing);
+  };
+  assert.equal(fall(1.7, 3, 1), "snap");
+  assert.equal(fall(.24, 3, 1), "knees");
+  assert.equal(fall(1.1, 3, -1), "stumble");
+  assert.equal(fall(1.1, 0, 0), "side");
+  assert.equal(fall(1.1, 0, 1), "fold");
+  assert.equal(fall(1.1, 0, -1), "back");
+});
+
+test("only player hits report bearings and simultaneous shooters retain their directions", () => {
+  const manager = managerWith([]);
+  Object.assign(manager["lastPlayerPosition"], { x: 10, z: -5 });
+  const sources: number[] = [];
+  manager.onPlayerHit = angle => sources.push(angle);
+  manager["handleEnemyShot"]("enemy", 20, 8, -2);
+  manager["handleEnemyShot"]("player", 20, 10, -9);
+  manager["handleEnemyShot"]("player", 20, 13, -5);
+  assert.deepEqual(sources, [0, Math.PI / 2]);
+  assert.equal(manager.getPlayerHealthDelta(), 40);
+});
 
 test("a damaging hit queues one render reaction carrying the bullet direction", () => {
   const controller = new EnemyController("enemy_a", "A", 2, 3, 1);
@@ -21,7 +50,7 @@ test("a damaging hit queues one render reaction carrying the bullet direction", 
   assert.equal(controller.consumeHitReaction(), null, "each hit reacts once");
 
   const visual = resolveVisualHitReaction(reaction, { x: 2, z: 3 }, { x: 0, z: 0 });
-  assert.deepEqual(visual, { dirX: 0.6, dirZ: 0.8, headshot: false, hitX: 2.1, hitZ: 3.2 });
+  assert.deepEqual(visual, { dirX: 0.6, dirZ: 0.8, headshot: false, hitX: 2.1, hitY: 1.2, hitZ: 3.2 });
 });
 
 test("callers that pass no impact still get a reaction along the player-to-enemy line", () => {

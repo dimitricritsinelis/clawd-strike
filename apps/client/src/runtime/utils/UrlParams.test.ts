@@ -66,6 +66,15 @@ test("boot flags keep exact matching, duplicate-key precedence and QA bounds", (
 });
 
 
+test("desktop adaptation follows the selected mode while retaining explicit overrides", () => {
+  assert.equal(resolveDynamicResolution(""), true);
+  assert.equal(resolveDynamicResolution("", { controlMode: "agent" }), false);
+  assert.equal(resolveDynamicResolution("?dynres=1", { controlMode: "agent" }), true);
+  for (const search of ["?mode=agent", "?autostart=agent", "?shot=x", "?qa=1", "?qaProfile=desktop", "?dynres=0"]) {
+    assert.equal(resolveDynamicResolution(search), false, search);
+  }
+});
+
 test("mobile adaptive budget bypasses only the desktop tier and preserves capture policies", () => {
   const mobile = { bypassQualityTier: true };
   assert.equal(resolveDynamicResolution("?quality=standard"), false);

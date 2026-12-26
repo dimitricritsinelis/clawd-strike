@@ -20,6 +20,11 @@ const CROUCH_SPEED_MPS = 3.0;
 const GRAVITY_MPS2 = 20.0;
 const JUMP_VELOCITY_MPS = 6.35;
 const MIN_RUN_SPEED_MPS = 0;
+// A held direction reaches 95% in 69 ms. Releasing brakes harder than turning.
+const DRIVE_TIME_S = .023;
+const BRAKE_TIME_S = .013;
+const SETTLED_SPEED_MPS = .02;
+const CROUCH_TRANSITION_S = .15;
 
 /** Coyote time: player can still jump for this many seconds after walking off a ledge. */
 const COYOTE_TIME_S = 0.1;
@@ -67,6 +72,8 @@ export class PlayerController {
   private velocityX = 0;
   private velocityY = 0;
   private velocityZ = 0;
+  private landingSpeedMps = 0;
+  private crouchProgress = 0;
   /** Last position the player was known to be standing safely on. */
   private lastGroundedX = 0;
   private lastGroundedY = 0;
@@ -114,6 +121,11 @@ export class PlayerController {
     this.velocityX = 0;
     this.velocityY = 0;
     this.velocityZ = 0;
+    this.landingSpeedMps = 0;
+    this.crouchProgress = 0;
+    this.currentHeight = PLAYER_HEIGHT_M;
+    this.currentEyeHeight = PLAYER_EYE_HEIGHT_M;
+    this.solver.setHeight(this.currentHeight);
     this.grounded = true;
     this.horizontalSpeedMps = 0;
     this.movementBlocked = false;
@@ -134,8 +146,9 @@ export class PlayerController {
     if (!world) return;
 
     const clampedDt = Math.min(Math.max(deltaSeconds, 0), MAX_FRAME_DT_S);
-    if (clampedDt <= 0) return;
+    if (!Number.isFinite(clampedDt) || clampedDt <= 0) return;
     this.movementBlocked = false;
+    this.landingSpeedMps = 0;
 
     const canStand = !input.crouchHeld && this.canOccupyHeight(PLAYER_HEIGHT_M, world);
     this.currentHeight = input.crouchHeld || !canStand ? CROUCH_HEIGHT_M : PLAYER_HEIGHT_M;
@@ -145,6 +158,20 @@ export class PlayerController {
 
     const stepCount = Math.max(1, Math.ceil(clampedDt / MAX_SUBSTEP_DT_S));
     const stepDt = clampedDt / stepCount;
+    const speedLimit = (crouched ? CROUCH_SPEED_MPS : this.runSpeedMps) * this.speedMultiplier;
+    const scale = speedLimit / Math.max(1, Math.hypot(input.forward, input.right));
+    const sinYaw = Math.sin(yaw), cosYaw = Math.cos(yaw);
+    const targetX = (cosYaw * input.right - sinYaw * input.forward) * scale;
+    const targetZ = -(sinYaw * input.right + cosYaw * input.forward) * scale;
+    const requestedSpeed = Math.hypot(targetX, targetZ);
+    const responseS = requestedSpeed > 0 ? DRIVE_TIME_S : BRAKE_TIME_S;
+    const blend = -Math.expm1(-stepDt / responseS);
+    // Crouching or losing a speed buff must take effect before the first substep.
+    const previousSpeed = Math.hypot(this.velocityX, this.velocityZ);
+    if (previousSpeed > speedLimit) {
+      this.velocityX *= speedLimit / previousSpeed;
+      this.velocityZ *= speedLimit / previousSpeed;
+    }
 
     // ── Jump buffer: receiving new jump input refreshes the buffer timer ──────
     if (input.jumpPressed) {
@@ -152,29 +179,19 @@ export class PlayerController {
     }
 
     for (let i = 0; i < stepCount; i += 1) {
-      let forward = input.forward;
-      let right = input.right;
-
-      const axisLength = Math.hypot(forward, right);
-      if (axisLength > 1) {
-        const invLength = 1 / axisLength;
-        forward *= invLength;
-        right *= invLength;
+      // Integrate the exponential over the substep so distance, as well as
+      // end velocity, agrees between slow and fast displays.
+      const errorX = targetX - this.velocityX;
+      const errorZ = targetZ - this.velocityZ;
+      const dx = targetX * stepDt - errorX * responseS * blend;
+      const dz = targetZ * stepDt - errorZ * responseS * blend;
+      if (errorX * errorX + errorZ * errorZ < SETTLED_SPEED_MPS ** 2) {
+        this.velocityX = targetX;
+        this.velocityZ = targetZ;
+      } else {
+        this.velocityX += errorX * blend;
+        this.velocityZ += errorZ * blend;
       }
-
-      const speedMps = (crouched ? CROUCH_SPEED_MPS : this.runSpeedMps) * this.speedMultiplier;
-      const sinYaw = Math.sin(yaw);
-      const cosYaw = Math.cos(yaw);
-      const forwardX = -sinYaw;
-      const forwardZ = -cosYaw;
-      const rightX = cosYaw;
-      const rightZ = -sinYaw;
-
-      const velocityX = (forwardX * forward + rightX * right) * speedMps;
-      const velocityZ = (forwardZ * forward + rightZ * right) * speedMps;
-      this.velocityX = velocityX;
-      this.velocityZ = velocityZ;
-      this.horizontalSpeedMps = Math.hypot(velocityX, velocityZ);
 
       // ── Coyote time: allow jumping briefly after walking off a ledge ────────
       const canJump = this.grounded || this.coyoteTimerS > 0;
@@ -198,11 +215,12 @@ export class PlayerController {
       const previousY = this.position.y;
       const previousZ = this.position.z;
       const wasGrounded = this.grounded;
+      const fallSpeed = -this.velocityY;
 
       this.solver.moveAndCollide(
         this.position,
-        velocityX * stepDt,
-        velocityZ * stepDt,
+        dx,
+        dz,
         this.velocityY * stepDt,
         world,
         this.motionResult,
@@ -227,8 +245,8 @@ export class PlayerController {
           this.position.y = previousSurface?.elevationM ?? previousY;
           this.velocityY = 0;
           this.grounded = true;
-          this.motionResult.hitX = Math.abs(velocityX) > 0.0001;
-          this.motionResult.hitZ = Math.abs(velocityZ) > 0.0001;
+          this.motionResult.hitX = dx !== 0;
+          this.motionResult.hitZ = dz !== 0;
           this.motionResult.hitY = true;
           this.motionResult.grounded = true;
         } else if (
@@ -268,14 +286,37 @@ export class PlayerController {
         this.grounded = false;
       }
 
+      if (!wasGrounded && this.grounded) this.landingSpeedMps = fallSpeed;
       const beforeClampX = this.position.x;
       const beforeClampZ = this.position.z;
       this.clampToPlayableBounds();
-      this.movementBlocked ||= (velocityX !== 0 && this.motionResult.hitX)
-        || (velocityZ !== 0 && this.motionResult.hitZ)
-        || (velocityX !== 0 && this.position.x !== beforeClampX)
-        || (velocityZ !== 0 && this.position.z !== beforeClampZ);
+      // Remove only the blocked component. Never store pressure against a
+      // wall that would shove the player sideways on clearing a door jamb.
+      const blockedX = this.motionResult.hitX || this.position.x !== beforeClampX;
+      const blockedZ = this.motionResult.hitZ || this.position.z !== beforeClampZ;
+      if (blockedX) this.velocityX = 0;
+      if (blockedZ) this.velocityZ = 0;
+      this.movementBlocked ||= (blockedX && dx * targetX > 0) || (blockedZ && dz * targetZ > 0);
     }
+
+    // Keep the weapon movement penalty through reversals and braking.
+    this.horizontalSpeedMps = Math.max(requestedSpeed, Math.hypot(this.velocityX, this.velocityZ));
+    this.crouchProgress = crouched
+      ? Math.min(1, this.crouchProgress + clampedDt / CROUCH_TRANSITION_S)
+      : Math.max(0, this.crouchProgress - clampedDt / CROUCH_TRANSITION_S);
+    // A low opening can be entered immediately. Never ease the view through its ceiling.
+    if (this.crouchProgress < 1 && crouched && !this.canOccupyHeight(PLAYER_HEIGHT_M, world)) {
+      this.crouchProgress = 1;
+    }
+  }
+
+  getViewHeight(): number {
+    const t = this.crouchProgress;
+    return PLAYER_EYE_HEIGHT_M + (CROUCH_EYE_HEIGHT_M - PLAYER_EYE_HEIGHT_M) * t * t * (3 - 2 * t);
+  }
+
+  getLandingSpeedMps(): number {
+    return this.landingSpeedMps;
   }
 
   getPosition(): Readonly<MutablePosition> {

@@ -182,7 +182,7 @@ def import_fitted_rifle(root):
 SOURCE = Path(__file__).resolve().parent
 sys.path.insert(0, str(SOURCE))
 from wardrobe import finish_wardrobe, bake_wardrobe, finish_rifle
-from grip import finish_grip
+from grip import add_release_shapes, finish_grip
 from surface import fit_hd_surface
 
 ROOT = SOURCE.parents[2]
@@ -443,7 +443,7 @@ for surface in [body, hero]:
 
 finish_wardrobe(hero, body)
 weapon = import_fitted_rifle(ROOT)
-finish_grip(hero, body, WEAPON_OFFSET, WEAPON_ROTATION)
+gloves = finish_grip(hero, body, WEAPON_OFFSET, WEAPON_ROTATION)
 bake_wardrobe(hero, EXPORTS, REVIEW)
 finish_rifle(weapon, REVIEW)
 weapon_world = weapon.matrix_world.copy()
@@ -720,6 +720,7 @@ for label, direction in [('Forward',(1,0)),('Backward',(-1,0)),('Left',(0,1)),('
 pose()
 weapon_budget = len(weapon.data.loop_triangles)
 surface_report = fit_hd_surface(hero, rig, 27999 - weapon_budget)
+add_release_shapes(gloves)
 pose()
 
 scene.frame_start, scene.frame_end = 1, 181
@@ -731,7 +732,7 @@ for track in rig.animation_data.nla_tracks:
 bpy.ops.export_scene.gltf(filepath=str(OUT/'raider.glb'), export_format='GLB', use_selection=True,
     export_animations=True, export_animation_mode='NLA_TRACKS', export_force_sampling=True,
     export_anim_slide_to_zero=True, export_yup=True, export_extras=True,
-    export_def_bones=True)
+    export_def_bones=True, export_morph=True, export_morph_animation=False, export_try_sparse_sk=True)
 for track in rig.animation_data.nla_tracks:
     track.mute = True
 pose()
@@ -795,6 +796,7 @@ manifest = {
          'md5':hashlib.md5((ROOT/'assets/source/ak47/legacy/ak47.glb').read_bytes()).hexdigest()}],
     'triangles':triangles, 'peakWeaponTriangles':weapon_budget, 'bones':len(definition), 'heightM':1.8,
     'motion': 'Pivoting lead and follow sidesteps, heel recovery, calibrated rifle and hand contact, suspended pack and thigh-mounted holster.',
+    'gripShapes': ['Release_L', 'Release_R'],
     'detailSources': [
         {'file':str(p.relative_to(ROOT)), 'md5':hashlib.md5(p.read_bytes()).hexdigest()}
         for p in [SOURCE/'wardrobe.py', SOURCE/'grip.py', SOURCE/'surface.py', SOURCE/'resample.cjs']

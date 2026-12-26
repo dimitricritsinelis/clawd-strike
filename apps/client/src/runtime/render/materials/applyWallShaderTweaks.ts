@@ -162,6 +162,18 @@ export function applyWallShaderTweaks(
   const needsWorldPos = noiseEnabled || needsGroundBand || topBleachEnabled;
   const needsLocalCoords = options.useLocalCoords === true && contactDarkenEnabled;
 
+  // Preserve the earlier shader's key before wrapping onBeforeCompile.
+  // Only switches that change GLSL split programs. Uniforms stay per material.
+  const cacheKey = [
+    `${material.customProgramCacheKey()}|wall-tweak`,
+    dirtEnabled && "dirt",
+    dustTintEnabled && "dust",
+    topBleachEnabled && "bleach",
+    localizedWearEnabled && "wear",
+    contactDarkenEnabled && "contact",
+    needsLocalCoords && "local",
+    macroEnabled ? "macro" : "flat",
+  ].filter(Boolean).join(":");
   const previousOnBeforeCompile = material.onBeforeCompile;
   material.onBeforeCompile = (shader: MaterialShader, renderer: WebGLRenderer): void => {
     previousOnBeforeCompile.call(material, shader, renderer);
@@ -446,25 +458,6 @@ roughnessFactor = clamp(roughnessFactor + wallGroundFactorR * uWallDirtRoughness
     }
   };
 
-  const previousProgramCacheKey = material.customProgramCacheKey.bind(material);
-  const dirtCacheSegment = dirtEnabled
-    ? `:dirt:${dirtHeightM.toFixed(2)}:${dirtDarken.toFixed(3)}:${dirtRoughnessBoost.toFixed(3)}:${floorTopY.toFixed(2)}`
-    : "";
-  const dustCacheSegment = dustTintEnabled
-    ? `:dust:${dustColorAmount.toFixed(3)}:${dustColor.getHexString()}`
-    : "";
-  const bleachCacheSegment = topBleachEnabled
-    ? `:bleach:${topBleachAmount.toFixed(3)}:${topBleachStartY.toFixed(2)}:${topBleachHeightM.toFixed(2)}:${topBleachColor.getHexString()}`
-    : "";
-  const contactCacheSegment = contactDarkenEnabled
-    ? `:contact:${contactDarkenAmount.toFixed(3)}:${contactDarkenDepth.toFixed(3)}`
-    : "";
-  const wearCacheSegment = localizedWearEnabled
-    ? `:wear:${wearStreakStrength.toFixed(3)}:${wearChipStrength.toFixed(3)}:${wearRepairStrength.toFixed(3)}:${wearRoughnessBoost.toFixed(3)}:${wearSubstrateColor.getHexString()}:${wearRepairColor.getHexString()}`
-    : "";
-  const cacheKey = noiseEnabled
-    ? `wall-tweak:${albedoBoost.toFixed(3)}:${macroColorAmplitude.toFixed(3)}:${macroRoughnessAmplitude.toFixed(3)}:${macroFrequency.toFixed(4)}:${macroSeed.toFixed(0)}:${tileSizeM.toFixed(3)}:${uvOffsetX.toFixed(3)}:${uvOffsetY.toFixed(3)}${dirtCacheSegment}${dustCacheSegment}${bleachCacheSegment}${wearCacheSegment}${contactCacheSegment}`
-    : `wall-tweak:${albedoBoost.toFixed(3)}:flat:${tileSizeM.toFixed(3)}:${uvOffsetX.toFixed(3)}:${uvOffsetY.toFixed(3)}${dirtCacheSegment}${dustCacheSegment}${bleachCacheSegment}${wearCacheSegment}${contactCacheSegment}`;
-  material.customProgramCacheKey = (): string => `${previousProgramCacheKey()}|${cacheKey}`;
+  material.customProgramCacheKey = () => cacheKey;
   material.needsUpdate = true;
 }

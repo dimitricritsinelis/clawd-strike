@@ -1,5 +1,5 @@
 import { formatSharedChampionMode, formatSharedChampionScore, type SharedChampionSnapshot } from "../../../../shared/highScore";
-import { BUFF_DEFINITIONS, BUFF_TYPES } from "../buffs/BuffTypes";
+import { BUFF_DEFINITIONS, BUFF_TYPES, type BuffType } from "../buffs/BuffTypes";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 import { createBuffDisplayCopy } from "./BuffDisplayCopy";
 import { element, icon, menuButton, menuHeader } from "./menuElements";
@@ -47,6 +47,39 @@ function addControls(panel: HTMLElement, mobile: boolean): void {
   }
 }
 
+const MOUSE_KEY = "clawd-strike:mouse-sensitivity";
+
+function readMouseSpeed(): number {
+  try {
+    const percent = Number(localStorage.getItem(MOUSE_KEY));
+    if (percent >= 25 && percent <= 300 && percent % 5 === 0) return percent;
+  } catch { /* Browser storage may be disabled. */ }
+  return 100;
+}
+
+type TestBuff = (type: BuffType | null, stack: boolean) => void;
+
+function addBuffPicker(panel: HTMLElement, tuning: GameplayTuning, mobile: boolean, apply: TestBuff): void {
+  const copy = createBuffDisplayCopy(tuning);
+  const stack = element("input");
+  stack.type = "checkbox";
+  const label = element("label", "", "Stack with active buffs");
+  label.prepend(stack);
+  const actions = element("div", "buff-test-actions");
+  actions.append(label, menuButton("Clear all", "", () => apply(null, false)));
+  const grid = element("div", "buff-test-grid");
+  for (const type of BUFF_TYPES) {
+    const { name, vignetteColor } = BUFF_DEFINITIONS[type];
+    const button = menuButton(name, "", () => apply(type, stack.checked));
+    button.style.setProperty("--buff-color", `rgb(${vignetteColor})`);
+    button.append(element("small", "", copy.compactEffects[type]));
+    button.title = copy.detailedEffects[type];
+    grid.append(button);
+  }
+  const reopen = mobile ? "Use Pause to switch." : "Press B to switch.";
+  panel.append(element("p", "", `Pick a buff to play. ${reopen} Scores aren't saved.`), actions, grid);
+}
+
 function recordRow(title: string, testId: string) {
   const row = element("div", "arena-record");
   const name = element("strong");
@@ -66,10 +99,13 @@ export class PauseMenu {
   private readonly world = recordRow("World champion", "world-champion");
   private readonly status = element("p", "arena-status");
   private opener: HTMLButtonElement | null = null;
+  private buffTestButton?: HTMLButtonElement;
+  private mousePercent = readMouseSpeed();
+  get mouseSensitivity(): number { return this.mousePercent / 100; }
   onResume: (() => void) | null = null;
   onReturnToLobby: (() => void) | null = null;
 
-  constructor(mountEl: HTMLElement, tuning: GameplayTuning, mobile: boolean) {
+  constructor(mountEl: HTMLElement, tuning: GameplayTuning, mobile: boolean, testBuff?: TestBuff) {
     this.root.hidden = true;
     this.root.tabIndex = -1;
     this.root.setAttribute("role", "dialog");
@@ -80,14 +116,26 @@ export class PauseMenu {
     if (!mobile) resume.append(element("kbd", "", "Esc"));
     const nav = element("nav");
     nav.setAttribute("aria-label", "Pause menu");
-    const link = (label: string, glyph: "book" | "controls" | "trophy", kind: string, setup: (panel: HTMLElement) => void) => {
+    const link = (label: string, glyph: "book" | "controls" | "trophy" | "star", kind: string, setup: (panel: HTMLElement) => void) => {
       const button = menuButton(label, "", () => this.open(button, label, kind, setup));
       button.prepend(icon(glyph));
       button.append(icon("next"));
       nav.append(button);
+      return button;
     };
+    if (testBuff) {
+      this.buffTestButton = link("Test buffs", "star", "buff-test", panel => {
+        addBuffPicker(panel, tuning, mobile, (type, stack) => {
+          testBuff(type, stack);
+          this.resume();
+        });
+      });
+    }
     link("How to play", "book", "guide", panel => addHowToPlay(panel, tuning));
-    link("Controls", "controls", "controls", panel => addControls(panel, mobile));
+    link("Controls", "controls", "controls", panel => {
+      if (!mobile) this.addMouseControl(panel);
+      addControls(panel, mobile);
+    });
     link("Records", "trophy", "records", panel => {
       this.status.setAttribute("role", "status");
       panel.append(this.session.row, this.world.row, this.status);
@@ -113,6 +161,35 @@ export class PauseMenu {
   setSessionBest(value: number, holder: string | null): void {
     this.session.name.textContent = holder ?? (value ? "This tab" : "No completed runs");
     this.session.score.textContent = formatSharedChampionScore(value);
+  }
+
+  private addMouseControl(panel: HTMLElement): void {
+    const row = element("div", "arena-sensitivity");
+    const label = element("label", "", "Mouse sensitivity");
+    const slider = element("input");
+    slider.type = "range";
+    slider.id = label.htmlFor = "mouse-sensitivity";
+    slider.min = "25";
+    slider.max = "300";
+    slider.step = "5";
+    const output = element("output");
+    output.htmlFor.add(slider.id);
+    const render = () => {
+      slider.value = String(this.mousePercent);
+      output.value = this.mousePercent + "%";
+      slider.setAttribute("aria-valuetext", output.value);
+    };
+    const set = (value: number) => {
+      this.mousePercent = value;
+      render();
+      try { localStorage.setItem(MOUSE_KEY, slider.value); } catch { /* Keep it for this run. */ }
+    };
+    slider.oninput = () => set(slider.valueAsNumber);
+    const reset = menuButton("Reset", "", () => set(100));
+    reset.setAttribute("aria-label", "Reset mouse sensitivity");
+    row.append(label, output, slider, reset);
+    render();
+    panel.append(row);
   }
 
   setSharedChampion(snapshot: SharedChampionSnapshot): void {
@@ -158,6 +235,12 @@ export class PauseMenu {
     if (this.isVisible()) return;
     this.root.hidden = false;
     this.root.focus({ preventScroll: true });
+  }
+
+  showBuffPicker(): void {
+    if (!this.buffTestButton) return;
+    this.show();
+    this.buffTestButton.click();
   }
 
   hide(): void {

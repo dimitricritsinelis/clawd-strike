@@ -3,10 +3,11 @@ import { RUNTIME_TEXT_API_VERSION } from "../shared/runtimeTextApi";
 import { LoadingAmbientAudio } from "./audio";
 import {
   getLoadingScreenAmbientAudioSources,
-  preloadLoadingScreenAssets,
+  prepareLobbyBackground,
 } from "./assets";
 import type { LoadingAmbientAudioOptions } from "./audio";
 import type { LoadingScreenHandoff, LoadingScreenInitialNameEntry, LoadingScreenMode, RuntimeLaunchSelection } from "./types";
+import { createLobbyRecord } from "./record";
 import { createLoadingScreenUI } from "./ui";
 import { getSharedChampionSnapshot, loadSharedChampion } from "../shared/sharedChampionClient";
 import {
@@ -58,6 +59,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
   let selectedPlayerName: string = "";
   let sharedChampionSnapshot = getSharedChampionSnapshot(loadingProfileIdentity);
   let championLoadSerial = 0;
+  const record = createLobbyRecord();
 
   const resolveLoadingIdentity = (mode: LoadingScreenMode) => {
     const resolution = resolveGameplayProfileIdentity({
@@ -77,10 +79,12 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
 
     loadingProfileIdentity = nextIdentity;
     sharedChampionSnapshot = getSharedChampionSnapshot(loadingProfileIdentity);
+    record.update(loadingProfileIdentity.profileId, sharedChampionSnapshot);
     const requestSerial = ++championLoadSerial;
     void loadSharedChampion({ profileIdentity: loadingProfileIdentity }).then((snapshot) => {
       if (disposed || requestSerial !== championLoadSerial) return;
       sharedChampionSnapshot = snapshot;
+      record.update(loadingProfileIdentity.profileId, snapshot);
     });
   };
 
@@ -144,6 +148,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
     window.removeEventListener("beforeunload", teardown);
 
     ui.dispose();
+    record.clear();
     loadingAmbient.stop();
   }
 
@@ -168,13 +173,8 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
   }
 
   void (async () => {
-    const backgroundPreloadPromise = preloadLoadingScreenAssets("background").then((backgroundPreload) => {
-      if (disposed) return backgroundPreload;
-      if (backgroundPreload.failedUrls.length > 0) {
-        console.warn(`[loading-screen] background asset preload failed: ${backgroundPreload.failedUrls.join(", ")}`);
-      }
-      ui.setBackgroundReady(true);
-      return backgroundPreload;
+    const backgroundPreloadPromise = prepareLobbyBackground().then(() => {
+      if (!disposed) ui.setBackgroundReady(true);
     });
     const mainMenuSurfacePromise = ui.prepareMainMenuSurface();
     // Queue the tiny text field before the map texture requests compete for
@@ -194,12 +194,11 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
 
     ui.setAssetReady(true);
     options.handoff?.onMenuReady?.();
-    ui.warmLazyAssets();
   })();
 
   previewLoadingBoard(runtimeUrlIsAgent ? "agent" : "human", true);
 
-  void loadingAmbient.start();
+  if (!ambientMuted) void loadingAmbient.start();
 
   window.agent_apply_action = (_action: unknown) => {
     // Runtime-only API. Loading screen intentionally ignores agent actions.

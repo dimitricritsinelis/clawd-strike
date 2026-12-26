@@ -156,6 +156,8 @@ export function makeDetail(kind: Detail): Float32Array<ArrayBuffer> {
 export class BazaarAmbience {
   readonly wind: GainNode;
   readonly market: GainNode;
+  private readonly crowd: GainNode;
+  private lastShotS = -Infinity;
   private readonly details = new Map<Detail, { source: AudioBufferSourceNode; gain: GainNode }>();
   private previous: ReturnType<typeof districtMix> | undefined;
   private lastX = Infinity;
@@ -165,7 +167,20 @@ export class BazaarAmbience {
     this.wind = ctx.createGain();
     this.market = ctx.createGain();
     this.wind.connect(output);
-    this.market.connect(output);
+    this.crowd = ctx.createGain();
+    this.market.connect(this.crowd).connect(output);
+  }
+
+  // Locals and birds quiet down during nearby fire. Wind, water and cloth
+  // continue at district levels. A burst extends the hush without pumping.
+  reactToShot(): void {
+    const now = this.ctx.currentTime;
+    if (now - this.lastShotS < .18) return;
+    this.lastShotS = now;
+    const gain = this.crowd.gain;
+    gain.cancelScheduledValues(now);
+    gain.setTargetAtTime(.58, now, .085);
+    gain.setTargetAtTime(1, now + 1.25, .85);
   }
 
   update(spec: RuntimeBlockoutSpec, x: number, z: number): void {
@@ -189,7 +204,8 @@ export class BazaarAmbience {
         source.loop = true;
         const gain = this.ctx.createGain();
         gain.gain.value = 0;
-        source.connect(gain).connect(this.output);
+        const quiet = kind === "birds" || kind === "ceramics" || kind === "copper";
+        source.connect(gain).connect(quiet ? this.crowd : this.output);
         source.start(now);
         layer = { source, gain };
         this.details.set(kind, layer);
@@ -207,5 +223,6 @@ export class BazaarAmbience {
     this.details.clear();
     this.wind.disconnect();
     this.market.disconnect();
+    this.crowd.disconnect();
   }
 }

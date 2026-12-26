@@ -1,3 +1,5 @@
+import { HEADSHOT_BANNER_URL } from "../assetManifests";
+import { sceneAssetUrl } from "../render/sceneDelivery";
 import { lerp } from "../utils/math";
 const INTRO_DURATION_S = 0.24;
 const HOLD_DURATION_S = 1;
@@ -34,7 +36,12 @@ export class HeadshotBanner {
     });
 
     const imageEl = document.createElement("img");
-    imageEl.src = "/assets/ui/headshot-notification.png";
+    const banner = sceneAssetUrl(HEADSHOT_BANNER_URL);
+    if (banner !== HEADSHOT_BANNER_URL) {
+      imageEl.srcset = banner;
+      imageEl.addEventListener("error", () => imageEl.removeAttribute("srcset"), { once: true });
+    }
+    imageEl.src = HEADSHOT_BANNER_URL;
     imageEl.alt = "";
     imageEl.decoding = "async";
     imageEl.draggable = false;

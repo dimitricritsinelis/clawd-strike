@@ -290,7 +290,8 @@ test("walking into a wall settles the hands and sound while diagonal travel keep
     const { x, z } = player.getPosition();
     player.step(1 / 60, { right: 1, forward, jumpPressed: false, crouchHeld: false }, 0);
     const p = player.getPosition();
-    const interval = gait.update(p.x - x, p.z - z, 0, 1 / 60, player.getGrounded());
+    const interval = gait.update(p.x - x, p.z - z, 0, 1 / 60, player.getGrounded(),
+      player.getMovementBlocked() ? 0 : player.getHorizontalSpeedMps());
     if (interval) hands.onFootstep(interval);
     hands.update(1 / 60, gait.speedMps, true, 0, 0, gait.rightMps, gait.forwardMps);
     idle.update(1 / 60, 0, true, 0, 0);
@@ -303,6 +304,9 @@ test("walking into a wall settles the hands and sound while diagonal travel keep
   assert.equal(gait.speedMps, 0);
   assert.ok(Math.abs(hands.pose.x - idle.pose.x) < 1e-6 && Math.abs(hands.pose.y - idle.pose.y) < 1e-6);
   advance(1);
+  assert.ok(Math.abs(gait.rightMps) < 1e-6);
+  assert.ok(gait.forwardMps > 0 && gait.forwardMps < 6 / Math.SQRT2, "slide accelerates from rest");
+  for (let frame = 0; frame < 24; frame++) advance(1);
   assert.ok(Math.abs(gait.rightMps) < 1e-6);
   assert.ok(Math.abs(gait.forwardMps - 6 / Math.SQRT2) < 1e-6);
 });
@@ -318,14 +322,18 @@ test("reversing a strafe shifts the carry smoothly and retreat differs from forw
     assert.ok(retreat.pose.pitch > forward.pose.pitch + .005);
     assert.ok(side.pose.x < forward.pose.x - .002 && side.pose.roll < forward.pose.roll - .006);
     let previous = side.pose.x - forward.pose.x;
+    let peakYaw = 0;
     for (let frame = 0; frame < fps; frame++) {
       forward.update(1 / fps, 6, true, 0, 0, 0, 6);
       side.update(1 / fps, 6, true, 0, 0, -6, 0);
       const offset = side.pose.x - forward.pose.x;
+      peakYaw = Math.max(peakYaw, forward.pose.yaw - side.pose.yaw);
       assert.ok(Math.abs(offset - previous) < .05 / fps, "no one-frame flip");
       previous = offset;
     }
     assert.ok(side.pose.x > forward.pose.x + .002 && side.pose.roll > forward.pose.roll + .006);
+    assert.ok(peakYaw > .35 * DEG && peakYaw < .6 * DEG, "barrel briefly trails the turn");
+    assert.ok(Math.abs(side.pose.yaw - forward.pose.yaw) < .00001, "barrel realigns while strafing");
     side.reset();
     forward.reset();
     for (const motion of [side, forward]) motion.update(1 / fps, 0, true, 0, 0);
@@ -375,6 +383,7 @@ test("idle breathing traces a figure-8 that fades out while walking", () => {
 test("landing and stop transitions settle; reset restores deterministic shots", () => {
   const motion = new Ak47Motion();
   motion.update(.02, 4, false, 0, 0);
+  motion.onLanding(6.3);
   motion.update(.02, 4, true, 0, 0);
   assert.ok(motion.landing.value < 0);
   for (let frame = 0; frame < 180; frame++) motion.update(1 / 60, 0, true, 0, 0);
@@ -388,4 +397,41 @@ test("landing and stop transitions settle; reset restores deterministic shots", 
   motion.reset();
   motion.shot();
   assert.deepEqual([motion.yaw.velocity, motion.roll.velocity, motion.side.velocity], first);
+});
+
+test("the rifle trails takeoff, rises during descent and absorbs the landing without changing aim", () => {
+  for (const fps of [30, 60, 144]) {
+    const jump = new Ak47Motion(), drop = new Ak47Motion();
+    for (let frame = 0; frame < Math.round(.63 * fps); frame++) {
+      jump.update(1 / fps, 0, false, 0, 0, 0, 0, 6.35 - 20 * frame / fps);
+      if (frame === Math.floor(.12 * fps)) assert.ok(jump.landing.value < -.005);
+    }
+    assert.ok(jump.landing.value > .006);
+    jump.onLanding(6.3);
+    drop.onLanding(2);
+    let trough = 0, soft = 0;
+    for (let frame = 0; frame < fps; frame++) {
+      jump.update(1 / fps, 0, true, 0, 0);
+      drop.update(1 / fps, 0, true, 0, 0);
+      trough = Math.min(trough, jump.landing.value);
+      soft = Math.min(soft, drop.landing.value);
+    }
+    assert.ok(trough < -.005 && trough > -.012, `landing dip at ${fps} fps: ${trough}`);
+    assert.ok(soft < 0 && soft > trough * .65);
+    assert.ok(Math.abs(jump.landing.value) < .00001);
+  }
+});
+
+test("reduced motion skips movement layers and retains the same firing response", () => {
+  const motion = new Ak47Motion(), still = new Ak47Motion();
+  motion.reducedMotion = true;
+  motion.onFootstep(.45);
+  for (let frame = 0; frame < 90; frame++) {
+    const airborne = frame >= 10 && frame < 50;
+    if (frame === 50) motion.onLanding(6.3);
+    if (frame === 55) { motion.shot(); still.shot(); }
+    motion.update(1 / 60, 6, !airborne, 0, 0, 6, 0, 6.3);
+    still.update(1 / 60, 0, true, 0, 0);
+    assert.deepEqual(motion.pose, still.pose);
+  }
 });

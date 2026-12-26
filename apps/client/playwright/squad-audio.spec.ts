@@ -78,3 +78,145 @@ test("all squad calls decode, footsteps and reloads pan, and cover muffles the s
   expect(result.kill).toBeLessThan(-29);
   expect(result.kill).toBeGreaterThan(-39);
 });
+
+test("buff pickups share one crackle for a stack, then release before the next pickup", async ({ page }) => {
+  await page.route("**/__buff_listen", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+  await page.goto("/__buff_listen");
+  const result = await page.evaluate(async () => {
+    const moduleUrl = "/src/runtime/audio/WeaponAudio.ts";
+    const { WeaponAudio } = await import(moduleUrl);
+    const original = window.AudioContext;
+    const rate = 48000;
+    const ctx = new OfflineAudioContext(2, rate * 6, rate);
+    let time = 0, sources = 0;
+    window.AudioContext = function () {
+      return new Proxy(ctx, { get(target, key) {
+        if (key === "currentTime") return time;
+        if (key === "state") return "running";
+        if (key === "createBufferSource" || key === "createOscillator") {
+          return () => { sources++; return target[key](); };
+        }
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      } });
+    } as unknown as typeof AudioContext;
+    try {
+      const audio = new WeaponAudio();
+      audio.setMuted(true);
+      await audio.playBuffPickup("vampire");
+      if (audio.audioContext) throw Error("Muted pickups must not open an audio context");
+      audio.setMuted(false);
+      audio.prewarmCombatFeedback();
+      const layer = audio.buffPickupLayer;
+      const before = sources;
+      await audio.playBuffPickup("chain_lightning");
+      if (layer !== audio.buffPickupLayer) throw Error("Pickup must reuse the prewarmed sample");
+      const arcane = audio.pickupVoice.source.buffer;
+      const single = sources - before;
+      time = .05; await audio.playBuffPickup("one_tap");
+      const stacked = sources - before;
+      time = 2.5; await audio.playBuffPickup("health_boost");
+      const repeated = sources - before;
+      const previous = audio.pickupVoice;
+      const defensive = previous.source.buffer;
+      time = 2.85; await audio.playBuffPickup("vampire");
+      const replaced = previous !== audio.pickupVoice;
+      const blood = audio.pickupVoice.source.buffer;
+      const families = [arcane, defensive, blood].map(buffer => buffer.getChannelData(0));
+      const accents = new Set(families.map(channel => channel.subarray(0, rate / 2)
+        .reduce((sum: number, v: number) => sum + v * v, 0)));
+      const sameTail = families.every(channel => channel.subarray(rate).every((v: number, i: number) => v === families[0][rate + i]));
+      const data = (await ctx.startRendering()).getChannelData(0);
+      const peak = (start: number, end: number) => data.subarray(start * rate, end * rate)
+        .reduce((max, sample) => Math.max(max, Math.abs(sample)), 0);
+      return {
+        single, stacked, repeated, replaced, accents: accents.size, sameTail, sources: sources - before,
+        peak: peak(0, .5), tail: peak(.5, .95), flutter: peak(1.25, 1.5),
+        silent: peak(2.15, 2.5), repeat: peak(2.5, 3), released: peak(5, 6),
+      };
+    } finally {
+      window.AudioContext = original;
+    }
+  });
+  expect(result.single).toBe(1);
+  expect(result.stacked).toBe(result.single);
+  expect(result.repeated).toBe(result.single * 2);
+  expect(result.sources).toBe(result.single * 3);
+  expect(result.replaced).toBe(true);
+  expect(result.accents).toBe(3);
+  expect(result.sameTail).toBe(true);
+  expect(result.repeat).toBeGreaterThan(.01);
+  expect(result.repeat).toBeLessThan(.04);
+  expect(result.peak).toBeGreaterThan(.01);
+  expect(result.peak).toBeLessThan(.04);
+  expect(result.tail).toBeGreaterThan(.0001);
+  expect(result.flutter).toBeGreaterThan(.0001);
+  expect(result.silent).toBe(0);
+  expect(result.released).toBe(0);
+});
+
+test("buff cues cap stacked impacts, release the rush and slow only enemy reports", async ({ page }) => {
+  await page.route("**/__buff_motion", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+  await page.goto("/__buff_motion");
+  const result = await page.evaluate(async () => {
+    const moduleUrl = "/src/runtime/audio/WeaponAudio.ts";
+    const { WeaponAudio } = await import(moduleUrl);
+    const rate = 48000;
+    const ctx = new OfflineAudioContext(2, rate * 8, rate);
+    const original = window.AudioContext;
+    let now = 0;
+    const voices: AudioBufferSourceNode[] = [];
+    window.AudioContext = function () {
+      return new Proxy(ctx, { get(target, key) {
+        if (key === "currentTime") return now;
+        if (key === "state") return "running";
+        if (key === "createBufferSource") return () => {
+          const voice = target.createBufferSource();
+          voices.push(voice);
+          return voice;
+        };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      } });
+    } as unknown as typeof AudioContext;
+    try {
+      const audio = new WeaponAudio();
+      audio.ensureResumedFromGesture();
+      await Promise.all([audio.loadPromise, audio.buffPickupLayer]);
+      const count = voices.length;
+      for (let i = 0; i < 20; i++) audio.setBuffMotion(true, false);
+      const loops = voices.length - count;
+      now = .7;
+      audio.setBuffMotion(false, false);
+      now = 1.4;
+      for (let i = 0; i < 10; i++) audio.playBuffImpact("shield");
+      audio.playBuffImpact("break");
+      const impacts = voices.length - count - loops;
+      const rates = [];
+      for (const slowed of [false, true, false]) {
+        now += 1.6;
+        audio.setBuffMotion(false, slowed);
+        const previous = voices.length;
+        audio.playAk47ShotQuiet({ sourceId: "enemy", distanceM: 9 });
+        audio.playAk47Shot();
+        rates.push(voices.slice(previous).map(voice => voice.playbackRate.value));
+      }
+      const samples = (await ctx.startRendering()).getChannelData(0);
+      const peak = (from: number, to: number) => samples.subarray(from * rate, to * rate)
+        .reduce((p, v) => Math.max(p, Math.abs(v)), 0);
+      return { loops, impacts, rates, moving: peak(.3, .6), stopped: peak(1, 1.3), shield: peak(1.4, 1.9) };
+    } finally { window.AudioContext = original; }
+  });
+  expect(result.loops).toBe(1);
+  expect(result.moving).toBeGreaterThan(.001);
+  expect(result.stopped).toBe(0);
+  expect(result.impacts).toBe(2);
+  expect(result.shield).toBeGreaterThan(.001);
+  for (const [i, rates] of result.rates.entries()) {
+    expect(rates).toHaveLength(4);
+    for (const [index, rate] of rates.entries()) {
+      const expected = i === 1 && index < 2 ? .66 : 1;
+      expect(Math.abs(rate - expected)).toBeLessThan(.09);
+    }
+  }
+});

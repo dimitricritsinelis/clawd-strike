@@ -261,7 +261,9 @@ test("manual zero-time QA renders cannot manufacture a higher runtime FPS", { ta
   for (let index = 0; index < 20; index += 1) await renderRuntimeFrame(page);
   const after = await readQaPerformanceState(page) as PerfState;
   const afterCounter = await page.evaluate(() => window.__qa_heartbeat?.().frameCounter);
-  expect(before.perf.fps).toBeGreaterThan(0);
+  // Deterministic QA has no live frames. Manual renders must never invent a cadence.
+  expect(before.perf.fps).toBe(0);
+  expect(before.perf.msPerFrame).toBe(0);
   expect(after.perf.fps).toBe(before.perf.fps);
   expect(after.perf.msPerFrame).toBe(before.perf.msPerFrame);
   expect(afterCounter! - beforeCounter!).toBe(20);
@@ -274,7 +276,7 @@ test("desktop preserves PBR and its weapon after a warmup network timeout", { ta
   await page.route("**/assets/models/weapons/ak47-next/ak47.glb", async (route) => {
     delayedRequests += 1;
     // Exercise the real 20-second prefetch deadline with an actual asset request.
-    // Subsequent bootstrap requests can recover normally after the first delay.
+    // Bootstrap must wait for that same request, even if it is still in flight.
     if (delayedRequests === 1) await new Promise((resolve) => setTimeout(resolve, 23_000));
     await route.continue();
   });
@@ -321,7 +323,8 @@ test("desktop preserves PBR and its weapon after a warmup network timeout", { ta
     return Object.keys(perf?.scene.groups ?? {});
   });
 
-  expect(delayedRequests).toBeGreaterThan(0);
+  expect(delayedRequests).toBe(1);
+  expect(state.boot?.viewModelPrewarmed).toBe(true);
   expect(state.boot?.warmupTimedOut).toBe(true);
   expect(state.boot?.performanceSafeFallback).toBe(false);
   // Both paths finish their first draw during boot. Software stages compilation

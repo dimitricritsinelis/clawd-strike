@@ -118,3 +118,38 @@ test("side-by-side runners agree on a lead when approaching the same door", () =
   assert.ok(Math.abs(a!.z - b!.z) > .6);
   assert.ok(a!.x < b!.x && b!.x - a!.x > 1);
 });
+
+test("two converging routes stagger at the same entry and both get through", () => {
+  for (const hz of [30, 60, 120]) {
+    const orders = [runner(1, -1, 0, 4), runner(2, 1, 0, 4)];
+    for (const order of orders) order.directive.approachingDoor = true;
+    const advance = march(orders, scene(), hz);
+    const arrivals: number[] = [];
+    for (let tick = 0; tick < 3 * hz; tick++) {
+      const positions = advance(1 / hz);
+      for (const [i, p] of positions.entries()) {
+        const { directive } = orders[i]!;
+        if (directive.approachingDoor && Math.hypot(p.x, p.z - 4) < .6) {
+          arrivals.push(tick / hz);
+          directive.approachingDoor = false;
+          directive.movePoint = { x: 0, z: 12 };
+        }
+      }
+    }
+    assert.equal(arrivals.length, 2);
+    assert.ok(arrivals[1]! - arrivals[0]! > .4, JSON.stringify({ hz, arrivals }));
+  }
+});
+
+test("a defensive step needs a clear path and solid cover against the threat", () => {
+  const { controller } = runner(1, 0, 0);
+  const plan = new RaiderFormation();
+  const threat = { x: 0, y: 0, z: 8 };
+  const shelter: RuntimeColliderAabb = {
+    id: "shelter", kind: "wall", min: { x: .5, y: 0, z: 2 }, max: { x: 4, y: 3, z: 2.2 },
+  };
+  assert.equal(plan.defensiveStep(controller, threat, scene(), false), null);
+  const step = plan.defensiveStep(controller, threat, scene(shelter), false);
+  assert.ok(step && step.x > 1);
+  assert.equal(plan.defensiveStep(controller, threat, scene(shelter, wall(.7)), false), null);
+});

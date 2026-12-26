@@ -93,8 +93,21 @@ jobs:
         run: pnpm build
 
       - name: Install Playwright Chromium
-        if: steps.coverage.outputs.covered != 'true'
         run: pnpm --filter @clawd-strike/client exec playwright install --with-deps chromium
+
+      # Every build, including a merge whose source tree already passed smoke.
+      - name: Built Human launch and repeat visit
+        run: pnpm perf:check
+        timeout-minutes: 6
+
+      - name: Keep launch reports and scene samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-performance
+          path: artifacts/performance/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Game smoke
         if: steps.coverage.outputs.covered != 'true'

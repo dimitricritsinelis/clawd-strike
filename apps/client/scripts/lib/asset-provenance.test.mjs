@@ -318,7 +318,7 @@ test("every production bazaar texture carries complete provenance and a matching
     import.meta.url,
   ));
   verifyMarkdownSourcePack(new URL(
-    "../../public/assets/textures/environment/bazaar/windows/stained_glass_panel_001/SOURCE.md",
+    "../../../../assets/source/stained_glass_panel_001/SOURCE.md",
     import.meta.url,
   ));
   verifyMaterialPack(new URL(

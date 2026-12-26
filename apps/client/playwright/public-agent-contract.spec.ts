@@ -144,7 +144,7 @@ async function readLoadingScreenRevealState(page: Page) {
     const start = document.querySelector<HTMLElement>("#start");
     const overlay = document.querySelector<HTMLElement>("#loading-screen-overlay");
     const banner = document.querySelector<HTMLElement>("#mode-banner");
-    const nameEntry = document.querySelector<HTMLElement>(".name-entry");
+    const nameplate = document.querySelector<HTMLImageElement>(".name-entry img");
     const infoScreenArt = document.querySelector<HTMLImageElement>(".info-screen-art-img");
     const overlayStyle = overlay ? window.getComputedStyle(overlay) : null;
     const images = Array.from(document.querySelectorAll<HTMLImageElement>("#loading-screen-overlay img")).map((image) => ({
@@ -163,7 +163,8 @@ async function readLoadingScreenRevealState(page: Page) {
       infoVisible: start?.dataset.infoVisible ?? null,
       overlayOpacity: overlayStyle?.opacity ?? null,
       overlayVisibility: overlayStyle?.visibility ?? null,
-      nameEntryBackgroundImage: nameEntry ? window.getComputedStyle(nameEntry).backgroundImage : null,
+      nameplateImage: nameplate?.currentSrc ?? null,
+      nameplateLoaded: !!nameplate?.complete && nameplate.naturalWidth > 0,
       infoScreenImageSrc: infoScreenArt?.currentSrc ?? "",
       bannerVisible: banner?.classList.contains("show") ?? false,
       bannerText: banner?.textContent?.trim() ?? "",
@@ -321,8 +322,9 @@ test("keeps name-entry hidden until the nameplate art is ready for both human an
 
     await page.waitForSelector("#start[data-name-entry-ready=\"true\"][data-name-entry-visible=\"true\"]");
     const readyState = await readLoadingScreenRevealState(page);
-    expect(readyState.nameEntryBackgroundImage).toContain("loading-nameplate-callsign");
-    expect(readyState.nameEntryBackgroundImage).toContain(".webp");
+    expect(readyState.nameplateLoaded).toBe(true);
+    expect(readyState.nameplateImage).toContain("loading-nameplate-callsign");
+    expect(readyState.nameplateImage).toContain(".webp");
   }
 
   await runNameEntryDelayScenario(async () => {

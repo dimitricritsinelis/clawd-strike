@@ -29,6 +29,10 @@ The west edge moved to x = −20 and the east edge to x = 76. Keep the original 
 
 [District assembly](../apps/client/src/runtime/map/atmosphere/buildDistricts.ts) applies the local changes to the installed dressing records, then merges architecture by finish within each district. Keeping the district groups separate lets Three.js cull off-camera districts. Model new details in wall-local metres using [the shared geometry helpers](../apps/client/src/runtime/map/atmosphere/courtGeometry.ts). Where new work takes over an old receiver, remove the old fitting and its mounting hardware first. Never mutate a shared GLB template.
 
+The western arcades use a warm sandstone tint. Cooler limewash marks the eastern dye workshops. Both use existing masonry vertex colours, preserving the dyes, timber and metal finishes. On desktop, [stone and plaster](../apps/client/src/runtime/render/materials/surfaceWeathering.ts) use the same detail normal for relief and roughness within 6.5 m. The [ground contact texture](../apps/client/src/runtime/map/props/buildProps.ts) follows the corners of crates and fades quickly beyond their feet on both graphics profiles. Check the corners and the pots on the Spice Street rug together before changing the falloff.
+
+The [street cloth](../apps/client/src/runtime/map/atmosphere/buildStreetAtmosphere.ts) and [hanging lanterns](../apps/client/src/runtime/map/atmosphere/buildMarketDressing.ts) share a simulation clock. The breeze displaces existing vertices in the desktop material shader. Keep the bars, ropes and brackets fixed. Each lantern swings with its chain and glass. The static shadow bake uses the resting silhouette, so retain the small travel limits and review the sunlit edges before increasing them. Separate meshes or moving shadow maps would add rendering work. Pause holds the pose. Reduced motion, fixed shots and deterministic QA start at rest. Review the moving cloth in live play on Spice Street near the eastern lanterns and in Textile Arcade across from the western awnings.
+
 | District | Visual landmarks |
 | --- | --- |
 | [South and north arrivals](../apps/client/src/runtime/map/atmosphere/arrivalCourts.ts) | Paired columns frame the exchange doors above a rectangular forecourt. An octagonal stone border leads to the rose house opposite Rug Gate. A sheltered water niche occupies the western pier. |
@@ -53,6 +57,20 @@ A good approach view can hide an intersection. Run the [detail cameras](developm
 2. Check new work against old signs, rugs, air conditioners, pipes, sills and cables. Look for buried trim, unsupported items and partially visible remnants. Check the silhouette against sky and masonry.
 3. Match the sign to the goods. Look across counters at eye height for shelf contact, material scale and recess depth. Walk past each stack in both directions. At Spice Street and Caravan Court, [packing timbers](../apps/client/src/runtime/map/props/buildProps.test.ts) support the offset crate without changing the four cover volumes.
 4. Check both entrances, sightlines to cover and live enemy visibility. Confirm the meshes clear the local ground, including the ramp and stairs. The [district tests](../apps/client/src/runtime/map/atmosphere/districts.test.ts) check placement bounds and known classes of overlap. They cannot judge every intersection or artistic quality.
+
+### Overlapping surfaces
+
+The [surface resolver](../apps/client/src/runtime/map/world/resolveCoplanarSurfaces.ts) clips hidden parts of overlapping walls, trim and props before the first frame. Each production build [records the winning and losing triangles](../apps/client/scripts/bakeCoplanarSurfaces.mjs) for the default desktop and mobile scenes. It checks the replay against a full search, including vertex attributes, indices, instance transforms and shadow proxies. Keep the order of overlapping cuts stable. Recording just those decisions keeps downloads small and preserves the original material and instance handling.
+
+Human launches fetch one compressed plan while assembling the map. Before clipping, the resolver checks the complete plan against the ordered opaque surfaces, world positions, indices and shadow flags. Missing, late or mismatched data falls back to the full search. Development, alternate seeds and synchronous QA and agent builds use that search directly. Repeat the [resolver tests](../apps/client/src/runtime/map/world/resolveCoplanarSurfaces.test.ts) and a production build after changing the clipping rules. The files under `build/` are disposable.
+
+### Hidden wall-foot goods
+
+The same visibility pass tests the padded world bounds of rigid storefront meshes against the camera. Their long, thin shapes can intersect the default bounding sphere test even when entirely out of view. Rebuild the bounds when replacing a section. Keep animated, displaced and instanced geometry out of this test. Never skip a caster during a shadow refresh.
+
+After clipping, [wall-foot visibility](../apps/client/src/runtime/render/wallFootVisibility.ts) records large opaque triangles from static masonry. During a world draw, it skips a basket, jar or other decorative prop only if a single triangle hides its entire bounding box plus 2 cm. Collision boxes can bridge openings. Keep using the rendered faces and rebuild the visibility data if a wall or prop moves. Every shadow refresh keeps all casters. The renderer restores visibility before drawing the rifle or returning to gameplay.
+
+Keep visible goods at full detail. Across 200 headings at each of the 12 spawn points at 1080p, the wall test skipped 62.5% of triangles in wall-foot goods beyond 15 m. The projected bounds of every remaining whole item spanned at least two pixels. Individual parts below one pixel averaged just 191 triangles per view. Reconsider distance thresholds if the models or sightlines change. Compare approaches, reverse views and turns at the same animation frame, including the fountain ripples. [Visibility tests](../apps/client/src/runtime/render/wallFootVisibility.test.ts)
 
 ## Engineering ownership
 

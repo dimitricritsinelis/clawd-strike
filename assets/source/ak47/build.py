@@ -9,7 +9,7 @@ the reload bake also sculpts the hands and tailors the sleeves. This exporter
 applies the final texture pass once in memory. Authored marks are
 checked here against apps/client/src/runtime/weapons/ak47ReloadMarks.ts.
 This exporter does not regenerate anatomy, solve the grip, or author reloads.
-Pass -- --blend PATH to export a review copy instead of ak47.blend.
+Pass -- --blend PATH to select a different input. Both paths install the GLB.
 """
 from pathlib import Path
 import importlib.util
@@ -62,7 +62,9 @@ def runtime_pose():
 bpy.ops.wm.open_mainfile(filepath=str(BLEND))
 if not bpy.context.scene.get('glove_finish'):
     raise RuntimeError(str(BLEND) + ' has no glove finish; run glove_finish.py after viewmodel_v2.py')
-if not all(bpy.data.objects[name].get('sculptedGlove') for name in ('L_Armature', 'R_Armature')):
+if not bpy.data.objects['L_Armature'].get('supportFit') or not all(
+        bpy.data.objects[name].get('sculptedGlove') and bpy.data.objects[name].get('fittedClosure')
+        for name in ('L_Armature', 'R_Armature')):
     raise RuntimeError('Bake the tailored viewmodel with viewmodel_v2.py --reload-only before export')
 marks = reload_marks()
 # ponytail: cap embedded textures at 2K for GitHub's file limit; use external
@@ -130,6 +132,7 @@ def step_magazine_scales(path):
     return triangles
 
 glove_report = json.loads(scene['gloveFinishReport'])
+glove_report['contactOcclusionMin'] = material_pass['contactOcclusionMin']
 glove_report['armTriangles'] = step_magazine_scales(export)
 glove_report['guards'].pop('Thumb guard', None)
 # Source-space samples allow the capture tool to test glTF skinning parity.
@@ -182,7 +185,7 @@ for ob in root.children_recursive:
                 if image_path.parent == SOURCE / 'textures' and image_path.suffix == '.png':
                     finish_images.add(image_path)
 manifest = {
-    'name': 'AK47 Urban Breacher two-hand viewmodel',
+    'name': 'AK47 Slate two-hand viewmodel',
     'source': 'repo://assets/source/ak47/build.py',
     'sourceMd5': md5(Path(__file__)),
     'blendSource': 'repo://assets/source/ak47/ak47.blend',
@@ -214,15 +217,15 @@ manifest = {
     'tailoring': {
         'scripts': [{'file': 'assets/source/ak47/' + name, 'md5': md5(SOURCE / name)}
                     for name in ['arm_tailoring.py', 'glove_sculpt.py', 'finish_materials.py']],
-        'construction': 'Bias folds gather into rolled cuffs. Two palm joints and three skin correctives shape the thumb base, dorsal arch and wrist. The padded yoke takes the skin weights of the fabric underneath it. Mirrored fingertip caps and their trim are fitted in joint space.',
+        'construction': 'Slate camouflage, fitted webbing cuffs and box stitching use the retained cloth atlases. Two palm joints and three skin correctives shape the thumb base, dorsal arch and wrist. The yoke follows the fabric underneath. The glove cap and suede bridge fit the resting grip together.',
         'materials': material_pass,
     },
     'gloveFinish': {
         'source': 'repo://assets/source/ak47/glove_finish.py',
         'sourceMd5': md5(SOURCE / 'glove_finish.py'),
         'report': glove_report,
-        'construction': 'Moulded TPR knuckle bridge and proximal finger guards, ribbed thumbs without hard tabs, reinforced suede palm with grip print, shortened arched dorsal panel, bound cuff and slate ripstop sleeves with a continuous hem and double topstitch',
-        'bakes': 'Cycles in the rest pose: per-texel surface position and normal, ambient occlusion with every arm part present, high-to-low tangent normals and curvature of the sculpted guards; idle-pose contact occlusion of the left glove (with over without the rifle). The sculpt layer is evaluated on the baked surface and converted to tangent normals and cavity',
+        'construction': 'Moulded knuckle bridge and proximal finger guards, flexible segmented relief over each thumb, reinforced suede palm with grip print, arched dorsal panel, fitted cuff and slate ripstop sleeves with a continuous hem and double topstitch',
+        'bakes': 'Cycles rest-pose surface position, normal, ambient occlusion and guard curvature. The export pass updates the contact mask on the posed support hand and bakes the flexible thumb ribs into the existing maps.',
         'atlases': 'Glove (UVMap), trims and guards (BakeUV), sleeve (cylindrical BakeUV), each 2048 px colour, normal and ORM shared by both hands; ORM blue carries the left glove contact occlusion (metallic factor 0)',
         'materials': 'KHR_materials_sheen on the knit shell, cuff, suede, binding, strap and sleeve; persistent glTF occlusion on every arm material; the runtime multiplies the contact term in and fades it while the hand is away',
     },
@@ -233,7 +236,7 @@ manifest = {
         'source': 'repo://assets/source/ak47/right_hand.py',
         'sourceMd5': md5(SOURCE / 'right_hand.py'),
         'construction': 'Accepted left glove and skeleton mirrored into a right hand with corrected face winding; guards lifted onto the right glove from the left patches; trims sample the left atlases through the mirror',
-        'grip': 'Right/rear palm support, three curled fingers on the pistol grip, opposed thumb, index pad resting against the trigger',
+        'grip': 'Right/rear palm support, three curled fingers on the pistol grip, opposed thumb and a fitted index pad just clear of the trigger',
         'animation': 'Anchored wrist with delayed flexion across the thumb, middle joints and outside fingers',
     },
     'animations': ['Idle', 'Fire', 'Reload'],

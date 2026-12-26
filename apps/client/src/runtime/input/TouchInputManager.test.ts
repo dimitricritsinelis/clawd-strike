@@ -32,3 +32,25 @@ test("enabled but unsupported touch aim assist fails closed", () => {
     /aim assist.+not implemented/i,
   );
 });
+
+test("interrupted fire touches never leave a pending shot", () => {
+  const root = new EventTarget();
+  const touch = new TouchInputManager(root as HTMLElement);
+  touch.registerButton("fire", {
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 20, bottom: 20 }),
+  } as HTMLElement);
+  const dispatch = (type: string) => root.dispatchEvent(Object.assign(new Event(type), {
+    changedTouches: [{ identifier: 1, clientX: 10, clientY: 10 }],
+  }));
+  touch.init();
+  dispatch("touchstart");
+  dispatch("touchcancel");
+  assert.equal(touch.fireHeld, false);
+  assert.equal(touch.firePressed, false);
+  dispatch("touchstart");
+  dispatch("touchend");
+  assert.equal(touch.firePressed, true);
+  touch.setCaptureEnabled(false);
+  assert.equal(touch.firePressed, false);
+  touch.dispose();
+});

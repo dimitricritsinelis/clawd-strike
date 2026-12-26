@@ -3,7 +3,7 @@ import { buildGardenEast } from "./gardenEast";
 import { buildGardenWest } from "./gardenWest";
 import { buildGardenGates } from "./gardenGates";
 import { onGate } from "../sections/gardenOpenings";
-import { Group, type MeshStandardMaterial } from "three";
+import { Group, Mesh, type MeshStandardMaterial } from "three";
 import { Batches, type AtmosphereMaterialFactory, type StreetAtmosphere } from "./buildStreetAtmosphere";
 import { gardenMaterial } from "./courtGarden";
 import { buildSouthCourt, buildNorthCourt, dressArrivals } from "./arrivalCourts";
@@ -65,6 +65,18 @@ export function* buildDistrictSteps(root: Group, { packed, std }: AtmosphereMate
     if (parts) yield* parts;
     yield;
     batches.build(group, materials, cast);
+    // Warm sandstone on the caravan side, cooler limewash near the dye vats.
+    // Tint just the masonry in the existing batch. Glazes, timber and goods
+    // keep their authored colours, including in the untextured circuit.
+    const west = name === "west" || name === "gardenWest";
+    const east = name === "east" || name === "gardenEast";
+    const stone = group.getObjectByName("r8-courtStone");
+    if ((west || east) && stone instanceof Mesh) {
+      const c = stone.geometry.getAttribute("color");
+      for (let i = 0; i < c.count; i++) {
+        c.setXYZ(i, c.getX(i) * (west ? 1.06 : .86), c.getY(i) * (west ? .96 : 1.01), c.getZ(i) * (west ? .80 : 1.17));
+      }
+    }
     root.add(group);
     yield;
   }

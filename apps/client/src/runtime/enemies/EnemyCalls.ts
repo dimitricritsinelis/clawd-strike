@@ -120,7 +120,7 @@ export class EnemyCalls {
     for (const other of raiders) {
       if (other.isDead() || other.isReloading() || squadVoice(other.id) === voice
         || now < this.speaker(other.id).nextCallS) continue;
-      if (cue === "contact" && !other.hasDirectSight()) continue;
+      if ((cue === "contact" || cue === "lost" || cue === "down") && !other.hasDirectSight()) continue;
       const gap = distance(from, other);
       if (gap >= nearest) continue;
       const target = spatial(other);
@@ -144,7 +144,7 @@ export class EnemyCalls {
       const { from, partner, at, cue } = this.reply;
       this.reply = null;
       if (now - at > .25 || from.isDead() || partner.isDead() || partner.isReloading()
-        || (cue === "eyesOn" && !partner.hasDirectSight())
+        || ((cue === "eyesOn" || cue === "fire") && !partner.hasDirectSight())
         || distance(from, partner) > 12 || (cue === "rightMine" && !onRight(from, partner))) return;
       const options = spatial(partner);
       if (options.distanceM >= CALL_RANGE_M || options.occluded) return;
@@ -169,12 +169,15 @@ export class EnemyCalls {
     // Prefer a single voice. At most once per ten seconds allow a nearby
     // teammate with the other voice to answer inside the three-second gap.
     const canPair = cue === "fountain" || cue === "gate" || cue === "contact" || kind === "reload" ||
-      (voice === "A" && (cue === "search" || cue === "push" || cue === "pressure" || cue === "flank"));
+      cue === "lost" || cue === "down" || cue === "pressure" ||
+      (voice === "A" && (cue === "search" || cue === "push" || cue === "flank"));
     const partner = canPair && !options.occluded && now >= this.nextExchangeS
       ? this.listener(from, cue, now, raiders, spatial) : undefined;
     let answer: SquadCue | undefined;
     if (partner) {
-      if (kind === "reload") answer = "covering";
+      if (kind === "reload" || (cue === "pressure" && voice === "G")) answer = "covering";
+      else if (cue === "lost") answer = "eyesOn";
+      else if (cue === "down" && partner.hasDirectSight()) answer = "fire";
       else if (cue === "fountain" || cue === "gate") answer = "whichSide";
       else if (voice === "A") {
         if (cue === "search") { cue = "stillWithMe"; answer = "always"; }

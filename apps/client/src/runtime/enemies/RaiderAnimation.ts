@@ -1,8 +1,12 @@
 import {
-  AnimationMixer, Bone, CanvasTexture, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SkinnedMesh, Vector3,
+  AnimationMixer, Bone, MathUtils, CanvasTexture, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SkinnedMesh, Vector3,
   type AnimationAction, type AnimationClip, type Object3D,
 } from "three";
+import type { EnemyHitDamage } from "../combat/enemyHitZone";
 import type { TraversalSurfaceResolver } from "../sim/TraversalSurfaceResolver";
+import type { WorldColliders } from "../sim/collision/WorldColliders";
+import { RaiderFootContact } from "./RaiderFootContact";
+import { RaiderFall } from "./RaiderFall";
 import { RaiderPosture, type RaiderPose } from "./RaiderPosture";
 
 const UP = new Vector3(0, 1, 0);
@@ -25,8 +29,7 @@ const FLINCH_ZETA = .5;
 export const FLINCH_PITCH_RAD = 6 * DEG;
 /** Twist about the vertical axis, turning the chest away from the shooter. */
 export const FLINCH_YAW_RAD = 4 * DEG;
-/** Head thrown back along the shot on a killing headshot. */
-export const HEADSHOT_HEAD_SNAP_RAD = 15 * DEG;
+export { HEADSHOT_HEAD_SNAP_RAD } from "./RaiderFall";
 const FLINCH_MAX = 1.5;
 
 const FLINCH_DAMPED_OMEGA = FLINCH_OMEGA * Math.sqrt(1 - FLINCH_ZETA * FLINCH_ZETA);
@@ -184,7 +187,7 @@ type Leg = {
   releasingEarly: boolean; releaseOffset: Vector3; planted: boolean; shift: number; solePoints: Vector3[]; contactHeight: number;
   plantPivot: Vector3; plantPosition: Vector3; plantRotation: Quaternion; rollingPlant: boolean;
   idlePosition: Vector3; idleRotation: Quaternion; targetRotation: Quaternion;
-  fallAxis: Vector3; fallPole: Vector3; groundY: number; fallLift: number;
+  grip: RaiderFootContact | null; fallAxis: Vector3; fallPole: Vector3; swivel: number; groundY: number; fallLift: number;
 };
 
 /** Lowest rigid boot point along a surface normal expressed in foot space. */
@@ -235,16 +238,14 @@ export class RaiderAnimation {
   private readonly head: Bone | null;
   private readonly flinch = new FlinchSpring();
   private headFollow = 0;
+  private hitZone: EnemyHitDamage["zone"] = "body";
+  private brace = 0;
   private readonly flinchLeanAxis = new Vector3(1, 0, 0);
   private flinchTwistSign: 1 | -1 = 1;
   /** Stop the live mixer at death. The fall starts from that exact pose. */
-  private frozen = false;
-  private readonly fallPose: { bone: Bone; rotation: Quaternion }[];
-  private readonly fallPelvis = new Vector3();
-  private readonly fallDown = new Vector3();
-  private readonly fallBend = new Vector3();
-  private readonly fallTwist = new Vector3();
-  private fallForward = 0;
+  private fall: RaiderFall | null = null;
+  private readonly momentum = new Map<Object3D, Vector3>();
+  private readonly lastPose: { bone: Bone; position: Vector3; velocity: Vector3 }[];
   private groundedLastFrame = false;
   private stepping: Leg | null = null;
   private readonly stepStart = new Vector3();
@@ -334,13 +335,20 @@ export class RaiderAnimation {
         solePoints, contactHeight: FOOT_HEIGHT_M,
         plantPivot: new Vector3(), plantPosition: new Vector3(), plantRotation: new Quaternion(), rollingPlant: false,
         idlePosition: new Vector3(), idleRotation: new Quaternion(), targetRotation: new Quaternion(),
-        fallAxis: new Vector3(), fallPole: new Vector3(), groundY: 0, fallLift: 0,
+        grip: null, fallAxis: new Vector3(), fallPole: new Vector3(), swivel: 0, groundY: 0, fallLift: 0,
       };
     });
-    this.sampledRotations = [this.chest, ...(this.head ? [this.head] : []), ...this.posture.bones,
+    const spine = model.getObjectByName("Spine");
+    this.sampledRotations = [this.pelvis, ...(spine instanceof Bone ? [spine] : []),
+      this.chest, ...(this.head ? [this.head] : []), ...this.posture.bones,
       ...this.legs.flatMap(({ thigh, shin, foot }) => [thigh, shin, foot])]
       .map((bone) => ({ bone, rotation: bone.quaternion.clone() }));
-    this.fallPose = this.sampledRotations.map(({ bone }) => ({ bone, rotation: new Quaternion() }));
+    this.lastPose = this.sampledRotations.filter(({ bone }) =>
+      /^(Pelvis|Chest|Head|Foot_[LR]|Hand_[LR]|Forearm_[LR])$/.test(bone.name)).map(({ bone }) => {
+        const velocity = new Vector3();
+        this.momentum.set(bone, velocity);
+        return { bone, position: new Vector3(), velocity };
+      });
     // The bind-pose box cannot cull a posed limb or its shadow correctly.
     model.traverse((child) => {
       if (child instanceof SkinnedMesh) child.frustumCulled = false;
@@ -358,11 +366,20 @@ export class RaiderAnimation {
   }
 
   reset(): void {
-    this.frozen = false;
-    for (const shadow of this.shadows) shadow.visible = true;
+    this.fall = null;
+    for (const sample of this.lastPose) sample.velocity.setScalar(0);
+    for (const mesh of [this.high, this.low]) {
+      if (mesh instanceof SkinnedMesh) mesh.morphTargetInfluences?.fill(0);
+    }
+    for (const shadow of this.shadows) {
+      shadow.visible = true;
+      shadow.scale.setScalar(1);
+      shadow.material.opacity = 1;
+    }
     this.posture.reset();
     this.flinch.reset();
-    this.headFollow = 0;
+    this.headFollow = this.brace = 0;
+    this.hitZone = "body";
     this.stepping = null;
     this.hipOffset.set(0, 0, 0);
     this.filteredVelocity.set(0, 0, 0);
@@ -371,48 +388,38 @@ export class RaiderAnimation {
     this.stepped = this.groundedLastFrame = false;
     this.motion.reset();
     this.shotAge = 1;
-    for (const leg of this.legs) { leg.planted = leg.rollingPlant = false; leg.releaseOffset.set(0, 0, 0); }
+    for (const leg of this.legs) { leg.grip = null; leg.planted = leg.rollingPlant = false; leg.releaseOffset.set(0, 0, 0); }
     this.sampleClips();
   }
 
   shoot(): void { this.shotAge = 0; }
 
   /** Flinch along a world lean axis (see resolveHitReactionFrame). */
-  hit(leanAxisX: number, leanAxisZ: number, twistSign: 1 | -1): void {
-    if (this.frozen) return;
+  hit(leanAxisX: number, leanAxisZ: number, twistSign: 1 | -1, zone: EnemyHitDamage["zone"] = "body"): void {
+    if (this.fall) return;
     this.flinchLeanAxis.set(leanAxisX, 0, leanAxisZ);
     if (this.flinchLeanAxis.lengthSq() < 1e-12) return;
     this.flinchLeanAxis.normalize();
+    this.hitZone = zone;
     this.flinchTwistSign = twistSign;
     this.flinch.kick();
   }
 
   /** Keep live actions paused. Stopping them would restore the bind pose. */
-  die(leanAxisX: number, leanAxisZ: number, headshot: boolean, twistSign: 1 | -1 = 1): void {
-    if (this.frozen) return;
-    this.frozen = true;
-    // The contact shadow is a child of the model, so the root fall would tip
-    // it on edge at the feet; update() no longer runs to re-ground it.
+  die(leanAxisX: number, leanAxisZ: number, headshot: boolean, twistSign: 1 | -1 = 1,
+    height = 1.2, world?: WorldColliders, entrySide = 0): void {
+    if (this.fall) return;
     for (const shadow of this.shadows) shadow.visible = false;
     this.axis.set(leanAxisX, 0, leanAxisZ);
     if (this.axis.lengthSq() < 1e-12) this.axis.set(1, 0, 0);
-    this.axis.normalize();
-    this.flinchTwistSign = twistSign;
-    this.fallForward = Math.max(0, this.forward.dot(this.to.crossVectors(this.axis, UP)));
-    this.chest.getWorldQuaternion(this.worldRotation).invert();
-    this.fallBend.copy(this.axis).applyQuaternion(this.worldRotation);
-    this.fallTwist.copy(UP).applyQuaternion(this.worldRotation);
-    if (headshot && this.head) {
-      this.head.getWorldQuaternion(this.worldRotation).invert();
-      this.head.rotateOnAxis(this.axis.applyQuaternion(this.worldRotation), HEADSHOT_HEAD_SNAP_RAD);
-      this.head.updateWorldMatrix(false, true);
-    }
-    for (const { bone, rotation } of this.fallPose) rotation.copy(bone.quaternion);
-    this.fallPelvis.copy(this.pelvis.position);
-    this.pelvis.parent!.getWorldQuaternion(this.worldRotation).invert();
-    this.fallDown.copy(UP).negate().applyQuaternion(this.worldRotation);
+    this.normal.addVectors(this.legs[0]!.normal, this.legs[1]!.normal);
+    this.fall = new RaiderFall(this.model, this.pelvis, this.chest, this.head,
+      this.sampledRotations.map(({ bone }) => bone), this.filteredVelocity, this.normal,
+      this.axis.clone().normalize(), headshot, twistSign, height, this.momentum, entrySide, world);
+    this.fall.update(0);
     for (const leg of this.legs) {
       leg.foot.getWorldPosition(leg.target);
+      leg.foot.getWorldQuaternion(leg.plantRotation);
       leg.fallLift = Math.max(0, leg.target.y - leg.groundY - leg.contactHeight);
       leg.thigh.getWorldPosition(this.hip);
       leg.fallAxis.subVectors(leg.target, this.hip).normalize();
@@ -420,39 +427,66 @@ export class RaiderAnimation {
       leg.fallPole.addScaledVector(leg.fallAxis, -leg.fallAxis.dot(leg.fallPole));
       if (leg.fallPole.lengthSq() < 1e-6) leg.fallPole.copy(this.forward);
       leg.fallPole.normalize();
+      const side = leg.shift === 0 ? 1 : -1;
+      leg.swivel = this.fall.swivel(leg.fallAxis, leg.fallPole, side);
+      leg.grip = new RaiderFootContact(this.fall, side, leg.solePoints, this.hip, leg.shin.getWorldPosition(this.knee),
+        leg.target, leg.plantRotation, this.pelvis.getWorldQuaternion(this.worldRotation), leg.fallLift);
+    }
+    this.fall.onLegStep = (t, side, hip, knee, ankle) => {
+      this.legs[side > 0 ? 0 : 1]!.grip!.step(t, hip, knee, ankle);
+    };
+    if (this.fall.ground.hasSteps) this.poseContacts(0, this.fall);
+  }
+
+  isFrozen(): boolean { return this.fall !== null; }
+
+  fadeContactShadows(opacity: number): void {
+    for (const shadow of this.shadows) shadow.material.opacity = .83 * opacity;
+  }
+
+  updateFall(elapsed: number): void {
+    if (!this.fall || elapsed <= 0) return;
+    this.fall.update(elapsed);
+    this.fall.fingers(this.high, elapsed);
+    this.fall.fingers(this.low, elapsed);
+    this.poseContacts(elapsed, this.fall);
+    for (let i = 0; i < this.legs.length; i++) {
+      const shadow = this.shadows[i]!;
+      const leg = this.legs[i]!;
+      leg.foot.getWorldPosition(this.ankle);
+      shadow.material.opacity = this.fall.shadow(shadow, i === 0, elapsed, this.ankle, leg.grip!.lift);
     }
   }
 
-  isFrozen(): boolean { return this.frozen; }
+  private poseContacts(elapsed: number, fall: RaiderFall): void {
+    this.poseBoots(elapsed, fall);
+    // A torso correction on a step or against cover can unseat the heel.
+    // Solve from the same grip without stepping physics a second time.
+    if (fall.finishContact()) {
+      this.poseBoots(elapsed, fall);
+      fall.finishContact(true);
+    }
+  }
 
-  /** Lower the hips before the shoulders land. Feet stay behind as the root tips. */
-  updateFall(elapsed: number): void {
-    if (!this.frozen || elapsed <= 0) return;
-    for (const { bone, rotation } of this.fallPose) bone.quaternion.copy(rotation);
-    const t = Math.min(1, elapsed / .3);
-    const buckle = t * t * (3 - 2 * t);
-    const impact = Math.sin(Math.min(1, elapsed / .19) * Math.PI);
-    this.pelvis.position.copy(this.fallPelvis).addScaledVector(this.fallDown, .21 * buckle);
-    this.chest.rotateOnAxis(this.fallBend, (9 * impact - 11 * buckle) * DEG);
-    this.chest.rotateOnAxis(this.fallTwist, 13 * DEG * buckle * this.flinchTwistSign);
-    this.model.updateWorldMatrix(true, true);
+  private poseBoots(elapsed: number, fall: RaiderFall): void {
     for (const leg of this.legs) {
-      this.target.copy(leg.target);
-      // When falling forward, let the knees open as they approach the floor.
-      const turnOut = this.fallForward * buckle * (leg.shift === 0 ? 1 : -1);
-      this.solveLeg(leg, turnOut * 83 * DEG);
-      // Let a raised boot come down. As the toes turn up, ground the new heel
-      // contact instead of burying it at the old flat-sole height.
-      leg.foot.getWorldQuaternion(this.footRotation).invert();
-      this.axis.copy(leg.normal).applyQuaternion(this.footRotation);
-      this.target.y = leg.groundY + bootHeight(leg, this.axis) / leg.normal.y + leg.fallLift * (1 - buckle);
-      this.solveLeg(leg, turnOut * 83 * DEG);
+      const side = leg.shift === 0 ? 1 : -1;
+      const release = fall.kneeRelease(elapsed, side);
+      const grip = leg.grip!;
+      this.target.copy(grip.position);
+      this.solveLeg(leg, release);
+      leg.foot.parent!.getWorldQuaternion(this.parentRotation).invert();
+      this.footRotation.copy(this.parentRotation).multiply(grip.rotation).normalize();
+      const relax = MathUtils.smoothstep(grip.lift, .008, .05)
+        * (1 - MathUtils.smoothstep(leg.foot.quaternion.angleTo(this.footRotation), .13, .46));
+      leg.foot.quaternion.slerp(this.footRotation, 1 - relax);
+      leg.foot.updateWorldMatrix(false, true);
     }
   }
 
   update(position: Vector3, yaw: number, dt: number, grounded: boolean,
     surfaces?: TraversalSurfaceResolver, viewerDistanceM = 0, pose?: RaiderPose): void {
-    if (this.frozen) return;
+    if (this.fall) return;
     const wasIdle = this.motion.moveWeight < .01;
     const wasMoving = this.motion.moving;
     const oldForward = this.motion.forward;
@@ -497,26 +531,34 @@ export class RaiderAnimation {
     this.hipOffset.multiplyScalar(Math.exp(-dt * 24));
     this.pelvis.position.add(this.hipOffset);
     this.shotAge += Math.min(dt, .1);
+    // Load the knees through a burst. Recover more slowly than the
+    // barrel so the entire body doesn't bob with each round.
+    const firing = this.shotAge < .2;
+    this.brace += (Number(firing) - this.brace) * (1 - Math.exp(-dt * (firing ? 22 : 8)));
     this.model.updateWorldMatrix(true, true);
     this.posture.apply(pose, position, yaw, Math.min(dt, .1), this.runBlend * this.motion.moveWeight,
-      this.motion.braking, this.shotAge);
+      this.motion.braking, this.shotAge, this.brace);
     // Hit flinch, additive on top of the sampled clip and recoil.
     this.flinch.step(Math.min(dt, .1));
     const flinch = this.flinch.amount();
     this.headFollow += (flinch - this.headFollow) * (1 - Math.exp(-Math.min(dt, .1) * 20));
+    const legHit = this.hitZone === "legs";
+    const headHit = this.hitZone === "head";
     if (flinch !== 0) {
+      const torso = flinch * (legHit ? .28 : headHit ? .5 : 1);
       this.chest.getWorldQuaternion(this.worldRotation).invert();
       this.axis.copy(this.flinchLeanAxis).applyQuaternion(this.worldRotation);
-      this.chest.rotateOnAxis(this.axis, flinch * FLINCH_PITCH_RAD);
+      this.chest.rotateOnAxis(this.axis, torso * FLINCH_PITCH_RAD);
       this.axis.copy(UP).applyQuaternion(this.worldRotation);
-      this.chest.rotateOnAxis(this.axis, flinch * FLINCH_YAW_RAD * this.flinchTwistSign);
+      this.chest.rotateOnAxis(this.axis, torso * FLINCH_YAW_RAD * this.flinchTwistSign * 1.25);
     }
     this.chest.updateWorldMatrix(false, true);
-    if (this.head && Math.abs(this.headFollow - flinch) > .001) {
-      // The head initially lags the chest, then follows through as it recovers.
+    // The head follows a chest hit, but leads when struck directly.
+    const neck = headHit ? flinch * 11 : (this.headFollow - flinch) * (legHit ? 2 : 5);
+    if (this.head && Math.abs(neck) > .005) {
       this.head.getWorldQuaternion(this.worldRotation).invert();
       this.axis.copy(this.flinchLeanAxis).applyQuaternion(this.worldRotation);
-      this.head.rotateOnAxis(this.axis, (this.headFollow - flinch) * 5 * DEG);
+      this.head.rotateOnAxis(this.axis, neck * DEG);
       this.head.updateWorldMatrix(false, true);
     }
     this.model.getWorldQuaternion(this.worldRotation);
@@ -532,6 +574,11 @@ export class RaiderAnimation {
     }
     this.filteredVelocity.lerp(this.axis, 1 - Math.exp(-dt * 10));
     this.from.subVectors(this.filteredVelocity, this.axis).multiplyScalar(.018).clampLength(0, .026);
+    if (flinch > 0) {
+      // Transfer the impulse into the hips while IK holds the boots.
+      const shift = legHit ? .048 : headHit ? .009 : .02;
+      this.from.addScaledVector(this.to.crossVectors(this.flinchLeanAxis, UP), shift * flinch);
+    }
     this.weightShift.lerp(this.from, 1 - Math.exp(-dt * 16));
     for (const shadow of this.shadows) shadow.visible = grounded;
     if (grounded && !this.motion.moving) {
@@ -682,7 +729,8 @@ export class RaiderAnimation {
 
     // Flex into the loaded part of each step, before the pelvis rises over it.
     const load = .5 + .5 * Math.cos(4 * Math.PI * (this.motion.phase - .08));
-    let pelvisDrop = .023 * Math.max(0, this.headFollow) + .026 * this.motion.braking
+    const compression = legHit ? .085 : headHit ? .012 : .023;
+    let pelvisDrop = compression * Math.max(0, this.headFollow) + .03 * this.brace + .026 * this.motion.braking
       + .008 * load * this.motion.moveWeight * this.directionWeights.Forward;
     for (const leg of this.legs) {
       this.target.copy(leg.target);
@@ -709,6 +757,14 @@ export class RaiderAnimation {
       // Keep the requested orientation. Repeated matrix decomposition drifts
       // under a stationary parent, eventually triggering a false turn step.
       leg.plantRotation.copy(leg.targetRotation).normalize();
+    }
+    // Use the resolved (post-IK) pose so the planted foot and the swing
+    // foot can enter the very same hit with different velocities.
+    for (const sample of this.lastPose) {
+      this.target.setFromMatrixPosition(sample.bone.matrixWorld);
+      if (continuous) sample.velocity.subVectors(this.target, sample.position).multiplyScalar(1 / dt).clampLength(0, 6);
+      else sample.velocity.setScalar(0);
+      sample.position.copy(this.target);
     }
     this.model.getWorldQuaternion(this.worldRotation).invert();
     for (let i = 0; i < this.legs.length; i++) {
@@ -834,7 +890,7 @@ export class RaiderAnimation {
     bone.updateWorldMatrix(false, true);
   }
 
-  private solveLeg(leg: Leg, turnOut = 0): void {
+  private solveLeg(leg: Leg, release = 0): void {
     leg.thigh.getWorldPosition(this.hip);
     leg.shin.getWorldPosition(this.knee);
     leg.foot.getWorldPosition(this.ankle);
@@ -846,11 +902,14 @@ export class RaiderAnimation {
     const along = (upper * upper - lower * lower + distance * distance) / (2 * distance);
     // Preserve the authored knee pole, including the strafe hip turn. Forcing
     // every knee toward aim erases lower-body direction during foot correction.
-    if (this.frozen) {
+    if (this.fall) {
       // Transport the impact pose as the hip moves past the planted ankle.
       // Projecting a rotating thigh here flips the knee near full extension.
       this.deltaRotation.setFromUnitVectors(leg.fallAxis, this.axis);
-      this.bend.copy(leg.fallPole).applyQuaternion(this.deltaRotation).applyAxisAngle(this.axis, turnOut);
+      this.bend.copy(leg.fallPole).applyQuaternion(this.deltaRotation);
+      this.bend.applyAxisAngle(this.axis, leg.swivel * release);
+      const guide = this.from.subVectors(leg.grip!.knee, this.hip).projectOnPlane(this.axis);
+      if (guide.lengthSq() > .001) this.bend.lerp(guide.normalize(), 1 - MathUtils.smoothstep(distance, .30, .61));
     } else {
       // Recover the pole relative to the *authored* ankle first. Projecting
       // the thigh directly onto a far-away foot anchor can reverse the knee
@@ -864,15 +923,35 @@ export class RaiderAnimation {
       this.bend.copy(this.forward).addScaledVector(this.axis, -this.forward.dot(this.axis));
     }
     this.bend.normalize();
-    this.desiredKnee.copy(this.hip).addScaledVector(this.axis, along)
-      .addScaledVector(this.bend, Math.sqrt(Math.max(0, upper * upper - along * along)));
+    const radius = Math.sqrt(Math.max(0, upper * upper - along * along));
+    this.desiredKnee.copy(this.hip).addScaledVector(this.axis, along).addScaledVector(this.bend, radius);
+    this.fall?.kneeContact(this.desiredKnee, this.hip, this.target, upper, lower, leg.shift === 0 ? 1 : -1);
+    if (this.fall) {
+      // At deep flexion the criterion is proximity to the physical knee.
+      // Release the foot instead of pulling the knee through a singularity.
+      const simulated = leg.grip!.knee;
+      this.from.subVectors(this.desiredKnee, simulated);
+      // A wall can stop the hip while the heel is still sliding. Keep
+      // the knee on its simulated path rather than pivoting across the shin.
+      const travel = this.fall.blockedStride ? .07 : .32;
+      const tolerance = .028 + travel * MathUtils.smoothstep(distance, .13, .41);
+      if (this.from.lengthSq() > tolerance * tolerance) {
+        this.desiredKnee.copy(simulated).add(this.from.setLength(tolerance));
+        this.from.subVectors(this.desiredKnee, this.hip).setLength(upper);
+        this.desiredKnee.copy(this.hip).add(this.from);
+        this.from.subVectors(this.target, this.desiredKnee);
+        const height = MathUtils.clamp(this.from.y, -.98 * lower, .98 * lower);
+        this.from.setY(0).setLength(Math.sqrt(lower*lower - height*height)).y = height;
+        this.target.copy(this.desiredKnee).add(this.from);
+      }
+    }
     this.rotateBone(leg.thigh, this.from.subVectors(this.knee, this.hip), this.to.subVectors(this.desiredKnee, this.hip));
     leg.shin.getWorldPosition(this.knee);
     leg.foot.getWorldPosition(this.ankle);
     this.rotateBone(leg.shin, this.from.subVectors(this.ankle, this.knee), this.to.subVectors(this.target, this.knee));
     // The foot follows the shin once the stance releases. Keeping a world-space
     // sole orientation through the fall folds the ankle back over the trouser cuff.
-    if (this.frozen) return;
+    if (this.fall) return;
     leg.foot.parent!.getWorldQuaternion(this.parentRotation).invert();
     leg.foot.quaternion.copy(this.parentRotation).multiply(leg.targetRotation).normalize();
     leg.foot.updateWorldMatrix(false, true);

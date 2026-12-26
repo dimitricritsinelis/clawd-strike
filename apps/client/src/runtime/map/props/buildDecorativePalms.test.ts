@@ -88,6 +88,13 @@ test("a 7.4m authored palm stays grounded and produces a broad crown instead of 
   const planterRim = result.children.find((child) => child.name === "decorative-palms-planter-rim") as InstancedMesh;
   const bodyMaterial = planterBody.material as MeshStandardMaterial;
   const rimMaterial = planterRim.material as MeshStandardMaterial;
+  for (const slot of ["map", "normalMap", "roughnessMap", "metalnessMap"] as const) {
+    const body = bodyMaterial[slot], rim = rimMaterial[slot];
+    assert.ok(body && rim);
+    assert.equal(body.source, rim.source);
+    assert.deepEqual(body.repeat.toArray(), [2.2, 1.35]);
+    assert.deepEqual(rim.repeat.toArray(), [2.8, 0.7]);
+  }
   assert.notEqual(bodyMaterial.color.getHex(), rimMaterial.color.getHex(), "coping should read lighter than the carved body");
   assert.equal(planterRim.geometry.type, "TorusGeometry", "coping must expose the authored soil instead of capping it");
 

@@ -8,15 +8,15 @@ type Finish = {
   sheen?: number;
   specular?: number;
 };
-const KNIT: Finish = { roughness: .94, normal: 1.10, sheen: .065, specular: .53 };
+const KNIT: Finish = { roughness: .94, normal: 1.10, sheen: .03, specular: .35 };
 const TEXTILES: Record<string, Finish> = {
   "Urban Breacher glove": KNIT,
   "Right Urban Breacher glove": KNIT,
-  "Graphite suede reinforcement": { roughness: .92, normal: 1.03, sheen: .04, specular: .41 },
+  "Graphite suede reinforcement": { roughness: .92, normal: 1.03, sheen: .025, specular: .32 },
   "Moulded knuckle guard": { roughness: .88, normal: .88 },
-  "Navy rolled binding": { roughness: .92, normal: 1, sheen: .04, specular: .6 },
-  "Saddle leather closure": { roughness: .87, normal: 1.12, sheen: .04, specular: .68 },
-  "Khaki ripstop sleeve": { roughness: .96, normal: 1.22, sheen: .085, specular: .61 },
+  "Navy rolled binding": { roughness: .92, normal: 1, sheen: .025, specular: .4 },
+  "Saddle leather closure": { roughness: .87, normal: 1.12, sheen: .028, specular: .48 },
+  "Khaki ripstop sleeve": { roughness: .96, normal: 1.22, sheen: .04, specular: .4 },
 };
 
 // Add a soft, local contact shadow to the nearby surfaces. The skinned hand

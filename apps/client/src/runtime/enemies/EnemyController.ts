@@ -52,6 +52,8 @@ type BurstRange = readonly [number, number];
 
 export type EnemyId = string;
 export type EnemyTeam = "player" | "enemy";
+
+type EnemyShotCallback = (targetId: string, damage: number, sourceX: number, sourceZ: number) => void;
 export type EnemyRole = "anchor" | "rifler" | "flanker" | "roamer";
 export type EnemyState = "HOLD" | "OVERWATCH" | "ROTATE" | "INVESTIGATE" | "PEEK" | "PRESSURE" | "FALLBACK" | "RELOAD";
 
@@ -351,6 +353,7 @@ export type EnemyDirective = {
   assignedNodeId: string | null;
   targetNodeId: string | null;
   movePoint: { x: number; z: number } | null;
+  approachingDoor?: boolean;
   holdPoint: { x: number; z: number } | null;
   focusPoint: { x: number; y: number; z: number } | null;
   peekOffsetM: number;
@@ -528,6 +531,7 @@ export class EnemyController {
 
   private readonly losScratch = createLineOfSightScratch();
   private readonly shotDir = new Vector3();
+  private missRangeM = 0;
   private readonly shotHit: RaycastAabbHit = {
     distance: 0,
     point: new Vector3(),
@@ -564,6 +568,13 @@ export class EnemyController {
     this.solver = new AabbCollisionSolver(ENEMY_HALF_WIDTH_M, ENEMY_HEIGHT_M);
     this.rng = new DeterministicRng(deriveSubSeed(seed, id));
     this.shootTimer = this.rng.range(0.08, 0.22);
+    this.resetMovementRhythm();
+  }
+
+  private resetMovementRhythm(): void {
+    // Different opening shoulders without consuming a weapon RNG draw.
+    this.peekDir = this.rng.seed & 1 ? 1 : -1;
+    this.sweepDir = this.rng.seed & 2 ? 1 : -1;
     this.peekTimerS = this.rollStrafeFlipS(0);
     this.sweepTimerS = this.rng.range(ENEMY_SWEEP_CHANGE_S_MIN, ENEMY_SWEEP_CHANGE_S_MAX);
   }
@@ -616,10 +627,6 @@ export class EnemyController {
     this.stuckTimer = 0;
     this.stuckEscapeTimerS = 0;
     this.stuckEscapeDir = 1;
-    this.peekDir = 1;
-    this.peekTimerS = 0;
-    this.sweepDir = 1;
-    this.sweepTimerS = 0;
     this.movingForSpread = false;
     this.movementSpreadTimerS = 0;
     this.burstCompletedSinceLastStep = false;
@@ -639,8 +646,7 @@ export class EnemyController {
 
     this.rng = new DeterministicRng(deriveSubSeed(seed, this.id));
     this.shootTimer = this.rng.range(0.08, 0.22);
-    this.peekTimerS = this.rollStrafeFlipS(0);
-    this.sweepTimerS = this.rng.range(ENEMY_SWEEP_CHANGE_S_MIN, ENEMY_SWEEP_CHANGE_S_MAX);
+    this.resetMovementRhythm();
   }
 
   step(
@@ -649,7 +655,7 @@ export class EnemyController {
     targets: readonly EnemyTarget[],
     worldColliders: WorldColliders,
     enemyAabbs: readonly EnemyAabb[],
-    onEnemyShot: (targetId: string, damage: number) => void,
+    onEnemyShot: EnemyShotCallback,
     onPerception?: (event: EnemyPerceptionEvent) => void,
     steering?: Steering,
   ): void {
@@ -927,7 +933,7 @@ export class EnemyController {
     const spacing = this.gameplayTuning.enemy.movement.formationSpacingM;
     for (const { x, z, distance, passing, receding } of steering.contacts) {
       const toward = vx * x + vz * z;
-      const limit = receding + (distance - spacing * .76) * 3.3;
+      const limit = receding + (distance - spacing * .96) * 3.3;
       if (toward <= limit) continue;
       const brake = Math.min(toward - limit, Math.max(.7, speed * .82));
       vx -= x * brake;
@@ -939,7 +945,7 @@ export class EnemyController {
       }
     }
     const length = Math.hypot(vx, vz);
-    const scale = Math.min(1, Math.max(.65, speed) / Math.max(length, .001));
+    const scale = Math.min(1, Math.max(.65, speed * steering.pace) / Math.max(length, .001));
     this.desiredVX = vx * scale;
     this.desiredVZ = vz * scale;
   }
@@ -1008,6 +1014,11 @@ export class EnemyController {
   getPosition(): Readonly<MutablePosition> { return this.position; }
   getYaw(): number { return this.yaw; }
   isFiring(): boolean { return this.firingThisFrame; }
+  // Borrow the finished ray only for this frame, before the next sight check.
+  missedShot() {
+    if (!this.firingThisFrame || !this.missRangeM) return null;
+    return { origin: this.losScratch.origin, direction: this.shotDir, rangeM: this.missRangeM };
+  }
   getState(): EnemyState { return this.state; }
   consumeCompletedBurst(): boolean {
     const completed = this.burstCompletedSinceLastStep;
@@ -1299,7 +1310,7 @@ export class EnemyController {
     world: WorldColliders,
     enemyAabbs: readonly EnemyAabb[],
     targets: readonly EnemyTarget[],
-    onEnemyShot: (targetId: string, damage: number) => void,
+    onEnemyShot: EnemyShotCallback,
   ): void {
     if (!directive.allowFire) return;
     if (this.reloading) return;
@@ -1421,7 +1432,7 @@ export class EnemyController {
     world: WorldColliders,
     enemyAabbs: readonly EnemyAabb[],
     targets: readonly EnemyTarget[],
-    onEnemyShot: (targetId: string, damage: number) => void,
+    onEnemyShot: EnemyShotCallback,
     spreadDeg: number,
   ): boolean {
     if (this.reloading) return false;
@@ -1504,12 +1515,13 @@ export class EnemyController {
     if (worldHit && this.shotHit.distance < bestDist) {
       bestHitId = null;
     }
+    this.missRangeM = bestHitId !== null ? 0 : worldHit ? this.shotHit.distance : maxRange;
 
     this.mag -= 1;
     if (this.mag <= 0) this.startReload();
 
     if (bestHitId !== null) {
-      onEnemyShot(bestHitId, this.gameplayTuning.enemy.combat.damagePerHit);
+      onEnemyShot(bestHitId, this.gameplayTuning.enemy.combat.damagePerHit, eyeX, eyeZ);
     }
 
     return true;

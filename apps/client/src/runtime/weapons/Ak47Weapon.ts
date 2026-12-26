@@ -93,15 +93,13 @@ export class Ak47Weapon {
    */
   onReloadEnd: ((finishedEarly: boolean) => void) | null = null;
   /**
-   * The reload was abandoned and the old magazine count stands: a fire press
-   * before the release mark (the old magazine is still seated), or a reset.
+   * The reload was abandoned by a pre-release fire press, reset or Bottomless Mag.
    */
   onReloadCancel: (() => void) | null = null;
   onDryFire: (() => void) | null = null;
 
   // Buff modifiers
-  /** Bottomless Mag: magazines still empty and reload, but reloads do not drain reserve. */
-  private freeReloads = false;
+  private bottomlessMag = false;
   private reloadSpeedMultiplier = 1.0;
 
   // Dry-fire rate-limiting: only click once per trigger pull
@@ -129,8 +127,16 @@ export class Ak47Weapon {
     this.reloadQueued = true;
   }
 
+  canFireTap(): boolean {
+    return !this.reloading && !this.reloadQueued && this.mag > 0 && this.fireController.canFireTap();
+  }
+
   setFreeReloads(enabled: boolean): void {
-    this.freeReloads = enabled;
+    this.bottomlessMag = enabled;
+    if (!enabled) return;
+    this.reloadQueued = false;
+    this.cancelReload(true);
+    this.mag = this.magazineCapacity;
   }
 
   setFireIntervalS(interval: number): void {
@@ -163,7 +169,7 @@ export class Ak47Weapon {
     this.reloadQueued = false;
     this.dryFireCooldownS = 0;
     this.wasFireHeld = false;
-    this.freeReloads = false;
+    this.bottomlessMag = false;
     this.reloadSpeedMultiplier = 1.0;
     this.fireController.reset();
   }
@@ -180,6 +186,11 @@ export class Ak47Weapon {
     this.ammoSnapshot.reloadSerial = this.reloadSerial;
     this.ammoSnapshot.reloadT01 = this.reloading ? Math.min(1, this.reloadTimerS / AK47_RELOAD_DURATION_S) : 0;
     return this.ammoSnapshot;
+  }
+
+  hasFirstShotAccuracy(): boolean {
+    return this.mag > 0 && (!this.reloading || this.reloadCommitted)
+      && this.fireController.hasFirstShotAccuracy(this.fireInput.grounded, this.fireInput.speedMps);
   }
 
   update(input: Ak47FireUpdateInput, onShot?: (shot: Ak47ShotEvent) => void): Ak47FireUpdateResult {
@@ -267,17 +278,17 @@ export class Ak47Weapon {
   }
 
   /**
-   * The single exit for any path that can actually discharge rounds. Every
-   * bullet handed to `onShot` is deducted from the magazine here, so no caller
-   * can fire without paying ammo for it.
+   * All firing paths use the same ammo accounting. Shooting an orb can enable
+   * Bottomless Mag inside onShot, so check the modifier again after firing.
    */
   private fireAndAccount(
     input: Ak47FireUpdateInput,
     onShot?: (shot: Ak47ShotEvent) => void,
   ): Ak47FireUpdateResult {
-    const fireResult = this.forwardToFireController(input, input.fireHeld, this.mag, onShot);
+    const budget = this.bottomlessMag ? Infinity : this.mag;
+    const fireResult = this.forwardToFireController(input, input.fireHeld, budget, onShot);
 
-    if (fireResult.shotsFired > 0) {
+    if (fireResult.shotsFired > 0 && !this.bottomlessMag) {
       this.mag = Math.max(0, this.mag - fireResult.shotsFired);
       if (this.mag === 0) {
         this.startReload();
@@ -309,8 +320,7 @@ export class Ak47Weapon {
   }
 
   private startReload(): boolean {
-    const hasAmmoToLoad = this.reserve > 0 || this.freeReloads;
-    if (this.reloading || !hasAmmoToLoad || this.mag >= this.magazineCapacity) return false;
+    if (this.reloading || this.reserve <= 0 || this.mag >= this.magazineCapacity) return false;
 
     this.reloading = true;
     this.reloadCommitted = false;
@@ -338,9 +348,9 @@ export class Ak47Weapon {
   /** Moves the fresh magazine's rounds in; called once per reload, at the latch mark. */
   private commitReloadRounds(): void {
     const needed = Math.max(0, this.magazineCapacity - this.mag);
-    const moved = this.freeReloads ? needed : Math.min(needed, this.reserve);
+    const moved = Math.min(needed, this.reserve);
     this.mag += moved;
-    if (!this.freeReloads) this.reserve -= moved;
+    this.reserve -= moved;
     this.reloadCommitted = true;
   }
 

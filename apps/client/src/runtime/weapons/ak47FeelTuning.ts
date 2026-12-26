@@ -95,8 +95,11 @@ const motion = {
     movementSpring: { frequency: 10, damping: 0.85 },
     fullMoveSpeedMps: 5,
     /** Small changes in carry as the body accelerates sideways or retreats. */
-    strafeX: -.003,
-    strafeRoll: -.009,
+    strafeX: -.0032,
+    strafeRoll: -.014,
+    /** The barrel trails a side change, then aligns while the stock stays tucked. */
+    strafeYawPerRate: .00064,
+    strafeRollPerRate: -.00055,
     retreatPitch: .007,
     directionSpring: { frequency: 16, damping: .82 },
   },
@@ -111,10 +114,14 @@ const motion = {
     figure8Yaw: 0.14 * DEG,
     figure8Roll: 0.23 * DEG,
   },
-  /** Landing dip (unchanged). */
+  /** Vertical inertia through takeoff, flight and foot contact. */
   landing: {
-    velocity: -0.22,
-    spring: { frequency: 19, damping: 0.65 },
+    liftPerMps: -.0018,
+    maxLift: .011,
+    velocityPerMps: -.08,
+    maxVelocity: .65,
+    pitchPerMetre: 1.15,
+    spring: { frequency: 21, damping: .61 },
   },
 };
 

@@ -1,3 +1,5 @@
+import { loadSurfaceMap, sceneAssetUrl } from "../sceneDelivery";
+import { loadGltfTexture } from "../models/sharedGltfTextures";
 import {
   type PbrTextureSet,
   asRecord,
@@ -348,6 +350,24 @@ export class WallMaterialLibrary {
     ]).then(([albedo, normal, arm]) => ({ albedo, normal, arm }));
   }
 
+  /** The facade keeps its own baked albedo and ARM. Its UVs also run opposite
+   * to those of wall meshes. ImageBitmap orientation is fixed when decoded. */
+  async loadFacadeNormal(materialId: string, embedded: Texture): Promise<Texture> {
+    const entry = this.materialsById.get(materialId);
+    if (!entry) throw new Error(`Wall material '${materialId}' not found`);
+    const { normal } = resolveWallTextureSetForQuality(entry.textures, "2k").textures;
+    const url = this.resolveTextureUrl(normal);
+    const texture = !embedded.flipY && sceneAssetUrl(url) !== url
+      ? await loadGltfTexture(url)
+      : (await this.loadTexture(normal, NoColorSpace)).clone();
+    texture.flipY = embedded.flipY;
+    texture.wrapS = embedded.wrapS;
+    texture.wrapT = embedded.wrapT;
+    texture.channel = embedded.channel;
+    texture.anisotropy = 16;
+    return texture;
+  }
+
   private resolveTextureUrl(relativeOrAbsoluteUrl: string): string {
     return new URL(relativeOrAbsoluteUrl, this.baseDirUrl).toString();
   }
@@ -412,7 +432,7 @@ export class WallMaterialLibrary {
     const resolvedUrl = this.resolveTextureUrl(url);
     let promise = WallMaterialLibrary.textureCache.get(resolvedUrl);
     if (!promise) {
-      promise = this.textureLoader.loadAsync(resolvedUrl).then((texture) => {
+      promise = loadSurfaceMap(this.textureLoader, resolvedUrl).then((texture) => {
         texture.colorSpace = colorSpace;
         texture.wrapS = RepeatWrapping;
         texture.wrapT = RepeatWrapping;

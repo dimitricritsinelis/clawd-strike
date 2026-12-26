@@ -1,3 +1,4 @@
+import type { Object3D } from "three";
 import { FACADE_MANIFEST_URL, PROP_MANIFEST_URL } from "../assetManifests";
 import type { RuntimeMapAssets } from "../map/spec/types";
 import { compiledPrefabModelIds, plannedPropModelIds } from "../qa/assetReadiness";
@@ -46,13 +47,14 @@ function spawnPriorities({ blockout }: RuntimeMapAssets, spawn: RuntimeSpawnId):
 /** Begin both libraries when the map arrives. A failed speculative pack is
  * retried by the normal launch path. Never reuse libraries after teardown. */
 export function warmModelLibraries(
-  map: RuntimeMapAssets, spawn: RuntimeSpawnId, mobile: boolean,
+  map: RuntimeMapAssets, spawn: RuntimeSpawnId, mobile: boolean, onModel?: (model: Object3D) => void,
 ) {
   const abort = new AbortController();
   const propIds = new Set(plannedPropModelIds(map, !mobile));
   const ids = facadeModelIds(map);
   const shared = {
     priority: spawnPriorities(map, spawn),
+    ...(onModel ? { onModel } : {}),
     signal: abort.signal,
   };
   const props = PropModelLibrary.load(PROP_MANIFEST_URL, {
@@ -73,6 +75,9 @@ export function warmModelLibraries(
 
   let owned = true;
   return {
+    // Prop geometry can be prepared before the larger facade pack finishes.
+    // The warmup still owns both libraries until claim() succeeds.
+    props,
     claim(signal?: AbortSignal) {
       if (!owned) return null;
       owned = false;

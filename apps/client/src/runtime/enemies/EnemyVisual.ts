@@ -1,11 +1,19 @@
+import { supportSamples } from "./RaiderSupport";
+import { FALL_SETTLED_S } from "./RaiderFall";
+import type { WorldColliders } from "../sim/collision/WorldColliders";
+import { resolveEnemyHitDamage } from "../combat/enemyHitZone";
+import { RAIDER_MODEL_URL } from "../assetManifests";
+import { loadSceneModel } from "../render/sceneDelivery";
 import {
   AdditiveBlending,
   CanvasTexture,
-  Color,
+  Vector4,
   CylinderGeometry,
   Group,
   Mesh,
   MeshStandardMaterial,
+  SkinnedMesh,
+  MathUtils,
   Object3D,
   Quaternion,
   Scene,
@@ -30,7 +38,6 @@ import {
   resolveHitReactionFrame,
 } from "./RaiderAnimation";
 
-const MODEL_URL = "/assets/models/characters/enemy_raider_next/raider.glb";
 // Budget ratchet for future asset swaps: at 10 enemies per wave, a model above
 // this leaves the whole wave near half the map's remaining tri headroom.
 //
@@ -55,14 +62,12 @@ const HEAD_COLOR = 0x3a2e28;
 
 const MUZZLE_FLASH_DURATION_S = 0.085;
 
-// Hit flash: a short emissive lift on this enemy's own material instances.
+// Short pulse on the struck raider, independent of its authored lighting.
 export const HIT_FLASH_DURATION_S = 0.07;
-const HIT_FLASH_COLOR = new Color(1, 0.93, 0.85);
-const HIT_FLASH_INTENSITY = 0.6;
 
-// Death: the body tips over backward about its feet along the shot, sinks a
-// little, then is hidden. The collider is already gone at t = 0 (combat reads
-// the controller), so none of this delays hits, waves or respawns.
+// Only the temporary loading capsule uses a rigid tip. The rig articulates in world space.
+const RAIDER_LIFETIME_S = 3.65;
+const FADE_START_S = 3.12;
 export const DEATH_DURATION_S = 0.55;
 export const DEATH_FALL_DURATION_S = 0.4;
 export const DEATH_FALL_RAD = 80 * Math.PI / 180;
@@ -75,6 +80,7 @@ export type EnemyVisualHitReaction = Readonly<{
   headshot: boolean;
   /** Bullet entry point, when known; picks the twist side of a head-on hit. */
   hitX?: number;
+  hitY?: number;
   hitZ?: number;
 }>;
 
@@ -87,11 +93,28 @@ export function resolveDeathPose(elapsedS: number): { fallRad: number; sinkM: nu
 }
 
 type FlashableMaterial = MeshStandardMaterial;
-type FlashEntry = { material: FlashableMaterial; base: Color };
+// Shape the response in the lit pass. At full strength only grazing angles
+// get a hot edge. The rest retains the material's shadow and weave contrast.
+const HIT_RESPONSE = /* glsl */ `
+  if (uHit.w > 0.0) {
+    vec3 viewDir = normalize(vViewPosition);
+    float facing = abs(dot(nonPerturbedNormal, viewDir));
+    float edge = 1.0 - smoothstep(0.05, 0.51, facing);
+    // Entry points are on the combat box. Measure across the shot line, so
+    // the depth gap between that box and a bent limb doesn't hide the hit.
+    vec3 entry = (viewMatrix * vec4(uHit.xyz, 1.0)).xyz;
+    vec3 offset = entry - viewDir * dot(entry, viewDir);
+    float spot = 1.0 - smoothstep(0.0, 0.075, dot(offset, offset));
+    vec3 warm = vec3(1.0, 0.045, 0.015);
+    vec3 rim = vec3(1.28, 0.135, 0.025) * edge * edge;
+    outgoingLight += uHit.w * (rim + warm * (0.012 + 0.16 * spot + 0.38 * diffuseColor.r));
+  }
+  #include <opaque_fragment>
+`;
 
 /**
  * Gives one cloned model its own copies of the (template-shared) lit
- * materials so a hit flash can drive their emissive uniform without touching
+ * materials so a hit can drive a local shader uniform without touching
  * any other enemy. Textures and shader programs stay shared; draw calls are
  * unchanged. Returns the per-instance clones.
  */
@@ -110,7 +133,8 @@ export function instanceEnemyMaterials(root: Object3D): FlashableMaterial[] {
     return clone;
   };
   root.traverse((child) => {
-    if (!(child instanceof Mesh)) return;
+    // The rifle fades with the body but stays outside the hit pulse.
+    if (!(child instanceof Mesh) || child.name === "Raider_Rifle") return;
     child.material = Array.isArray(child.material)
       ? child.material.map((material) => own(material))
       : own(child.material);
@@ -122,6 +146,7 @@ const _fallAxis = new Vector3();
 const _fallQuat = new Quaternion();
 const _yawQuat = new Quaternion();
 const _up = new Vector3(0, 1, 0);
+const _head = new Vector3();
 let enemyVisualModelStreamingEnabled = true;
 
 type EnemyModelTemplate = {
@@ -131,19 +156,43 @@ type EnemyModelTemplate = {
 
 let enemyModelTemplate: Promise<EnemyModelTemplate> | null = null;
 
-export async function preloadEnemyVisualAssets(): Promise<void> {
+export async function preloadEnemyVisualAssets(): Promise<Object3D> {
   const warmupLoader = new GLTFLoader();
-  await loadEnemyModelTemplate(warmupLoader);
+  return (await loadEnemyModelTemplate(warmupLoader)).template;
 }
 
 export function setEnemyVisualModelStreamingEnabled(enabled: boolean): void {
   enemyVisualModelStreamingEnabled = enabled;
 }
 
+// Three submits the programs synchronously, then waits for linking. Use one
+// clone for the fade variants while its squadmates compile the opaque ones.
+// Restore the materials before the first draw, even if submission fails.
+export function withRaiderFadeWarmup(scene: Scene, compile: () => Promise<void>): Promise<void> {
+  const changed = new Set<MeshStandardMaterial>();
+  try {
+    for (const name of ["Raider_High", "Raider_Low", "Raider_Rifle"]) {
+      const mesh = scene.getObjectByName(name);
+      if (!(mesh instanceof Mesh)) continue;
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (!(material instanceof MeshStandardMaterial) || material.transparent) continue;
+        changed.add(material);
+        material.transparent = true;
+      }
+    }
+    return compile();
+  } finally {
+    for (const material of changed) {
+      material.transparent = false;
+      material.needsUpdate = true;
+    }
+  }
+}
+
 function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader): Promise<EnemyModelTemplate> {
   if (enemyModelTemplate) return enemyModelTemplate;
 
-  const promise = sharedGltfLoader.loadAsync(MODEL_URL)
+  const promise = loadSceneModel(sharedGltfLoader, RAIDER_MODEL_URL)
     .then((gltf) => {
       gltf.scene.updateMatrixWorld(true);
 
@@ -166,6 +215,7 @@ function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader): Promise<EnemyMode
       // Preserve garment and leather detail at oblique viewing angles.
       // Three clamps this to the device's supported anisotropy at upload.
       gltf.scene.traverse((child) => {
+        if (child instanceof SkinnedMesh) supportSamples(child);
         if (!(child instanceof Mesh)) return;
         // Keep the same atlas and shader at distance. Reduce the fine weave's
         // specular breakup as it approaches subpixel scale on the far mesh.
@@ -235,6 +285,7 @@ export class EnemyVisual {
   private disposed = false;
   readonly nameSprite: EnemyNameplate;
   private renderVisible = true;
+  private nearOpacity = 1;
   private readonly muzzleAnchor: Group;
 
   // Death fall
@@ -242,11 +293,10 @@ export class EnemyVisual {
   private deathElapsedS = 0;
   private deathYaw = 0;
   private deathBaseY = 0;
-  private deathSinkM = 0;
   private readonly deathFallAxis = new Vector3(1, 0, 0);
 
   // Hit reaction
-  private readonly flashEntries: FlashEntry[] = [];
+  private readonly hitPulse = new Vector4(0, 0, 0, 0);
   private instanceMaterials: FlashableMaterial[] = [];
   private hitFlashTimerS = 0;
   /**
@@ -328,17 +378,22 @@ export class EnemyVisual {
       loadEnemyModelTemplate(sharedGltfLoader).then((templateData) => {
         if (this.disposed) return;
         // Clone skeleton for independent transforms. The hit flash needs its
-        // own emissive value, so this instance gets material clones; the
+        // own pulse, so this instance gets material clones; the
         // template's shared materials are never modified. Textures and
         // programs remain shared.
         const modelInstance = cloneSkeleton(templateData.template);
         this.instanceMaterials = instanceEnemyMaterials(modelInstance);
         for (const material of this.instanceMaterials) this.trackFlash(material);
-        this.applyHitFlash();
+        const rifle = modelInstance.getObjectByName("Raider_Rifle");
+        if (rifle instanceof Mesh && rifle.material instanceof MeshStandardMaterial) {
+          rifle.material = rifle.material.clone();
+          this.instanceMaterials.push(rifle.material);
+        }
 
         // Authored metre scale and foot origin; weapon length and animated bounds
         // must never recenter or resize the character away from its hitbox.
         this.modelRoot = new Group();
+        if (this.nearOpacity < 1) this.setOpacity(this.nearOpacity);
         this.modelRoot.rotation.y = MODEL_FACING_FIXUP_YAW_RAD;
         this.modelRoot.add(modelInstance);
         this.animation = new RaiderAnimation(modelInstance, templateData.animations);
@@ -363,17 +418,13 @@ export class EnemyVisual {
   }
 
   update(x: number, y: number, z: number, yaw: number, isAlive: boolean,
-    dt = 0, grounded = true, surfaces?: TraversalSurfaceResolver, viewerDistanceM = 0, pose?: RaiderPose): void {
+    dt = 0, grounded = true, surfaces?: TraversalSurfaceResolver, viewerDistanceM?: number, pose?: RaiderPose): void {
     this.footstep = false;
-    // When fading out, only update position so the corpse stays in place.
-    // Visibility and yaw are controlled by the fade logic.
-    if (this.fadingOut) {
-      this.root.position.set(x, y - this.deathSinkM, z);
-      return;
-    }
+    if (this.fadingOut) return;
     this.root.visible = isAlive && this.renderVisible;
     if (!isAlive) return;
 
+    this.fadeNearCamera(viewerDistanceM ?? Infinity);
     this.yaw = yaw;
     this.root.position.set(x, y, z);
     this.root.rotation.set(0, yaw, 0);
@@ -386,6 +437,12 @@ export class EnemyVisual {
     }
   }
 
+  headGlintPosition(): Vector3 {
+    const center = this.nameSprite.head.getWorldPosition(new Vector3());
+    if (this.modelRoot) center.y += .095;
+    return center;
+  }
+
   consumeFootstep(): boolean {
     const landed = this.footstep;
     this.footstep = false;
@@ -393,18 +450,18 @@ export class EnemyVisual {
   }
 
   /**
-   * Flinch and flash for a non-lethal hit. Rigged raiders flinch the chest;
+   * Flinch and flash for a non-lethal hit. The rig loads the struck region;
    * other models tilt the whole root about the feet.
    */
   triggerHitReaction(reaction: EnemyVisualHitReaction): void {
     if (this.fadingOut) return;
-    this.hitFlashTimerS = HIT_FLASH_DURATION_S;
-    this.hitFlashFresh = true;
-    this.applyHitFlash();
+    this.beginHitFlash(reaction);
     const frame = this.resolveReactionFrame(reaction);
     if (!frame) return;
     if (this.animation) {
-      this.animation.hit(frame.leanAxisX, frame.leanAxisZ, frame.twistSign);
+      const zone = reaction.headshot ? "head" : reaction.hitY === undefined ? "body"
+        : resolveEnemyHitDamage(reaction.hitY, this.root.position.y).zone;
+      this.animation.hit(frame.leanAxisX, frame.leanAxisZ, frame.twistSign, zone);
     } else {
       this.rootFlinchAxis.set(frame.leanAxisX, 0, frame.leanAxisZ).normalize();
       this.rootFlinchTwist = frame.twistSign;
@@ -419,16 +476,17 @@ export class EnemyVisual {
 
   reset(): void {
     this.animation?.reset();
+    this.nearOpacity = 1;
+    this.setOpacity(1);
     this.fallbackMotion.reset();
     this.footstep = false;
     this.fadingOut = false;
     this.deathElapsedS = 0;
-    this.deathSinkM = 0;
     this.root.rotation.set(0, this.yaw, 0);
     this.rootFlinch.reset();
     this.hitFlashTimerS = 0;
     this.hitFlashFresh = false;
-    this.applyHitFlash();
+    this.hitPulse.w = this.getHitFlashAmount();
     this.root.visible = this.renderVisible;
     this.nameSprite.visible = false;
 
@@ -443,23 +501,18 @@ export class EnemyVisual {
 
   setRenderVisible(visible: boolean): void {
     this.renderVisible = visible;
-    this.root.visible = visible && !this.fadingOut;
+    this.root.visible = visible && !this.fadingOut && this.nearOpacity > 0;
   }
 
-  /**
-   * Starts the death fall: 80 deg backward about the feet along the shot
-   * (ease-in over 0.4 s), a 0.15 m sink, then hidden at 0.55 s. Without a
-   * shot direction the body falls straight back from its facing.
-   */
-  startDeathFade(reaction: EnemyVisualHitReaction | null = null): void {
+  /** Without a shot direction fall backward from the current facing. */
+  startDeathFade(reaction: EnemyVisualHitReaction | null = null, world?: WorldColliders): void {
     if (this.fadingOut) return;
     this.fadingOut = true;
     this.footstep = false;
     this.deathElapsedS = 0;
-    this.deathSinkM = 0;
     this.deathYaw = this.yaw;
     this.deathBaseY = this.root.position.y;
-    this.root.visible = true;
+    this.root.visible = this.renderVisible;
     this.nameSprite.visible = false;
     // Kill any muzzle flash immediately
     if (this.muzzleFlash) this.muzzleFlash.visible = false;
@@ -473,22 +526,33 @@ export class EnemyVisual {
       // Backward = -forward = (sin yaw, 0, cos yaw); lean axis = up x backward.
       this.deathFallAxis.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     }
-    this.animation?.die(this.deathFallAxis.x, this.deathFallAxis.z, reaction?.headshot ?? false, frame?.twistSign);
-    if (reaction) {
-      this.hitFlashTimerS = HIT_FLASH_DURATION_S;
-      this.hitFlashFresh = true;
-    }
+    const entrySide = reaction?.hitX === undefined || reaction.hitZ === undefined ? 0
+      : (reaction.hitX - this.root.position.x) * Math.cos(this.yaw)
+        - (reaction.hitZ - this.root.position.z) * Math.sin(this.yaw);
+    this.animation?.die(this.deathFallAxis.x, this.deathFallAxis.z, reaction?.headshot ?? false, frame?.twistSign,
+      reaction?.hitY === undefined ? 1.2 : reaction.hitY - this.root.position.y, world, entrySide);
+    if (reaction) this.beginHitFlash(reaction);
     this.applyDeathPose();
-    this.applyHitFlash();
   }
 
   /** Returns true when the death fall is complete and the body is hidden. */
-  updateDeathFade(dt: number): boolean {
+  updateDeathFade(dt: number, eye?: Vector3): boolean {
     if (!this.fadingOut) return false;
 
+    const previous = this.deathElapsedS;
+    if (previous >= RAIDER_LIFETIME_S) return true;
     this.deathElapsedS += Math.max(0, Number.isFinite(dt) ? dt : 0);
     this.advanceHitFlash(dt);
-    return !this.applyDeathPose();
+    const visible = this.applyDeathPose(previous);
+    if (visible && eye && this.deathElapsedS < FADE_START_S) {
+      // A forward fall can carry the hood through the camera even with
+      // stationary feet a metre away. Follow the animated head for close falls.
+      const nearby = this.root.position.distanceToSquared(eye) < 10;
+      if (nearby || this.nearOpacity < 1) {
+        this.fadeNearCamera(nearby ? this.nameSprite.head.getWorldPosition(_head).distanceTo(eye) : Infinity);
+      }
+    }
+    return !visible;
   }
 
   triggerShotFx(): void {
@@ -544,11 +608,26 @@ export class EnemyVisual {
     // Per-instance clones only; their textures belong to the shared template.
     for (const material of this.instanceMaterials) material.dispose();
     this.instanceMaterials = [];
-    this.flashEntries.length = 0;
   }
 
   private trackFlash(material: FlashableMaterial): void {
-    this.flashEntries.push({ material, base: material.emissive.clone() });
+    const previous = material.onBeforeCompile;
+    const key = material.customProgramCacheKey();
+    material.customProgramCacheKey = () => key + ":raider-hit-v1";
+    material.onBeforeCompile = (shader, renderer) => {
+      previous.call(material, shader, renderer);
+      shader.uniforms.uHit = { value: this.hitPulse };
+      shader.fragmentShader = "uniform vec4 uHit;\n" +
+        shader.fragmentShader.replace("#include <opaque_fragment>", HIT_RESPONSE);
+    };
+  }
+
+  private beginHitFlash(reaction: EnemyVisualHitReaction): void {
+    this.hitFlashTimerS = HIT_FLASH_DURATION_S;
+    this.hitFlashFresh = true;
+    const p = this.root.position;
+    this.hitPulse.set(reaction.hitX ?? p.x, reaction.hitY ?? p.y + (reaction.headshot ? 1.67 : 1.1),
+      reaction.hitZ ?? p.z, 1);
   }
 
   private advanceHitFlash(dt: number): void {
@@ -558,18 +637,7 @@ export class EnemyVisual {
       return;
     }
     this.hitFlashTimerS = Math.max(0, this.hitFlashTimerS - Math.max(0, Number.isFinite(dt) ? dt : 0));
-    this.applyHitFlash();
-  }
-
-  private applyHitFlash(): void {
-    const amount = HIT_FLASH_INTENSITY * this.getHitFlashAmount();
-    for (const { material, base } of this.flashEntries) {
-      material.emissive.setRGB(
-        base.r + HIT_FLASH_COLOR.r * amount,
-        base.g + HIT_FLASH_COLOR.g * amount,
-        base.b + HIT_FLASH_COLOR.b * amount,
-      );
-    }
+    this.hitPulse.w = this.getHitFlashAmount();
   }
 
   private resolveReactionFrame(reaction: EnemyVisualHitReaction) {
@@ -595,17 +663,48 @@ export class EnemyVisual {
     this.root.quaternion.copy(_fallQuat).multiply(_yawQuat);
   }
 
-  /** Poses the fall; returns false once the body should be hidden. */
-  private applyDeathPose(): boolean {
+  // The hood leans beyond the movement bounds. Fade before the near plane
+  // exposes its interior. Continue updating the pose, feet and simulated hits.
+  private fadeNearCamera(distance: number): void {
+    if (distance >= .68 && this.nearOpacity === 1) return;
+    const opacity = MathUtils.smoothstep(distance, .45, .68);
+    if (opacity === 0) this.root.visible = false;
+    if (opacity !== this.nearOpacity) {
+      this.nearOpacity = opacity;
+      this.setOpacity(opacity);
+    }
+  }
+
+  private setOpacity(opacity: number): void {
+    for (const material of this.modelRoot ? this.instanceMaterials : [this.bodyMat, this.headMat]) {
+      material.opacity = opacity;
+      if (material.transparent !== (opacity < 1)) {
+        material.transparent = opacity < 1;
+        material.needsUpdate = true;
+      }
+    }
+  }
+
+  private applyDeathPose(previous = 0): boolean {
+    if (this.animation?.isFrozen()) {
+      const visible = this.deathElapsedS < RAIDER_LIFETIME_S;
+      this.root.visible = visible && this.renderVisible;
+      // Once the weapon and limbs settle, only the final fade needs updates.
+      if (visible && previous < FALL_SETTLED_S) this.animation.updateFall(this.deathElapsedS);
+      if (visible && this.deathElapsedS > FADE_START_S) {
+        const opacity = 1 - MathUtils.smoothstep(this.deathElapsedS, FADE_START_S, RAIDER_LIFETIME_S);
+        this.setOpacity(opacity);
+        this.animation.fadeContactShadows(opacity);
+      }
+      return visible;
+    }
     const pose = resolveDeathPose(this.deathElapsedS);
     _fallAxis.copy(this.deathFallAxis);
     _yawQuat.setFromAxisAngle(_up, this.deathYaw);
     _fallQuat.setFromAxisAngle(_fallAxis, pose.fallRad);
     this.root.quaternion.copy(_fallQuat).multiply(_yawQuat);
-    this.deathSinkM = pose.sinkM;
     this.root.position.y = this.deathBaseY - pose.sinkM;
-    this.animation?.updateFall(this.deathElapsedS);
-    if (!pose.visible) this.root.visible = false;
+    this.root.visible = pose.visible && this.renderVisible;
     return pose.visible;
   }
 

@@ -30,15 +30,8 @@ function upgradeSourceNormal(material: MeshStandardMaterial, binding: PackMateri
   if (!library.getMaterialIds().includes(sourceId)) return;
   done.add(material);
   const embedded = material.normalMap;
-  library.loadTextureSet(sourceId, "2k").then((set) => {
-    if (material.normalMap !== embedded) return;
-    const normal = set.normal.clone();
-    normal.flipY = embedded.flipY;
-    normal.wrapS = embedded.wrapS;
-    normal.wrapT = embedded.wrapT;
-    normal.channel = embedded.channel;
-    normal.needsUpdate = true;
-    material.normalMap = normal;
+  library.loadFacadeNormal(sourceId, embedded).then((normal) => {
+    if (material.normalMap === embedded) material.normalMap = normal;
   }).catch(() => undefined);
 }
 
