@@ -6,8 +6,9 @@ import { loadCoplanarPlan } from "./map/world/loadCoplanarPlan";
 import { LocalRunStats } from "./game/LocalRunStats";
 import { PlayerGait } from "./game/PlayerGait";
 import { createViewModelLighting } from "./weapons/viewModelLighting";
-import { DEFAULT_FIRE_INTERVAL_S } from "./weapons/Ak47FireController";
+import { IncomingRoundFx } from "./buffs/IncomingRoundFx";
 import { BuffImpactFx } from "./buffs/BuffImpactFx";
+import { BuffTransfer } from "./buffs/BuffTransfer";
 import { PerfHud } from "./debug/PerfHud";
 import { preloadEnemyVisualAssets, setEnemyVisualModelStreamingEnabled, withRaiderFadeWarmup } from "./enemies/EnemyVisual";
 import { isMovementGesture, PointerLockController } from "./input/PointerLock";
@@ -38,13 +39,14 @@ import { AmmoHud } from "./ui/AmmoHud";
 import { HealthHud } from "./ui/HealthHud";
 import { DeathScreen } from "./ui/DeathScreen";
 import { HitVignette } from "./ui/HitVignette";
+import { GodShield } from "./ui/GodShield";
 import { KillFeed } from "./ui/KillFeed";
 import { HitMarker } from "./ui/HitMarker";
 import { ScoreHud } from "./ui/ScoreHud";
 import "./ui/combatHud.css";
 import { RoundEndScreen } from "./ui/RoundEndScreen";
 import { TimerHud } from "./ui/TimerHud";
-import { DamageNumbers } from "./ui/DamageNumbers";
+import { DamageNumbers, type DamageNumberHit } from "./ui/DamageNumbers";
 import { PauseMenu } from "./ui/PauseMenu";
 import { FadeOverlay } from "./ui/FadeOverlay";
 import { HeadshotBanner } from "./ui/HeadshotBanner";
@@ -81,6 +83,7 @@ import {
 } from "../shared/sharedChampionRunLifecycle";
 import {
   deriveSharedChampionBoardKey,
+  getWaveEnemyCount,
   type SharedChampionRunSummary,
   type SharedChampionSnapshot,
 } from "../../../shared/highScore";
@@ -144,14 +147,8 @@ type QueuedCombatFeedbackEvent =
   | {
       type: "hit";
       isHeadshot: boolean;
-      redirected?: boolean;
     }
-  | {
-      type: "damage-number";
-      worldPos: { x: number; y: number; z: number };
-      damage: number;
-      isHeadshot: boolean;
-    }
+  | ({ type: "damage-number" } & DamageNumberHit)
   | {
       type: "kill";
       enemyName: string;
@@ -298,6 +295,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     ? own(prepareModelTextures(graphics.renderer)) : null;
   const warmupAssets = own(await warmupRuntimeAssets({ requested: true, signal, modelTextures }));
   let viewModel: ViewModelInstance | null = null;
+  let buffTransfer: BuffTransfer | null = null;
   requireGraphics();
 
   // Without a map there is no playable runtime. Reject before mounting any UI.
@@ -446,10 +444,19 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     spawn: runtimeParams.spawn,
     debug: runtimeParams.debug,
     mountEl: runtimeRoot,
+    aimbot: () => {
+      if (!buffManager.isBuffActive("aimbot")) return null;
+      if (visibleAimedOrb()) return "pickup";
+      return reducedMotion.matches ? "snap" : "sweep";
+    },
     onWeaponShot: (shot) => {
-      viewModel?.triggerShotFx(shot);
+      const bloodlust = game.getBloodlustIntensity();
+      const bottomless = buffManager.isBuffActive("unlimited_ammo");
+      const gold = bottomless && !reducedMotion.matches;
+      viewModel?.triggerShotFx(shot, bloodlust);
+      viewModel?.onBuffShot?.(bloodlust > 0, bottomless);
       const { x, z } = game.camera.position;
-      weaponAudio.playAk47Shot(runActiveTimeS - shot.lateS, shotEnclosure(x, z));
+      weaponAudio.playAk47Shot(runActiveTimeS - shot.lateS, shotEnclosure(x, z), bloodlust);
       game.reportPlayerGunshot();
       runStats.recordShotFired();
       sharedChampionRunLifecycle.recordShotFired();
@@ -460,27 +467,52 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       const orbHit = buffManager.checkRaycastHit(
         camPos.x, camPos.y, camPos.z, shotDir.x, shotDir.y, shotDir.z, shot.travelDistance + 0.5,
       );
+      const oneTap = buffManager.isBuffActive("one_tap");
       const result = game.resolvePlayerShot(shotDir, shot, {
-        aimbot: !orbHit.hit && buffManager.isBuffActive("aimbot"),
-        oneTap: buffManager.isBuffActive("one_tap"),
+        oneTap,
         explosive: buffManager.isBuffActive("explosive_rounds"),
         lightning: buffManager.isBuffActive("chain_lightning"),
       });
-      if (result?.explosion) {
-        buffImpactFx.explosion(result.explosion, result.directHit ? undefined : shot.hitNormal ?? undefined);
+      buffVignette.shot(result?.rail?.length ?? 0, !!shot.aimLocked);
+      const crowded = !!result && (result.arcs.length > 2 || !!(result.explosion && result.shock));
+      if (result?.directHit && result.explosion) {
+        buffVignette.blast();
+        buffImpactFx.explosion(result.explosion, undefined, result.blastHeight, crowded);
         weaponAudio.playSurfaceImpact("blast", result.explosion, game.camera);
       }
       if (result?.aimPoint) buffImpactFx.aimGlint(result.aimPoint);
+      if ((oneTap || gold || result?.aimPoint) && !reducedMotion.matches) {
+        const muzzle = viewModel?.projectBuffPoint?.("muzzle", tracerOrigin);
+        if (muzzle || oneTap || gold) {
+          // Freeze a world-space muzzle at firing time. A small offset keeps
+          // shots visible when the rifle is hidden and the ray runs end-on.
+          game.camera.updateMatrixWorld();
+          if (muzzle) tracerOrigin.z = 0;
+          else tracerOrigin.set(.16, -.32, 0);
+          tracerOrigin.unproject(game.camera).sub(camPos).setLength(.58).add(camPos);
+          if (gold || oneTap) tracerEnd.copy(camPos).addScaledVector(shotDir, shot.travelDistance);
+          if (oneTap) buffImpactFx.rail(tracerOrigin, result?.rail ?? [], shot.hitPoint ?? tracerEnd);
+          if (muzzle && result?.aimPoint) buffImpactFx.tracer(tracerOrigin, result.aimPoint, "aimbot");
+        }
+      }
       if (result?.hits.length) {
         runStats.recordShotHit();
         sharedChampionRunLifecycle.recordShotHit(result.kills);
         pushPublicFeedback({ type: "enemy-hit" });
-        enqueueCombatFeedback({ type: "hit", isHeadshot: result.hits[0]!.isHeadshot, redirected: !!result.aimPoint });
-        if (result.directHit && result.kills && buffManager.isBuffActive("one_tap")) weaponAudio.playBuffImpact("oneTap");
-        if (result.arcs.length) weaponAudio.playBuffImpact("shock");
-        for (const { from, to } of result.arcs) buffImpactFx.lightning(from, to);
-        for (const { worldPos, damage, isHeadshot } of result.hits) {
-          enqueueCombatFeedback({ type: "damage-number", worldPos, damage, isHeadshot });
+        enqueueCombatFeedback({ type: "hit", isHeadshot: result.hits[0]!.isHeadshot });
+        if (result.directHit && result.kills && oneTap) weaponAudio.playBuffImpact("oneTap");
+        if (result.shock || result.arcs.length) {
+          weaponAudio.playBuffImpact("shock");
+          buffVignette.shock(result.arcs.length);
+        }
+        if (result.shock) buffImpactFx.shock(result.shock, game.camera.position, crowded);
+        for (const [index, { from, to }] of result.arcs.entries()) buffImpactFx.lightning(from, to, index, crowded);
+        // Draw the direct hit last so it takes priority over nearby splash.
+        for (let i = result.hits.length - 1; i >= 0; i--) {
+          enqueueCombatFeedback({
+            type: "damage-number", ...result.hits[i]!, rapidFire: bloodlust > 0,
+            pierceIndex: i < (result.rail?.length ?? 0) ? i : 0,
+          });
         }
       }
       if (!result?.directHit) {
@@ -493,6 +525,9 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
           shot.travelDistance,
         );
       }
+      // The synchronous surface pass replaces the range endpoint with the
+      // visible mark. A direct hit always ends at the first struck target.
+      if (gold) buffImpactFx.tracer(tracerOrigin, result?.directHit ? result.hits[0]!.worldPos : tracerEnd, "unlimited_ammo");
       if (orbHit.hit) buffManager.collectOrbAtIndex(orbHit.orbIndex);
     },
     // Only a hand-driven local playtest gets the boosted traversal speed;
@@ -517,9 +552,16 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   bulletHoles = new BulletHoleManager(game.scene, runtimeParams.seed ?? 1, {
     getSurfaceRoots: () => game.getBulletDecalSurfaceRoots(),
     reducedMotion,
-    onImpact: (surface, point) => {
-      if (surface !== "soft" && !buffManager.isBuffActive("explosive_rounds")) weaponAudio.playSurfaceImpact(
-        surface === "default" || surface === "glass" ? "stone" : surface, point, game.camera,
+    onImpact: (surface, point, normal) => {
+      tracerEnd.copy(point);
+      // A recessed shopfront can be metres from its combat box. Keep the blast
+      // on the bullet mark while the combat ray still decides cover and damage.
+      if (buffManager.isBuffActive("explosive_rounds")) {
+        buffVignette.blast();
+        buffImpactFx.explosion(point, normal);
+        weaponAudio.playSurfaceImpact("blast", point, game.camera);
+      } else weaponAudio.playSurfaceImpact(
+        surface === "default" ? "stone" : surface === "foliage" ? "soft" : surface, point, game.camera,
       );
     },
   });
@@ -532,27 +574,53 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     tuning: gameplayTuning.buffs,
   }));
   const buffImpactFx = own(new BuffImpactFx(game.scene));
+  const tracerOrigin = new Vector3();
+  const tracerEnd = new Vector3();
+  const lastLock = new Vector3();
+  let lockVisible = false;
+  let nearSlowRound = false;
+  let timeDilation = 0;
+  const incoming = own(new IncomingRoundFx(game.scene, point => game.canSeeImpact(point)));
+  const projectiles = game.enemyProjectiles;
+  renderer.setBulletRipple(incoming.ripple);
   const siphon = own(new VampireSiphon(runtimeRoot, healthHud));
   const siphonSources: { x: number; y: number; z: number }[] = [];
   const buffTextHud = own(new BuffTextHud(runtimeRoot, gameplayTuning));
   const buffVignette = own(new BuffVignette(runtimeRoot));
+  const godShield = own(new GodShield(runtimeRoot, reducedMotion));
   const orbCenter = new Vector3();
+  function visibleAimedOrb() {
+    const orb = buffManager.aimedOrb(game.camera, camFwdScratch);
+    if (!orb) return null;
+    orbCenter.set(orb.spawnX, orb.spawnY, orb.spawnZ);
+    return game.canSeePickup(orbCenter, camFwdScratch, game.camera.position.distanceTo(orbCenter)) ? orb : null;
+  }
   let timerExtension = 0;
 
   const resetAllBuffModifiers = (): void => {
-    game.setPlayerSpeedMultiplier(1.0);
-    game.setWeaponFireInterval(DEFAULT_FIRE_INTERVAL_S);
-    game.setWeaponReloadSpeed(1.0);
+    game.setAdrenalineRush(false);
+    game.setBloodlust(false);
     game.setWeaponFreeReloads(false);
     game.setOvershield(0);
+    game.clearOverheal();
+    previousHealth = game.getPlayerHealth();
     game.setInvulnerable(false);
     game.setBulletTime(false);
     timerExtension = 0;
     weaponAudio.setBuffMotion(false, false);
     buffImpactFx.clear();
+    projectiles?.clear();
+    incoming.clear();
+    lockVisible = false;
+    nearSlowRound = false;
+    timeDilation = 0;
+    renderer.setTimeDilation(0);
+    buffTransfer?.clear();
+    viewModel?.onBuffEvent?.("clear");
     siphon.clear();
     siphonSources.length = 0;
     buffVignette.clear();
+    godShield.clear();
   };
 
   const clearAllBuffRuntimeState = (): void => {
@@ -566,14 +634,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     if (type) buffManager.debugActivateBuff(type);
   } : undefined));
 
-  buffManager.setOnBuffActivated((type, context) => {
+  buffManager.setOnBuffActivated((type, context, orb) => {
     switch (type) {
       case "speed_boost":
-        game.setPlayerSpeedMultiplier(gameplayTuning.buffs.speedMultiplier);
+        game.setAdrenalineRush(true);
         break;
       case "rapid_fire":
-        game.setWeaponFireInterval(gameplayTuning.buffs.rapidFireIntervalS);
-        game.setWeaponReloadSpeed(gameplayTuning.buffs.rapidReloadSpeedMultiplier);
+        game.setBloodlust(true);
         break;
       case "unlimited_ammo":
         game.setWeaponFreeReloads(gameplayTuning.buffs.freeReloads);
@@ -583,6 +650,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         break;
       case "god_mode":
         game.setInvulnerable(true);
+        if (context !== "reapplied") godShield.activate();
         break;
       case "health_boost":
         // Wave-start reapplication restores setter-based modifiers after the
@@ -593,8 +661,12 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         break;
     }
     if (context !== "reapplied") {
-      buffVignette.activate(type);
-      buffTextHud.announce(type);
+      buffVignette.activate(type, orb?.berserkerBonus);
+      if (orb) {
+        buffTransfer?.start(type, orb);
+        viewModel?.onBuffEvent?.("pickup");
+      }
+      buffTextHud.announce(type, orb?.berserkerBonus);
       void weaponAudio.playBuffPickup(type);
     }
   });
@@ -602,11 +674,10 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   buffManager.setOnBuffExpired((type) => {
     switch (type) {
       case "speed_boost":
-        game.setPlayerSpeedMultiplier(1.0);
+        game.setAdrenalineRush(false);
         break;
       case "rapid_fire":
-        game.setWeaponFireInterval(DEFAULT_FIRE_INTERVAL_S);
-        game.setWeaponReloadSpeed(1.0);
+        game.setBloodlust(false);
         break;
       case "unlimited_ammo":
         game.setWeaponFreeReloads(false);
@@ -616,18 +687,22 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         break;
       case "god_mode":
         game.setInvulnerable(false);
+        godShield.expire();
         break;
       case "health_boost":
         game.setOvershield(0);
         break;
     }
+    if (buffVignette.dominantType === type) buffTransfer?.start(type, null);
     buffVignette.deactivate(type);
   });
 
   // Wire enemy gunshot audio (quiet distant shots from AI enemies)
   game.setEnemyAudio(weaponAudio);
   game.setPlayerHitCallback((bearing, kind) => {
-    hitVignette.indicate(bearing, kind);
+    if (kind === "shield" || kind === "break") buffVignette.armorHit(kind === "break");
+    if (kind === "god") godShield.hit(bearing);
+    else hitVignette.indicate(bearing, kind);
     if (kind !== "damage") weaponAudio.playBuffImpact(kind);
   });
 
@@ -672,6 +747,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let pendingKillHeal = 0;
   let pendingKillReserveAmmo = 0;
   game.setEnemyKillCallback((name, isHeadshot, deathPos, enemyIndex) => {
+    game.onCombatBuffKill();
+    buffVignette.kill();
     enqueueCombatFeedback({
       type: "kill",
       enemyName: name,
@@ -686,7 +763,10 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       pendingKillHeal += gameplayTuning.player.economy.killHeal;
     }
     pendingKillReserveAmmo += gameplayTuning.player.economy.killReserveAmmo;
-    if (buffManager.isBuffActive("berserker")) timerExtension += gameplayTuning.buffs.killExtensionS;
+    if (buffManager.isBuffActive("berserker")) {
+      timerExtension += gameplayTuning.buffs.killExtensionS;
+      viewModel?.onBuffEvent?.("kill");
+    }
     buffManager.onEnemyDeath(enemyIndex, deathPos);
   });
 
@@ -942,6 +1022,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   timerHud.setVisible(!overviewCameraAtBoot);
 
   if (viewModel) {
+    buffTransfer = own(new BuffTransfer(viewModel, reducedMotion));
     viewModel.setEnvironment?.(game.scene.environment);
     viewModel.updateFromMainCamera(game.camera, 0);
     const weaponDebug = viewModel.getAlignmentSnapshot();
@@ -956,6 +1037,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const software = renderer.softwareRendering;
   const prepareScene = humanBootGateEligible || software;
   const disposeWarmupOrb = buffManager.warmupOrbRenderer(game.camera);
+  const disposeWarmupImpact = buffImpactFx.warmup();
+  const disposeWarmupRounds = incoming.warmup();
   async function drawAndVerify(): Promise<void> {
     requireGraphics();
     const started = performance.now();
@@ -1012,6 +1095,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     controller.abort(failure);
     throw failure;
   } finally {
+    disposeWarmupRounds();
+    disposeWarmupImpact();
     disposeWarmupOrb();
   }
 
@@ -1278,6 +1363,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     enqueueCombatFeedback({
       type: "damage-number",
       worldPos,
+      enemyId: enemyName,
       damage,
       isHeadshot,
     });
@@ -1306,12 +1392,12 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
           if (event.isHeadshot) {
             headshotBanner.trigger();
           }
-          if (!event.redirected) hitMarker.trigger(event.isHeadshot);
+          hitMarker.trigger(event.isHeadshot);
           weaponAudio.playHitThud();
           break;
         }
         case "damage-number": {
-          damageNumbers.spawn(event.worldPos, game.camera, event.damage, event.isHeadshot);
+          damageNumbers.spawn(event, game.camera);
           break;
         }
         case "kill": {
@@ -1463,6 +1549,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         waveElapsedS: game.getWaveElapsedS(),
         tier: botDebug?.tier ?? 0,
         aliveCount: botDebug?.aliveCount ?? 0,
+        remainingCount: game.getRemainingEnemies(),
         graphNodeCount: botDebug?.graphNodeCount ?? 0,
         searchPhase: botDebug?.searchPhase ?? "caution",
         topSearchZones: botDebug?.topSearchZones ?? [],
@@ -1610,7 +1697,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       labelsVisible = showLabels;
       game.setEnemyNameplatesVisible(showLabels);
     }
-    game.layoutEnemyNameplates(renderer.getHeight());
+    damageNumbers.render(renderer.getWidth(), renderer.getHeight(), reducedMotion.matches);
+    game.layoutEnemyNameplates(renderer.getHeight(), damageNumbers.overlaps);
     renderer.renderWithViewModel(
       game.scene,
       game.camera,
@@ -1694,8 +1782,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // Finish the last shot on the intermission clock. This never advances
     // input, AI, score, pickups or buff timers, and pausing stops both clocks.
     const visualDt = intermissionSuspended && !overlaySuspended ? dt : simDt;
-    buffImpactFx.update(visualDt);
+    const debrisDt = visualDt * (buffManager.isBuffActive("bullet_time") ? gameplayTuning.buffs.enemyTimeScale : 1);
+    buffImpactFx.update(visualDt, debrisDt);
+    if (!buffManager.isBuffActive("vampire")) previousHealth -= game.decayOverheal(simDt);
     game.update(simDt);
+    if (renderFrame && !shotActive && projectiles) incoming.draw(projectiles.active, game.camera, reducedMotion.matches);
     if (!deterministicQa && !shotActive && !mobile && !reducedMotion.matches) {
       game.breezeTime.value += simDt;
     }
@@ -1703,10 +1794,15 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // Apply earned sustain after incoming damage so healing is not silently
     // lost against the pre-damage health cap; lethal damage still ends the run.
     if (pendingKillHeal > 0) {
-      const restored = game.restorePlayerHealth(pendingKillHeal);
-      if (buffManager.isBuffActive("vampire") && !game.getIsDead()) {
+      const vampire = buffManager.isBuffActive("vampire");
+      const restored = game.restorePlayerHealth(pendingKillHeal, vampire);
+      if (vampire && !game.getIsDead()) {
         siphon.collect(siphonSources, restored, game.camera);
-        if (restored > 0) weaponAudio.playBuffImpact("siphon");
+        if (restored > 0) {
+          buffVignette.heal();
+          viewModel?.onBuffEvent?.("heal");
+          weaponAudio.playBuffImpact("siphon");
+        }
       }
       siphonSources.length = 0;
       pendingKillHeal = 0;
@@ -1825,7 +1921,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       if (roundEndScreen.root.hidden && roundEndElapsedS >= 0.5) {
         roundEndScreen.show(waveElapsedS, game.getWaveNumber(), {
           ...runStats.wave,
-          totalEnemies: gameplayTuning.waves.enemiesPerWave,
+          totalEnemies: getWaveEnemyCount(game.getWaveNumber()),
         });
       }
       const countdown = game.getWaveCountdownS() ?? 0;
@@ -1854,7 +1950,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const overviewCamera = game.camera.position.y > OVERVIEW_VIEWMODEL_DISABLE_HEIGHT_M;
     viewModelVisible = Boolean(viewModelEnabled && viewModel && !overviewCamera);
     crosshair.classList.toggle("precise", game.hasFirstShotAccuracy());
-    scoreHud.setWave(game.getWaveNumber(), Math.max(0, gameplayTuning.waves.enemiesPerWave - runStats.wave.kills));
+    scoreHud.setWave(game.getWaveNumber(), game.getRemainingEnemies());
     crosshair.style.display = overviewCamera ? "none" : "block";
     ammoHud.setVisible(!overviewCamera);
     healthHud.setVisible(!overviewCamera);
@@ -1865,6 +1961,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       healthHud.update({
         health: currentHealth,
         maxHealth: gameplayTuning.player.economy.maxHealth,
+        overhealCap: gameplayTuning.buffs.vampireMaxHealth,
         overshield: game.getOvershield(),
       }, dt);
       mobileFlashUpdate?.(dt, currentHealth, ammoSnap.mag);
@@ -1873,22 +1970,53 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // ── Buff system per-frame update ──────────────────────────────────────────
     // simDt: buff durations are gameplay state and must not burn down while paused.
     buffManager.update(simDt, playerPosition);
+    const slow = buffManager.isBuffActive("bullet_time");
+    if (slow || timeDilation > 0) {
+      timeDilation = reducedMotion.matches ? Number(slow)
+        : Math.max(0, Math.min(1, timeDilation + simDt * (slow ? 5 : -4)));
+      renderer.setTimeDilation(timeDilation);
+    }
+    const nearby = slow && !!projectiles?.active.some(round => round.position.distanceToSquared(game.camera.position) < 2.5 ** 2);
+    if (nearby && !nearSlowRound) buffVignette.nearPass();
+    nearSlowRound = nearby;
+    const lock = buffManager.isBuffActive("aimbot") ? game.getTrackedHead() : null;
+    const acquired = !!lock && (!lockVisible || lastLock.distanceToSquared(lock) > .64);
+    buffVignette.lock(!!lock, acquired);
+    if (lock) {
+      if (acquired) buffImpactFx.lock(lock);
+      lastLock.copy(lock);
+    }
+    lockVisible = !!lock;
     // Iron Skin lasts until broken: once damage empties the shield, end it.
     if (buffManager.isBuffActive("health_boost") && game.getOvershield() <= 0) {
       buffManager.consumeBuff("health_boost");
     }
     const activeBuffs = buffManager.getActiveBuffs();
-    if (timerExtension > 0) weaponAudio.playBuffImpact("extend");
-    buffTextHud.update(activeBuffs, game.getOvershield(), simDt, timerExtension);
+    if (timerExtension > 0) {
+      const kills = buffManager.getBerserkerKills();
+      buffVignette.extend(kills);
+      weaponAudio.playBuffImpact("extend", kills);
+    }
+    const shield = game.getOvershield();
+    const maxHp = gameplayTuning.player.economy.maxHealth;
+    const buffState = activeBuffs.length ? {
+      rpm: game.getBloodlustRpm(), rushS: game.getRushRemainingS(),
+      steady: game.getSteadyFireProgress(), berserkerKills: buffManager.getBerserkerKills(),
+      strafe: playerGait.rightMps / Math.max(1, playerGait.speedMps),
+      shield: shield / gameplayTuning.buffs.shieldHealth,
+      bonusHp: Math.max(0, currentHealth - maxHp) / (gameplayTuning.buffs.vampireMaxHealth - maxHp),
+    } : undefined;
+    buffTextHud.update(activeBuffs, shield, simDt, timerExtension, buffState);
     timerExtension = 0;
     const rushing = buffManager.isBuffActive("speed_boost") && playerGait.speedMps > 1;
     const audible = simDt > 0 && !game.getIsDead() && !overviewCamera;
     weaponAudio.setBuffMotion(audible && rushing, audible && buffManager.isBuffActive("bullet_time"));
-    buffVignette.update(simDt, rushing);
+    const weaponAmmo = game.getAmmoSnapshot();
+    godShield.update(simDt, game.camera.rotation.y, renderFrame);
+    buffVignette.update(simDt, playerGait.speedMps, weaponAmmo.reloading, renderFrame, buffState);
     if (renderFrame && simDt > 0) {
-      const orb = !overviewCamera && !game.getIsDead() ? buffManager.aimedOrb(game.camera, camFwdScratch) : null;
-      if (orb) orbCenter.set(orb.spawnX, orb.spawnY, orb.spawnZ);
-      if (orb && game.canSeePickup(orbCenter, camFwdScratch, game.camera.position.distanceTo(orbCenter))) {
+      const orb = !overviewCamera && !game.getIsDead() && !weaponAmmo.reloading ? visibleAimedOrb() : null;
+      if (orb) {
         // Keep enemy faces and nameplates above the pickup unobstructed.
         orbCenter.y -= .55;
         buffTextHud.focus(orb, simDt, 50 - 50 * orbCenter.project(game.camera).y);
@@ -1896,7 +2024,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         buffTextHud.focus(null, 0);
       }
     }
-    siphon.update(simDt, game.camera, renderFrame);
 
     // ── Timer: pause while dead, round-end showing, or the game is paused ────
     if (game.getIsDead() || roundEndShowing || simulationSuspended) {
@@ -1913,24 +2040,28 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
     // ── Always-on effects ────────────────────────────────────────────────────
     fadeOverlay.update(dt);
-    hitVignette.update(overlaySuspended ? 0 : dt, game.camera.rotation.y);
+    hitVignette.update(overlaySuspended ? 0 : dt, game.camera.rotation.y, renderFrame,
+      game.getOvershield() / gameplayTuning.buffs.shieldHealth);
     deathScreen.update(dt);
     scoreHud.update(dt);
     killFeed.update(dt);
     headshotBanner.update(dt);
     hitMarker.update(dt);
     damageNumbers.update(dt);
-    bulletHoles?.update(visualDt);
+    bulletHoles?.update(debrisDt);
 
     if (viewModel) {
       viewModel.setFrameInput(playerGait.speedMps, grounded, swayMouseDeltaX, swayMouseDeltaY,
         playerGait.rightMps, playerGait.forwardMps, game.getPlayerVelocity().y);
-      viewModel.setAmmoState?.(game.getAmmoSnapshot());
-      viewModel.setBloodlust?.(buffManager.isBuffActive("rapid_fire"));
+      viewModel.setAmmoState?.(weaponAmmo);
+      // Finish the last kill's hand reactions during intermission. Buff time,
+      // streak progress and overheal still use the simulation clock.
+      viewModel.setBuffGlow?.(buffVignette.dominantType, buffVignette.glowPulse, visualDt);
       viewModel.setWorldLighting?.(game.sampleViewModelLighting(viewModelLighting));
       swayMouseDeltaX = 0;
       swayMouseDeltaY = 0;
       viewModel.updateFromMainCamera(game.camera, visualDt);
+      buffTransfer?.update(visualDt, game.camera);
       const flash = viewModel.getMuzzleFlash?.(muzzleWorldOffset) ?? 0;
       muzzleWorldLight.intensity = flash * 10;
       if (flash > 0) muzzleWorldLight.position.copy(game.camera.position).add(muzzleWorldOffset);
@@ -1942,6 +2073,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       game.setWeaponDebugSnapshot(false, -1, 180);
     }
 
+    siphon.update(visualDt, game.camera, renderFrame, viewModelVisible ? viewModel : null);
     if (renderFrame) {
       renderFrameNow();
       // Count submitted live frames, including any missed refreshes between

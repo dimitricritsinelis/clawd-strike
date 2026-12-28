@@ -33,6 +33,24 @@ function runDropSequence(seed: number, killCount: number): BuffDropResult[] {
   ));
 }
 
+test("two pickups in the same frame retain both effects across pause and expire once each", () => {
+  const { manager, activations, expiries } = makeManager();
+  manager.debugSetOrbCount(2, PLAYER_POSITION, new Vector3(0, 0, -1));
+  assert.equal(manager.collectOrbAtIndex(0), "speed_boost");
+  assert.equal(manager.collectOrbAtIndex(0), "rapid_fire");
+  assert.equal(manager.collectOrbAtIndex(0), null);
+  const active = manager.getActiveBuffs();
+  assert.deepEqual(active.map(buff => buff.type), ["speed_boost", "rapid_fire"]);
+  for (let i = 0; i < 120; i++) manager.update(0, PLAYER_POSITION);
+  assert.deepEqual(manager.getActiveBuffs(), active);
+  assert.deepEqual(activations, ["speed_boost", "rapid_fire"]);
+  assert.deepEqual(expiries, []);
+  manager.update(active[0]!.durationS, PLAYER_POSITION);
+  assert.deepEqual(expiries, activations);
+  assert.deepEqual(manager.getActiveBuffs(), []);
+  manager.dispose();
+});
+
 test("identifying a pickup follows the shooting ray without collecting it", () => {
   const { manager, activations } = makeManager();
   const camera = new PerspectiveCamera(65, 1, .1, 100);
@@ -138,11 +156,32 @@ test("drop outcomes and buff choices are deterministic for a run seed", () => {
   );
 });
 
-test("a seventh consecutive would-be miss is converted into a guaranteed drop", () => {
-  // Seed 2's first seven tagged drop-roll values are all >= 0.15. The first
-  // six therefore miss and the seventh proves the dry-streak safeguard, which
-  // is what guarantees at least one drop inside every 10-kill wave.
+test("the first regular orb is offensive by kill three, without granting it automatically", () => {
+  const offered = new Set<BuffType>();
+  const firstKills = new Set<number>();
+  for (let seed = 1; seed <= 128; seed++) {
+    const { manager, activations } = makeManager(seed);
+    const first = Array.from({ length: 3 }, (_, i) => manager.onEnemyDeath(i, DROP_POSITION));
+    const index = first.findIndex(result => result.dropped);
+    const drop = first[index];
+    if (!drop?.dropped) assert.fail("opening wave missed the guaranteed drop");
+    offered.add(drop.type);
+    firstKills.add(index + 1);
+    assert.equal(manager.getWaveCarryoverSnapshot().pendingOrbCount, first.filter(r => r.dropped).length);
+    assert.deepEqual(activations, []);
+  }
+  assert.deepEqual(firstKills, new Set([1, 2, 3]));
+  assert.deepEqual(offered, new Set(["rapid_fire", "chain_lightning", "explosive_rounds"]));
+});
+
+test("after the opening drop the seventh consecutive miss still drops one orb, even across waves", () => {
+  // Seed 2 rolls ten misses. Kill three forces the opening orb. Kill ten
+  // must use the regular six-miss safeguard, even if the wave changes.
   const { manager } = makeManager(2);
+  const opening = [0, 1, 2].map(i => manager.onEnemyDeath(i, DROP_POSITION));
+  assert.deepEqual(opening.map(r => r.dropped), [false, false, true]);
+  assert.equal(opening[2]!.forcedByPity, true);
+  manager.onNewWave();
   const maxMisses = getGameplayTuning("desktop-human").buffs.pity.maxConsecutiveMisses;
   assert.equal(maxMisses, 6);
   const results = Array.from({ length: (maxMisses ?? 0) + 1 }, (_, enemyIndex) => (
@@ -157,7 +196,7 @@ test("a seventh consecutive would-be miss is converted into a guaranteed drop", 
   assert.equal(forced.dropped, true);
   if (!forced.dropped) assert.fail("the seventh kill should have dropped a buff");
   assert.equal(forced.forcedByPity, true);
-  assert.equal(manager.getWaveCarryoverSnapshot().pendingOrbCount, 1);
+  assert.equal(manager.getWaveCarryoverSnapshot().pendingOrbCount, 2);
 });
 
 test("drop variety excludes both of the two most recent buff types", () => {
@@ -174,7 +213,7 @@ test("drop variety excludes both of the two most recent buff types", () => {
 });
 
 test("restarting clears pending orbs and restores the seeded drop sequence", () => {
-  // Seed 2 misses six times, so the seventh kill forces a drop.
+  // The first three rolls miss, so the opening orb is forced.
   const { manager } = makeManager(2);
   const initial = Array.from({ length: 7 }, (_, enemyIndex) => (
     manager.onEnemyDeath(enemyIndex, DROP_POSITION)
@@ -236,6 +275,29 @@ test("active buffs and dropped-orb state carry across a wave boundary", () => {
   assert.deepEqual(manager.getWaveCarryoverSnapshot(), before);
 });
 
+test("a new wave lifts only short active timers to six seconds and preserves Berserker progress", () => {
+  const { manager, activations, expiries } = makeManager(2);
+  manager.debugActivateBuff("one_tap");
+  manager.update(4, PLAYER_POSITION);
+  manager.debugActivateBuff("god_mode");
+  manager.debugActivateBuff("berserker");
+  manager.debugActivateBuff("health_boost");
+  manager.onEnemyDeath(0, DROP_POSITION);
+  manager.update(9, PLAYER_POSITION);
+  manager.debugActivateBuff("rapid_fire");
+  manager.update(3, PLAYER_POSITION);
+  const remaining = () => manager.getActiveBuffs().map(b => [b.type, b.remainingS]);
+  assert.deepEqual(expiries, ["one_tap"]);
+  assert.deepEqual(remaining(), [["god_mode", 2], ["berserker", 2], ["health_boost", 0], ["rapid_fire", 9]]);
+
+  manager.onNewWave();
+  assert.deepEqual(remaining(), [["god_mode", 6], ["berserker", 6], ["health_boost", 0], ["rapid_fire", 9]]);
+  assert.equal(manager.getBerserkerKills(), 1);
+  assert.deepEqual(activations, ["one_tap", "god_mode", "berserker", "health_boost", "rapid_fire"]);
+  manager.update(6, PLAYER_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["rapid_fire", 3]]);
+});
+
 test("a final drop remains on the ground until the player walks over it", () => {
   const { manager, activations } = makeManager(18);
   const drop = manager.onEnemyDeath(9, DROP_POSITION);
@@ -280,7 +342,15 @@ test("collected effects can stack and expire independently", () => {
   }
   assert.deepEqual(activations, BUFF_TYPES);
   assert.equal(manager.getActiveBuffs().length, BUFF_TYPES.length);
-  manager.update(10, PLAYER_POSITION);
+  for (const buff of manager.getActiveBuffs()) {
+    if (buff.type !== "health_boost") {
+      assert.equal(buff.durationS, 12);
+      assert.equal(buff.remainingS, 12);
+    }
+  }
+  manager.update(11.5, PLAYER_POSITION);
+  assert.deepEqual(expiries, []);
+  manager.update(.5, PLAYER_POSITION);
   assert.deepEqual(expiries.sort(), BUFF_TYPES.filter(type => type !== "health_boost").sort());
   assert.deepEqual(manager.getActiveBuffs().map(buff => buff.type), ["health_boost"]);
 });
@@ -319,16 +389,17 @@ test("all profiles use the same drop sequence without automatic activations", ()
   for (const profileId of profileIds) {
     const tuning = getGameplayTuning(profileId).buffs;
     const manager = new BuffManager(new Scene(), { seed: 2, tuning });
-    const resultCount = (tuning.pity.maxConsecutiveMisses ?? 0) + 1;
+    const resultCount = tuning.openingDrop.byKill + (tuning.pity.maxConsecutiveMisses ?? 0) + 1;
     const results = Array.from({ length: resultCount }, (_, enemyIndex) => (
       manager.onEnemyDeath(enemyIndex, DROP_POSITION)
     ));
 
     assert.equal(tuning, baselineTuning);
-    assert.equal(results.at(-1)?.dropped, true, `${profileId} must retain pity protection`);
+    assert.equal(results[2]?.forcedByPity, true);
+    assert.equal(results.at(-1)?.forcedByPity, true, `${profileId} must retain pity protection`);
     manager.onNewWave();
     manager.update(0.1, PLAYER_POSITION);
-    assert.equal(manager.getWaveCarryoverSnapshot().orbCount, 1);
+    assert.equal(manager.getWaveCarryoverSnapshot().orbCount, 2);
     assert.deepEqual(manager.getActiveBuffs(), []);
 
     baselineResults ??= results;
@@ -358,21 +429,77 @@ test("live retries reset the drop history without looping the same pickups", t =
 test("Berserker extends itself and all live timers per kill without refilling shields or cutting off bonus time", () => {
   const { manager, activations } = makeManager(2);
   manager.debugActivateBuff("vampire");
-  manager.update(10, PLAYER_POSITION);
+  manager.update(12, PLAYER_POSITION);
   manager.debugActivateBuff("health_boost");
   manager.debugActivateBuff("bullet_time");
   manager.update(3, PLAYER_POSITION);
   manager.debugActivateBuff("berserker");
   for (let i = 0; i < 3; i++) manager.onEnemyDeath(i, DROP_POSITION);
   const remaining = () => manager.getActiveBuffs().map(b => [b.type, b.remainingS]);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 13], ["berserker", 16]]);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 15], ["berserker", 18]]);
   assert.deepEqual(activations, ["vampire", "health_boost", "bullet_time", "berserker"]);
   manager.debugActivateBuff("bullet_time");
   manager.onNewWave();
   manager.update(0, PLAYER_POSITION);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 13], ["berserker", 16]]);
-  manager.update(16, PLAYER_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 15], ["berserker", 18]]);
+  manager.update(18, PLAYER_POSITION);
   manager.debugActivateBuff("aimbot");
   manager.onEnemyDeath(3, DROP_POSITION);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["aimbot", 10]]);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["aimbot", 12]]);
+});
+
+test("Berserker flies one missing offensive orb to the player after three kills per pickup", () => {
+  const { manager } = makeManager(52);
+  const control = makeManager(52).manager;
+  const bonus: BuffType[] = [];
+  manager.setOnBuffActivated((type, _context, orb) => {
+    if (!orb?.berserkerBonus) return;
+    assert.deepEqual(orb.getPosition(), { ...DROP_POSITION, y: 1 });
+    bonus.push(type);
+  });
+  manager.debugActivateBuff("rapid_fire");
+  manager.debugActivateBuff("explosive_rounds");
+  manager.debugActivateBuff("berserker");
+  for (let i = 0; i < 9; i++) {
+    assert.deepEqual(manager.onEnemyDeath(i, DROP_POSITION), control.onEnemyDeath(i, DROP_POSITION));
+    if (i === 1) {
+      manager.onNewWave();
+      manager.reapplyActiveBuffEffects();
+    }
+    manager.update(0, PLAYER_POSITION);
+    if (i === 2) assert.equal(bonus.length, 0);
+    manager.update(.016, PLAYER_POSITION);
+    control.update(.016, PLAYER_POSITION);
+    assert.equal(manager.getPerfSnapshot().orbCount, control.getPerfSnapshot().orbCount);
+    assert.equal(bonus.length, i < 2 ? 0 : 1);
+  }
+  assert.deepEqual(bonus, ["chain_lightning"]);
+  assert.equal(manager.getBerserkerKills(), 9);
+  manager.debugActivateBuff("berserker");
+  assert.equal(manager.getBerserkerKills(), 0);
+  for (let i = 0; i < 5; i++) manager.onEnemyDeath(i, DROP_POSITION);
+  manager.update(.016, PLAYER_POSITION);
+  assert.equal(bonus.length, 2);
+  manager.clearAllBuffs();
+  manager.resetWaveProgress();
+  assert.equal(manager.getBerserkerKills(), 0);
+});
+
+test("Berserker expires and retries without leaking partial or pending bonus progress", () => {
+  const { manager } = makeManager();
+  manager.debugActivateBuff("berserker");
+  manager.onEnemyDeath(1, DROP_POSITION);
+  manager.onEnemyDeath(2, DROP_POSITION);
+  manager.update(17, PLAYER_POSITION);
+  assert.equal(manager.getBerserkerKills(), 0);
+  manager.debugActivateBuff("berserker");
+  manager.onEnemyDeath(1, DROP_POSITION);
+  manager.update(.01, PLAYER_POSITION);
+  assert.deepEqual(manager.getActiveBuffs().map(b => b.type), ["berserker"]);
+  manager.onEnemyDeath(2, DROP_POSITION);
+  manager.onEnemyDeath(3, DROP_POSITION);
+  manager.clearAllBuffs();
+  manager.resetWaveProgress();
+  manager.update(.01, PLAYER_POSITION);
+  assert.deepEqual(manager.getWaveCarryoverSnapshot(), { activeBuffs: [], orbCount: 0, pendingOrbCount: 0 });
 });

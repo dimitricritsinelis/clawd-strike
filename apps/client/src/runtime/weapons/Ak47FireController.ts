@@ -96,6 +96,9 @@ const WORLD_RIGHT = new Vector3(1, 0, 0);
 
 export type Ak47ShotEvent = {
   hit: boolean;
+  aimLocked?: boolean;
+  /** Share the round's handling with camera punch and the animated rifle. */
+  recoilScale?: number;
   /**
    * The direction the bullet actually travelled, including spread and bloom.
    * Consumers that re-raycast the shot (enemy hit registration, buff orbs)
@@ -158,6 +161,8 @@ export type Ak47FireUpdateInput = {
   shotBudget?: number;
   origin: Vector3;
   forward: Vector3;
+  /** May realign forward before each actual round, including buffered and catch-up shots. */
+  aimBeforeShot?: ((forward: Vector3) => "head" | "pickup" | null) | undefined;
   grounded: boolean;
   speedMps: number;
   world: WorldColliders;
@@ -166,6 +171,8 @@ export type Ak47FireUpdateInput = {
 export type Ak47FireUpdateResult = {
   recoilPitchRad: number;
   recoilYawRad: number;
+  /** Rounds contributing to view punch since the last lock in this frame. */
+  recoilShots: number;
   shotsFired: number;
   shotIndex: number;
   spreadDeg: number;
@@ -185,10 +192,7 @@ export type Ak47FireUpdateResult = {
   burstLength: number;
 };
 
-type ShotFrameInfo = {
-  lateS: number;
-  shotsThisFrame: number;
-};
+type ShotRecoil = { pitchRad: number; yawRad: number; locked: boolean };
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -203,7 +207,6 @@ export class Ak47FireController {
   private readonly basisRight = new Vector3();
   private readonly basisUp = new Vector3();
   private readonly shotDirection = new Vector3();
-  private readonly shotFrameInfo: ShotFrameInfo = { lateS: 0, shotsThisFrame: 0 };
 
   private readonly raycastHit: RaycastAabbHit = {
     distance: 0,
@@ -214,6 +217,9 @@ export class Ak47FireController {
   };
 
   private fireIntervalS = DEFAULT_FIRE_INTERVAL_S;
+  private recoilScale = 1;
+  private steadyFireS = 0;
+  private heldFireS = 0;
   private fireHeldLastFrame = false;
   /** Remaining cooldown until the next round may fire (negative when it is overdue). */
   private timeUntilNextShotS = 0;
@@ -239,8 +245,24 @@ export class Ak47FireController {
     this.recoilRng = new DeterministicRng(deriveSubSeed(rootSeed, "recoil"));
   }
 
-  setFireIntervalS(interval: number): void {
-    this.fireIntervalS = Math.max(0.02, interval);
+  setFireIntervalS(interval: number, recoilScale = 1): void {
+    const next = Math.max(0.02, interval);
+    // A kill can change cadence inside the shot callback. Measure the
+    // following cooldown from that same round, including any frame lateness.
+    if (this.fireHeldLastFrame || this.bufferedShot) this.timeUntilNextShotS += next - this.fireIntervalS;
+    this.fireIntervalS = next;
+    this.recoilScale = recoilScale;
+  }
+
+  setSteadyFireDuration(seconds: number): void {
+    this.steadyFireS = seconds;
+    if (!seconds) this.heldFireS = 0;
+  }
+
+  steadyFireProgress(lateS = 0): number {
+    if (!this.steadyFireS) return 0;
+    const age = this.heldFireS - lateS;
+    return age >= this.steadyFireS - FIRE_TIME_EPSILON_S ? 1 : Math.max(0, age / this.steadyFireS);
   }
 
   /** A tap already released between frames must never create a buffered round. */
@@ -249,8 +271,10 @@ export class Ak47FireController {
       && this.timeSinceLastShotS >= this.fireIntervalS - FIRE_TIME_EPSILON_S;
   }
 
-  reset(): void {
+  reset(carrySteadyFire = false): void {
     this.fireIntervalS = DEFAULT_FIRE_INTERVAL_S;
+    this.recoilScale = 1;
+    if (!carrySteadyFire) this.setSteadyFireDuration(0);
     this.spreadRng.reset();
     this.recoilRng.reset();
     this.clearTriggerState();
@@ -272,9 +296,14 @@ export class Ak47FireController {
       input.shotBudget === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Math.floor(input.shotBudget));
 
     this.timeSinceLastShotS += deltaSeconds;
+    // A suspended simulation may drop the trigger to prevent a buffered
+    // shot. Only live input can spend or break a continuous firing streak.
+    if (!input.fireHeld) this.heldFireS = 0;
+    else if (this.fireHeldLastFrame && this.steadyFireS) this.heldFireS += deltaSeconds;
 
     let recoilPitchRad = 0;
     let recoilYawRad = 0;
+    let recoilShots = 0;
     let shotsFired = 0;
     let triggerReleased = false;
 
@@ -299,6 +328,7 @@ export class Ak47FireController {
       if (bufferedShotDue) {
         this.bufferedShot = false;
         const recoil = this.fireDueShot(input, 1, onShot);
+        if (!recoil.locked) recoilShots = 1;
         recoilPitchRad += recoil.pitchRad;
         recoilYawRad += recoil.yawRad;
         shotsFired = 1;
@@ -310,7 +340,7 @@ export class Ak47FireController {
 
       this.debugSpreadDeg = this.computeSpreadDeg(input.grounded, input.speedMps);
 
-      return this.buildResult(recoilPitchRad, recoilYawRad, shotsFired, triggerReleased);
+      return this.buildResult(recoilPitchRad, recoilYawRad, recoilShots, shotsFired, triggerReleased);
     }
 
     if (!this.fireHeldLastFrame) {
@@ -331,28 +361,38 @@ export class Ak47FireController {
 
     const shotsThisFrame = this.countDueShots(shotBudget);
     this.recoverBloom(deltaSeconds, shotsThisFrame > 0 ? this.dueShotLateS() : 0);
-    while (shotsFired < shotsThisFrame) {
-      const recoil = this.fireDueShot(input, shotsThisFrame, onShot);
+    while (this.timeUntilNextShotS <= FIRE_TIME_EPSILON_S && shotsFired < MAX_SHOTS_PER_UPDATE && shotsFired < shotBudget) {
+      const recoil = this.fireDueShot(input, shotsThisFrame, onShot, shotsFired);
+      shotsFired += 1;
+      if (recoil.locked) {
+        // End the burst here, even if a slow frame owes more rounds. A new
+        // press still has to wait out this shot's normal cooldown.
+        recoilPitchRad = recoilYawRad = recoilShots = 0;
+        this.fireHeldLastFrame = false;
+        break;
+      }
       recoilPitchRad += recoil.pitchRad;
       recoilYawRad += recoil.yawRad;
-      shotsFired += 1;
+      recoilShots++;
     }
     if (shotsFired > 0) {
       this.bufferedShot = false;
     }
 
-    return this.buildResult(recoilPitchRad, recoilYawRad, shotsFired, triggerReleased);
+    return this.buildResult(recoilPitchRad, recoilYawRad, recoilShots, shotsFired, triggerReleased);
   }
 
   private buildResult(
     recoilPitchRad: number,
     recoilYawRad: number,
+    recoilShots: number,
     shotsFired: number,
     triggerReleased: boolean,
   ): Ak47FireUpdateResult {
     return {
       recoilPitchRad,
       recoilYawRad,
+      recoilShots,
       shotsFired,
       shotIndex: this.shotIndex,
       spreadDeg: this.debugSpreadDeg,
@@ -385,30 +425,24 @@ export class Ak47FireController {
     input: Ak47FireUpdateInput,
     shotsThisFrame: number,
     onShot?: (shot: Ak47ShotEvent) => void,
-  ): { pitchRad: number; yawRad: number } {
+    alreadyFired = 0,
+  ): ShotRecoil {
     const lateS = this.dueShotLateS();
     this.timeUntilNextShotS += this.fireIntervalS;
-    this.shotFrameInfo.lateS = lateS;
-    this.shotFrameInfo.shotsThisFrame = shotsThisFrame;
-    return this.fireSingleShot(input, this.shotFrameInfo, onShot);
-  }
-
-  private fireSingleShot(
-    input: Ak47FireUpdateInput,
-    frame: Readonly<ShotFrameInfo>,
-    onShot?: (shot: Ak47ShotEvent) => void,
-  ): { pitchRad: number; yawRad: number } {
     const isFirstShot = this.isFirstShotReady();
     const burstIndex = this.burstShotCount;
 
-    this.debugSpreadDeg = this.computeSpreadDeg(input.grounded, input.speedMps);
+    const aim = input.aimBeforeShot?.(input.forward);
+    const unsteady = 1 - this.steadyFireProgress(lateS);
+    const recoilScale = unsteady * this.recoilScale;
+    this.debugSpreadDeg = aim ? 0 : this.computeSpreadDeg(input.grounded, input.speedMps) * unsteady;
     this.sampleSpreadDirection(input.forward, this.debugSpreadDeg, this.shotDirection);
 
     const hit = raycastFirstHit(input.world, input.origin, this.shotDirection, this.maxRangeM, this.raycastHit);
 
     // Measured from the round's ideal cadence time so tap-fire keeps the same
     // average rate as held fire instead of drifting a frame late per click.
-    this.timeSinceLastShotS = frame.lateS;
+    this.timeSinceLastShotS = lateS;
 
     const patternIndex = this.shotIndex % AK47_RECOIL_VERTICAL_PATTERN_DEG.length;
     const basePitchDeg = AK47_RECOIL_VERTICAL_PATTERN_DEG[patternIndex]!;
@@ -423,6 +457,13 @@ export class Ak47FireController {
     let yawDeg =
       baseYawDeg +
       this.recoilRng.range(-RECOIL_HORIZONTAL_JITTER_DEG, RECOIL_HORIZONTAL_JITTER_DEG);
+
+    // Consume the same seeded samples but never bank a locked round's kick.
+    if (aim === "head" || !recoilScale) pitchDeg = yawDeg = 0;
+    else {
+      pitchDeg *= recoilScale;
+      yawDeg *= recoilScale;
+    }
 
     const nextPitchDeg = this.accumulatedPitchDeg + pitchDeg;
     if (nextPitchDeg > RECOIL_MAX_ACCUM_PITCH_DEG) {
@@ -453,10 +494,12 @@ export class Ak47FireController {
         z: this.shotDirection.z,
       };
       const feel = {
+        aimLocked: aim === "head",
+        recoilScale,
         isFirstShot,
         burstIndex,
-        lateS: frame.lateS,
-        shotsThisFrame: frame.shotsThisFrame,
+        lateS,
+        shotsThisFrame: aim === "head" ? alreadyFired + 1 : Math.max(alreadyFired + 1, shotsThisFrame),
         patternYawDeg: yawDeg,
       };
       if (hit) {
@@ -485,6 +528,7 @@ export class Ak47FireController {
     }
 
     return {
+      locked: aim === "head",
       pitchRad: pitchDeg * DEG_TO_RAD,
       yawRad: yawDeg * DEG_TO_RAD,
     };

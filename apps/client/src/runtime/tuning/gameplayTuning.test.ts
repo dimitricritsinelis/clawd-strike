@@ -87,7 +87,7 @@ test("registry, profiles, nested records, and tuples are immutable", () => {
       .intermissionDurationS = 0;
   }, TypeError);
   assert.equal(DESKTOP_HUMAN_GAMEPLAY_TUNING.enemy.combat.reactionTimeSByTier[0], 0.8);
-  assert.equal(DESKTOP_HUMAN_GAMEPLAY_TUNING.flow.intermissionDurationS, 5);
+  assert.equal(DESKTOP_HUMAN_GAMEPLAY_TUNING.flow.intermissionDurationS, 3);
 });
 
 test("canonical shared baseline encodes the approved progressive difficulty", () => {
@@ -121,8 +121,9 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.deepEqual(tuning.enemy.combat.movingSpreadMultiplierByTier, [1.7, 1.6, 1.5, 1.4, 1.3, 1.2]);
   assert.deepEqual(tuning.enemy.combat.postMovementSettleSByTier, [0.3, 0.25, 0.2, 0, 0, 0]);
   assert.equal(tuning.enemy.movement.formationSpacingM, 1.45);
-  assert.deepEqual(tuning.enemy.movement.strafeAmplitudeMByTier, [0.5, 0.65, 0.8, 0.95, 1.1, 1.25]);
-  assert.deepEqual(tuning.enemy.movement.strafeSpeedMpsByTier, [1.2, 1.5, 1.9, 2.3, 2.7, 3.0]);
+  assert.deepEqual(tuning.enemy.movement.strafeAmplitudeMByTier, [0.375, 0.4875, 0.8, 0.95, 1.1, 1.25]);
+  assert.deepEqual(tuning.enemy.movement.strafeSpeedMpsByTier, [0.9, 1.125, 1.9, 2.3, 2.7, 3.0]);
+  assert.deepEqual(tuning.enemy.movement.defensiveHesitationSByTier, [0.4, 0.4, 0, 0, 0, 0]);
   assert.deepEqual(tuning.enemy.movement.strafeFlipIntervalSByTier, [1.8, 1.5, 1.2, 1.0, 0.85, 0.7]);
 
   assert.equal(tuning.enemy.perception.visionConeDeg, 120);
@@ -147,6 +148,7 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
     resetOvershieldEachWave: false,
   });
   assert.equal(tuning.buffs.dropChancePerKill, 0.15);
+  assert.deepEqual(tuning.buffs.openingDrop, { byKill: 3, types: ["rapid_fire", "explosive_rounds", "chain_lightning"] });
   assert.deepEqual(tuning.buffs.pity, {
     enabled: true,
     maxConsecutiveMisses: 6,
@@ -162,23 +164,34 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
     droppedOrbs: true,
   });
   assert.equal(tuning.buffs.speedMultiplier, 1.2);
-  assert.equal(tuning.buffs.rapidFireIntervalS, 0.08);
+  assert.equal(tuning.buffs.rushKillMultiplier, 2);
+  assert.equal(tuning.buffs.rushKillDurationS, 1.5);
+  assert.equal(tuning.buffs.rapidFireIntervalS, 60 / 900);
+  assert.equal(tuning.buffs.rapidFireRpmPerKill, 100);
+  assert.equal(tuning.buffs.rapidFireMaxRpm, 1200);
+  assert.equal(tuning.buffs.steadyFireS, .5);
+  assert.equal(tuning.buffs.vampireMaxHealth, 150);
+  assert.equal(tuning.buffs.overhealDecayPerS, 10);
+  assert.equal(tuning.buffs.enemyTimeScale, .25);
+  assert.equal(tuning.buffs.slowBulletSpeedMps, 10);
+  assert.equal(tuning.buffs.berserkerBonusKills, 3);
   assert.equal(tuning.buffs.rapidReloadSpeedMultiplier, 1.35);
   assert.equal(tuning.buffs.freeReloads, true);
   assert.equal(tuning.buffs.vampireKillHeal, 30);
-  assert.equal(tuning.buffs.chainRadiusM, 8);
+  assert.equal(tuning.buffs.shockDamage, 25);
+  assert.equal(tuning.buffs.chainRadiusM, 14);
   assert.equal(tuning.buffs.chainDamage, 60);
   assert.equal(tuning.buffs.splashRadiusM, 4);
   assert.equal(tuning.buffs.splashDamage, 40);
-  assert.equal(tuning.buffs.enemyTimeScale, 0.4);
   assert.equal(tuning.buffs.killExtensionS, 2);
   assert.equal(tuning.buffs.shieldHealth, 30);
   assert.equal(tuning.buffs.shieldPersistsUntilBroken, true);
-  assert.equal(tuning.buffs.standardDurationS, 10);
+  assert.equal(tuning.buffs.standardDurationS, 12);
+  assert.equal(tuning.buffs.waveStartMinimumS, 6);
   assert.equal(tuning.buffs.orbLifetimeS, 15);
   assert.deepEqual(tuning.flow, {
-    intermissionDurationS: 5,
-    skipAvailableAfterS: 2,
+    intermissionDurationS: 3,
+    skipAvailableAfterS: 1,
     autoAdvance: true,
     showRoundSummary: true,
     freezeSimulationDuringIntermission: true,
@@ -219,10 +232,10 @@ test("shared score validation bounds track the fastest baseline mechanics", () =
   const tunings = Object.values(GAMEPLAY_TUNINGS);
   assert.equal(
     SHARED_CHAMPION_FIRE_INTERVAL_S,
-    Math.min(...tunings.map((tuning) => tuning.buffs.rapidFireIntervalS)),
+    Math.min(...tunings.map((tuning) => 60 / tuning.buffs.rapidFireMaxRpm)),
   );
   for (const tuning of tunings) {
-    assert.equal(tuning.waves.enemiesPerWave, SHARED_CHAMPION_WAVE_ENEMY_COUNT);
+    assert.equal(tuning.waves.maxLiveEnemies, SHARED_CHAMPION_WAVE_ENEMY_COUNT);
   }
 });
 
@@ -246,16 +259,22 @@ test("validation reports unsafe numeric changes", () => {
   const invalid = structuredClone(DESKTOP_HUMAN_GAMEPLAY_TUNING) as unknown as GameplayTuning;
   (invalid.enemy.movement as { formationSpacingM: number }).formationSpacingM = 0;
   (invalid.enemy.combat as unknown as { damagePerHit: number }).damagePerHit = -1;
-  (invalid.waves as unknown as { enemiesPerWave: number }).enemiesPerWave = 11;
+  (invalid.waves as unknown as { maxLiveEnemies: number }).maxLiveEnemies = 11;
+  (invalid.buffs.openingDrop as { byKill: number }).byKill = 0;
+  (invalid.buffs.openingDrop as { types: readonly string[] }).types = ["god_mode"];
   (invalid.buffs as unknown as { dropChancePerKill: number }).dropChancePerKill = 2;
+  (invalid.buffs as { waveStartMinimumS: number }).waveStartMinimumS = 13;
   (invalid.flow as unknown as { skipAvailableAfterS: number }).skipAvailableAfterS = 6;
   (invalid.touch.aimAssist as unknown as { enabled: boolean }).enabled = true;
 
   const errors = validateGameplayTuning(invalid);
   assert.ok(errors.includes("enemy.movement.formationSpacingM must be positive"));
   assert.ok(errors.includes("enemy.combat.damagePerHit must be positive"));
-  assert.ok(errors.includes("waves.enemiesPerWave is structural and must remain 10"));
+  assert.ok(errors.includes("waves.maxLiveEnemies is structural and must remain 10"));
+  assert.ok(errors.includes("buffs.openingDrop.byKill must fall within the first wave"));
+  assert.ok(errors.includes("buffs.openingDrop must offer offensive buffs"));
   assert.ok(errors.includes("buffs.dropChancePerKill must be in [0, 1]"));
+  assert.ok(errors.includes("buffs.waveStartMinimumS cannot exceed standardDurationS"));
   assert.ok(errors.includes("flow.skipAvailableAfterS must be within the intermission"));
   assert.ok(errors.includes("touch.aimAssist.enabled is unsupported by the runtime"));
   assert.equal(Object.isFrozen(errors), true);

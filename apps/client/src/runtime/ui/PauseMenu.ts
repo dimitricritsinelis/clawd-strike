@@ -1,33 +1,33 @@
-import { formatSharedChampionMode, formatSharedChampionScore, type SharedChampionSnapshot } from "../../../../shared/highScore";
+import { formatSharedChampionMode, formatSharedChampionScore, getWaveEnemyCount, type SharedChampionSnapshot } from "../../../../shared/highScore";
 import { BUFF_DEFINITIONS, BUFF_TYPES, type BuffType } from "../buffs/BuffTypes";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 import { createBuffDisplayCopy } from "./BuffDisplayCopy";
 import { element, icon, menuButton, menuHeader } from "./menuElements";
 
 function addHowToPlay(panel: HTMLElement, tuning: GameplayTuning): void {
-  const copy = createBuffDisplayCopy(tuning);
-  const table = element("table");
-  const headings = table.createTHead().insertRow();
-  for (const label of ["Buff", "Effect", "Duration"]) {
-    const header = element("th", "", label);
-    header.scope = "col";
-    headings.append(header);
-  }
-  const body = table.createTBody();
-  for (const type of BUFF_TYPES) {
-    const row = body.insertRow();
-    const name = element("th", "", BUFF_DEFINITIONS[type].name);
-    name.scope = "row";
-    row.append(name);
-    row.insertCell().textContent = copy.detailedEffects[type];
-    row.insertCell().textContent = copy.durationLabels[type];
-  }
   panel.append(
-    element("p", "", `Eliminate all ${tuning.waves.enemiesPerWave} enemies to clear a wave. Headshot kills score double.`),
+    element("p", "", `Clear ${getWaveEnemyCount(1)} enemies in waves 1 and 2, ${getWaveEnemyCount(3)} in waves 3 and 4, then ${getWaveEnemyCount(5)} from wave 5. The count includes reinforcements. Headshot kills score double.`),
     element("h3", "", "Buffs"),
-    element("p", "", "Walk over a dropped orb or shoot it to collect the buff."),
-    table,
+    element("p", "", `An offensive orb drops within your first ${tuning.buffs.openingDrop.byKill} kills. Shoot it or walk over it to collect the buff. Different buffs stack. Open Buffs in the pause menu to see every effect.`),
   );
+}
+
+function addBuffGuide(panel: HTMLElement, tuning: GameplayTuning): void {
+  const copy = createBuffDisplayCopy(tuning);
+  const grid = element("ul", "buff-grid");
+  for (const type of BUFF_TYPES) {
+    const { name, vignetteColor } = BUFF_DEFINITIONS[type];
+    const card = element("li");
+    card.style.setProperty("--buff-color", `rgb(${vignetteColor})`);
+    card.title = copy.detailedEffects[type];
+    card.append(
+      element("h3", "", name),
+      element("span", "", copy.durationLabels[type]),
+      element("small", "", copy.compactEffects[type]),
+    );
+    grid.append(card);
+  }
+  panel.append(element("p", "", "Shoot an orb or walk over it to collect its buff. Different buffs stack."), grid);
 }
 
 function addControls(panel: HTMLElement, mobile: boolean): void {
@@ -67,7 +67,7 @@ function addBuffPicker(panel: HTMLElement, tuning: GameplayTuning, mobile: boole
   label.prepend(stack);
   const actions = element("div", "buff-test-actions");
   actions.append(label, menuButton("Clear all", "", () => apply(null, false)));
-  const grid = element("div", "buff-test-grid");
+  const grid = element("div", "buff-grid");
   for (const type of BUFF_TYPES) {
     const { name, vignetteColor } = BUFF_DEFINITIONS[type];
     const button = menuButton(name, "", () => apply(type, stack.checked));
@@ -132,6 +132,7 @@ export class PauseMenu {
       });
     }
     link("How to play", "book", "guide", panel => addHowToPlay(panel, tuning));
+    link("Buffs", "star", "buffs", panel => addBuffGuide(panel, tuning));
     link("Controls", "controls", "controls", panel => {
       if (!mobile) this.addMouseControl(panel);
       addControls(panel, mobile);

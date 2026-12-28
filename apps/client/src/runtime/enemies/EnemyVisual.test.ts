@@ -69,6 +69,23 @@ function worldUp(object: Object3D): Vector3 {
   return new Vector3(0, 1, 0).applyQuaternion(object.getWorldQuaternion(new Quaternion()));
 }
 
+test("each shot samples the waist once, independent of travel, the fall and slot reuse", () => {
+  const { visual } = createVisual();
+  visual.update(1, 0, -10, 0, true);
+  const first = visual.waistAtImpact();
+  visual.update(2, .5, -10, 0, true);
+  const second = visual.waistAtImpact();
+  assert.deepEqual(first.toArray(), [1, .6, -10]);
+  assert.deepEqual(second.toArray(), [2, 1.1, -10]);
+  visual.startDeathFade();
+  visual.updateDeathFade(.3);
+  assert.ok(visual.waistAtImpact().y < second.y);
+  visual.reset();
+  visual.update(-4, 0, -12, 0, true);
+  assert.equal(visual.waistAtImpact().x, -4);
+  assert.deepEqual(second.toArray(), [2, 1.1, -10]);
+});
+
 test("a point-blank pass hides the hood interior without moving the model or losing a death transition", () => {
   const { visual, root, bodyMat } = createVisual();
   const approach = (distance: number) => visual.update(3, 1, 8, 0, true, 1 / 60, true, undefined, distance);

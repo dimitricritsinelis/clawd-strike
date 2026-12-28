@@ -1,4 +1,5 @@
 import { Bone, MathUtils, Quaternion, Vector3, type Object3D } from "three";
+import { RaiderLimb } from "./RaiderLimb";
 
 /** Angles are relative to the controller, in radians, positive left and up. */
 export type RaiderPose = {
@@ -27,7 +28,7 @@ export class RaiderPosture {
   private readonly pack: Bone | undefined;
   private readonly mounts: { node: Object3D; position: Vector3; rotation: Quaternion }[] = [];
   private readonly arms: {
-    shoulder: Bone; upper: Bone; elbow: Bone; hand: Bone; side: number;
+    shoulder: Bone; limb: RaiderLimb; side: number;
     position: Vector3; rotation: Quaternion;
   }[] = [];
   private readonly pivot = new Vector3();
@@ -40,15 +41,15 @@ export class RaiderPosture {
   private readonly correction = new Quaternion();
   private readonly weaponTurn = new Quaternion();
   private readonly wrist = new Vector3();
-  private readonly pole = new Vector3();
-  private readonly desiredElbow = new Vector3();
   private ready = 1;
   private yaw = 0;
   private pitch = 0;
   private inverseRange = 0;
-  private previousYaw: number | undefined;
-  private turnRate = 0;
-  private breath = 0;
+  private breath: number | undefined;
+  private waistTurn = 0;
+  private counterTurn = 0;
+  private absorbStep = 0;
+  private lean = 0;
   private packLag = 0;
 
   constructor(model: Object3D, private readonly chest: Bone, private readonly head: Bone | null) {
@@ -66,7 +67,7 @@ export class RaiderPosture {
       if (!(hand instanceof Bone && elbow instanceof Bone && upper instanceof Bone && shoulder instanceof Bone)) continue;
       this.bones.push(shoulder, upper, elbow, hand);
       this.arms.push({
-        shoulder, upper, elbow, hand, side,
+        shoulder, limb: new RaiderLimb(upper, elbow, hand), side,
         position: this.chest.worldToLocal(hand.getWorldPosition(new Vector3())),
         rotation: hand.getWorldQuaternion(new Quaternion()).premultiply(this.inverse),
       });
@@ -82,25 +83,48 @@ export class RaiderPosture {
 
   reset(): void {
     this.ready = 1;
-    this.yaw = this.pitch = this.inverseRange = this.turnRate = this.packLag = 0;
-    this.previousYaw = undefined;
+    this.yaw = this.pitch = this.inverseRange = this.packLag = 0;
+    this.breath = undefined;
+    this.waistTurn = this.counterTurn = this.absorbStep = this.lean = 0;
     this.restoreWeapon();
   }
 
+  /** Distribute the hip turn up the spine. The authored spine cancels
+   * all hip rotation, so restore part of it and counterbalance the load.
+   * Keep the rib cage free to track the target from its new position. */
+  balance(spine: Bone, forward: Vector3, right: Vector3, hipTurn: number, hips: Vector3,
+    shift: Vector3, lean: number, dt: number): void {
+    this.waistTurn += (hipTurn - this.waistTurn) * (1 - Math.exp(-dt * 14));
+    this.counterTurn = clamp((this.waistTurn - hipTurn) * .82, -.062, .062);
+    this.absorbStep = clamp((1.01 - hips.y) * 1.1, -.025, .048);
+    this.lean = clamp(lean, -.115, .115);
+    const bank = clamp(-1.05 * hips.dot(right), -.08, .08);
+    const pitch = clamp(4.5 * shift.dot(forward) + .48 * this.absorbStep, -.13, .12);
+    this.correction.setFromAxisAngle(UP, .33 * this.waistTurn)
+      .premultiply(this.rotation.setFromAxisAngle(forward, bank))
+      .premultiply(this.rotation.setFromAxisAngle(right, pitch));
+    spine.getWorldQuaternion(this.rotation);
+    this.inverse.copy(this.rotation).invert();
+    this.correction.premultiply(this.inverse).multiply(this.rotation);
+    // The chest follows the sustained lean, but absorbs the alternating
+    // hip roll so the sights stay steady over the passing foot.
+    this.direction.copy(forward).applyQuaternion(this.inverse);
+    spine.quaternion.multiply(this.rotation.setFromAxisAngle(this.direction, this.lean)).multiply(this.correction);
+    this.chest.quaternion.premultiply(this.correction.invert());
+    spine.updateWorldMatrix(false, true);
+  }
+
   apply(pose: RaiderPose | undefined, position: Vector3, heading: number, dt: number, run: number, brake: number,
-    shotAge: number, brace: number): void {
+    shotAge: number, brace: number, turnRate: number, moving: number): void {
     if (!this.barrel) return;
     this.restoreWeapon();
     if (!pose && shotAge >= .6) return;
-    if (this.previousYaw === undefined) {
+    if (this.breath === undefined) {
       // Offset each spawn's breathing without using the simulation RNG.
       this.breath = position.x * 1.37 + position.z * .83;
     }
-    const turn = heading - (this.previousYaw ?? heading);
-    this.previousYaw = heading;
-    const rate = clamp(Math.atan2(Math.sin(turn), Math.cos(turn)) / dt, -3, 3);
-    this.turnRate += (rate - this.turnRate) * (1 - Math.exp(-dt * 13));
-    this.packLag += (this.turnRate - this.packLag) * (1 - Math.exp(-dt * 7));
+    turnRate = clamp(turnRate, -3, 3);
+    this.packLag += (turnRate - this.packLag) * (1 - Math.exp(-dt * 7));
     this.breath += dt * (1.84 + run * .94);
     const inhale = Math.sin(this.breath) * (1 - .65 * run);
     const kick = shotAge < .6 ? impulse(shotAge, .032) : 0;
@@ -134,18 +158,26 @@ export class RaiderPosture {
     this.correction.slerp(IDENTITY, pose ? 1 - .98 * this.ready : 1);
     // Walk at low ready. Tuck the stock closer and lower the muzzle
     // further when running, releasing the carry as sight is acquired.
-    const carry = (1 - this.ready) * (.2 + .28 * run);
+    const walk = (1 - this.ready) * (moving - run);
+    const carry = (1 - this.ready) * (.2 + .28 * run) + .062 * walk;
     // Let the shoulders finish the turn. Keep the chest and head upright
     // when the arms lower the muzzle into a running carry.
+    // On the move let the arms carry the rifle across the chest. Keep
+    // the gaze up, and seat the stock again as the sights come up.
+    const jog = (1 - this.ready) * run;
+    const shoulderTurn = this.counterTurn * (1 + .6 * jog) - .021 * turnRate + .065 * jog;
+    const shoulderPitch = -.46 * carry + .085 * jog + .10 * walk + this.absorbStep;
     this.weaponTurn.identity().slerp(this.correction, .23);
     this.correction.slerp(IDENTITY, .23);
     this.correction.premultiply(this.rotation.setFromAxisAngle(this.lateral,
-      -.46 * carry - .034 * brake + .011 * absorb + .007 * inhale));
-    this.correction.premultiply(this.rotation.setFromAxisAngle(UP, -.021 * this.turnRate));
+      shoulderPitch - .034 * brake + .011 * absorb + .007 * inhale));
+    this.correction.premultiply(this.rotation.setFromAxisAngle(UP, shoulderTurn));
     this.rotateWorld(this.chest, this.correction);
     if (this.head) {
-      this.correction.setFromAxisAngle(this.lateral, .38 * carry + .026 * brake - .009 * absorb - .005 * inhale);
-      this.correction.premultiply(this.rotation.setFromAxisAngle(UP, .033 * this.turnRate));
+      this.correction.setFromAxisAngle(this.lateral,
+        -.8 * shoulderPitch + .026 * brake - .009 * absorb - .005 * inhale);
+      this.correction.premultiply(this.rotation.setFromAxisAngle(UP, .012 * turnRate - shoulderTurn));
+      this.correction.premultiply(this.rotation.setFromAxisAngle(this.direction, -.68 * this.lean));
       this.rotateWorld(this.head, this.correction);
     }
     if (this.pack) {
@@ -156,14 +188,16 @@ export class RaiderPosture {
 
     // Express the independent aim and recoil in chest space. Apply that
     // same transform to both gun nodes and the two fixed grip targets.
-    this.weaponTurn.premultiply(this.rotation.setFromAxisAngle(UP, .021 * this.turnRate));
+    this.weaponTurn.premultiply(this.rotation.setFromAxisAngle(UP,
+      -shoulderTurn + jog * (.17 + .55 * this.counterTurn) + .13 * walk));
     this.weaponTurn.premultiply(this.rotation.setFromAxisAngle(this.lateral,
-      -.54 * carry + .037 * kick - .011 * absorb - .005 * inhale));
+      -carry - shoulderPitch + .037 * kick - .011 * absorb - .005 * inhale));
     this.chest.getWorldQuaternion(this.rotation);
     this.inverse.copy(this.rotation).invert();
     this.weaponTurn.premultiply(this.inverse).multiply(this.rotation);
-    const tuck = .032 * run * (1 - this.ready) + .012 * brace;
-    this.offset.copy(this.direction).multiplyScalar(-.018 * kick - tuck).applyQuaternion(this.inverse);
+    const tuck = .032 * jog + .012 * brace;
+    this.offset.copy(this.direction).multiplyScalar(-.018 * kick - tuck)
+      .addScaledVector(UP, -.055 * jog - .067 * walk).applyQuaternion(this.inverse);
     for (const { node, position: rest, rotation } of this.mounts) {
       node.position.copy(rest).applyQuaternion(this.weaponTurn).add(this.offset);
       node.quaternion.multiplyQuaternions(this.weaponTurn, rotation);
@@ -172,10 +206,8 @@ export class RaiderPosture {
       this.wrist.copy(arm.position).applyQuaternion(this.weaponTurn).add(this.offset).applyMatrix4(this.chest.matrixWorld);
       this.correction.setFromAxisAngle(this.lateral, arm.side * (.018 * inhale - .042 * absorb));
       this.rotateWorld(arm.shoulder, this.correction);
-      this.solveArm(arm.upper, arm.elbow, arm.hand, arm.side * (.10 * run + .055 * absorb + .045 * brake + .07 * brace));
-      arm.elbow.getWorldQuaternion(this.inverse).invert();
-      arm.hand.quaternion.copy(this.inverse).multiply(this.chest.getWorldQuaternion(this.rotation))
-        .multiply(this.weaponTurn).multiply(arm.rotation).normalize();
+      this.chest.getWorldQuaternion(this.rotation).multiply(this.weaponTurn).multiply(arm.rotation);
+      arm.limb.solveArm(this.wrist, this.rotation, arm.side * (.10 * run + .055 * absorb + .045 * brake + .07 * brace));
     }
   }
 
@@ -184,26 +216,5 @@ export class RaiderPosture {
     bone.parent!.getWorldQuaternion(this.inverse).invert();
     bone.quaternion.copy(this.inverse).multiply(delta).multiply(this.rotation).normalize();
     bone.updateWorldMatrix(false, true);
-  }
-
-  private solveArm(upper: Bone, elbow: Bone, hand: Bone, swivel: number): void {
-    upper.getWorldPosition(this.pivot);
-    elbow.getWorldPosition(this.pole).sub(this.pivot);
-    this.direction.subVectors(this.wrist, this.pivot);
-    const a = this.pole.length(), b = hand.position.length();
-    const length = clamp(this.direction.length(), Math.abs(a - b) + .0001, a + b - .0001);
-    this.direction.normalize();
-    const along = (a * a - b * b + length * length) / (2 * length);
-    this.aim.copy(this.pole).addScaledVector(this.direction, -this.direction.dot(this.pole)).normalize()
-      .applyAxisAngle(this.direction, swivel);
-    this.desiredElbow.copy(this.direction).multiplyScalar(along)
-      .addScaledVector(this.aim, Math.sqrt(Math.max(0, a * a - along * along)));
-    this.correction.setFromUnitVectors(this.pole.normalize(), this.desiredElbow.normalize());
-    this.rotateWorld(upper, this.correction);
-    elbow.getWorldPosition(this.pivot);
-    hand.getWorldPosition(this.aim).sub(this.pivot).normalize();
-    this.direction.subVectors(this.wrist, this.pivot).normalize();
-    this.correction.setFromUnitVectors(this.aim, this.direction);
-    this.rotateWorld(elbow, this.correction);
   }
 }

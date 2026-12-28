@@ -19,21 +19,24 @@ export function supportSamples(mesh: SkinnedMesh): Samples {
   const joints = geometry.getAttribute("skinIndex");
   const weights = geometry.getAttribute("skinWeight");
   const body = new Map<number, number[]>();
-  const edge = new Map<number, number[]>();
+  const edge = new Map<string, number[]>();
   for (let i = 0; i < position.count; i++) {
     let main = 0;
     for (let k = 1; k < 4; k++) if (weights.getComponent(i, k) > weights.getComponent(i, main)) main = k;
     const joint = joints.getComponent(i, main);
     const name = mesh.skeleton.bones[joint]!.name;
     const y = position.getY(i);
-    const key = joint * 64 + (name.includes("Arm") ? Math.floor(y * 6) : 0);
+    // A sleeve seam or either shoulder of the vest can be lowest mid-roll.
+    const band = name.startsWith("UpperArm") ? Math.floor(position.getX(i) * 20)
+      : name === "Chest" && y >= 1.5 ? Math.sign(position.getX(i)) : 0;
+    const key = joint * 64 + band;
     if (!body.has(key)) body.set(key, []);
     body.get(key)!.push(i);
-    // A ledge can catch the middle of the vest or trouser leg when
-    // both ends are clear. Only use these extra samples on low cover.
-    if (name === "Chest" || name.includes("Thigh")) {
-      const slice = name === "Chest" ? Math.floor(y * 10) * 2 + Number(position.getZ(i) > 0) : Math.floor(y * 6);
-      const section = joint * 64 + slice;
+    // A tread or cover edge can catch the middle of the pack, vest,
+    // trouser leg or fingers even when both ends are clear.
+    if (name === "Chest" || name === "Pack" || name.includes("Thigh") || name.startsWith("Hand")) {
+      const slice = name.includes("Thigh") ? Math.floor(y * 6) : Math.floor(y * 20) * 2 + Number(position.getZ(i) > 0);
+      const section = `${joint}:${slice}:${name === "Chest" && position.getX(i) < 0}`;
       if (!edge.has(section)) edge.set(section, []);
       edge.get(section)!.push(i);
     }
@@ -70,12 +73,12 @@ export class RaiderSupport {
   private readonly bind = new Vector3();
   private readonly delta = new Vector3();
 
-  constructor(model: Object3D, private readonly ground: FallGround, overCover: boolean) {
+  constructor(model: Object3D, private readonly ground: FallGround, nearEdge: boolean) {
     this.skins = ["Raider_High", "Raider_Low"].flatMap(name => {
       const mesh = model.getObjectByName(name);
       if (!(mesh instanceof SkinnedMesh)) return [];
       const samples = supportSamples(mesh);
-      return [{ mesh, samples: overCover ? samples.edge : samples.body }];
+      return [{ mesh, samples: nearEdge ? samples.edge : samples.body }];
     });
   }
 
@@ -107,12 +110,20 @@ export class RaiderSupport {
           const gap = Math.max(x, z);
           const depth = x > z ? (origin.x < b.minX ? point.x - b.minX : b.maxX - point.x)
             : (origin.z < b.minZ ? point.z - b.minZ : b.maxZ - point.z);
-          if (gap < 0 || b.maxY - point.y < depth) {
+          if (gap < 0) {
             delta.y = Math.max(delta.y, b.maxY - point.y);
-          } else if (x > z && depth > Math.abs(delta.x)) {
-            delta.x = origin.x < b.minX ? -depth : depth;
-          } else if (x <= z && depth > Math.abs(delta.z)) {
-            delta.z = origin.z < b.minZ ? -depth : depth;
+            continue;
+          }
+          // At the lip, a point can be equally far inside both planes.
+          // Fade the secondary correction through the corner so crossing
+          // the diagonal cannot switch the whole body between two axes.
+          const rise = b.maxY - point.y;
+          const push = Math.min(depth, Math.max(0, 2 * rise - depth));
+          delta.y = Math.max(delta.y, Math.min(rise, 2 * depth - rise));
+          if (x > z && push > Math.abs(delta.x)) {
+            delta.x = origin.x < b.minX ? -push : push;
+          } else if (x <= z && push > Math.abs(delta.z)) {
+            delta.z = origin.z < b.minZ ? -push : push;
           }
         }
       }

@@ -17,6 +17,32 @@ function emptyWorld(): WorldColliders {
   return new WorldColliders([], PLAYABLE_BOUNDARY);
 }
 
+test("a lock mid-burst cancels earlier kick and ends the burst before the next catch-up round", () => {
+  const controller = new Ak47FireController({ seed: 7 });
+  controller.setFireIntervalS(.03);
+  const input = { deltaSeconds: .01, fireHeld: true, grounded: true, speedMps: 0,
+    origin: new Vector3(), forward: new Vector3(0, 0, -1), world: emptyWorld() };
+  controller.update(input);
+  let index = 0;
+  const shots: Ak47ShotEvent[] = [];
+  const burst = controller.update({
+    ...input, deltaSeconds: .1, aimBeforeShot: () => ++index === 2 ? "head" : null,
+  }, shot => shots.push(shot));
+  assert.equal(burst.shotsFired, 2);
+  assert.deepEqual(shots.map(s => s.aimLocked), [false, true]);
+  assert.equal(shots[1]!.shotsThisFrame, 2);
+  assert.equal(burst.recoilShots, 0);
+  assert.equal(burst.lastShotRecoilPitchDeg, 0);
+  assert.equal(burst.recoilPitchRad, 0);
+  assert.equal(burst.recoilYawRad, 0);
+  controller.update({ ...input, fireHeld: false });
+  const free = controller.update(input);
+  assert.equal(free.recoilShots, 1);
+  assert.ok(free.lastShotRecoilPitchDeg > 0);
+  assert.ok(Math.abs(free.recoilPitchRad - free.lastShotRecoilPitchDeg * Math.PI / 180) < 1e-10);
+  assert.ok(Math.abs(free.recoilYawRad - free.lastShotRecoilYawDeg * Math.PI / 180) < 1e-10);
+});
+
 test("crosshair precision follows the rifle's first shot, movement and recovery", () => {
   const controller = new Ak47FireController({ seed: 7 });
   const input = { deltaSeconds: 1 / 60, fireHeld: true, shotBudget: 1, grounded: true,

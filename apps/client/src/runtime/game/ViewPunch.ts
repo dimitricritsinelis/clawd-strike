@@ -51,7 +51,7 @@ export class ViewPunch {
   }
 
   /** Kicks the spring for one fired round. */
-  addShot(isFirstShot: boolean): void {
+  addShot(isFirstShot: boolean, recoilScale = 1): void {
     const t = this.tuning;
     if (t.scale <= 0) return;
     const peaks = isFirstShot ? t.firstShot : t.followShot;
@@ -62,7 +62,7 @@ export class ViewPunch {
       this.rollSign = -this.rollSign;
     }
     const kick = (axis: Axis, peakDeg: number): void => {
-      axis.velocity += peakDeg * t.scale * DEG_TO_RAD * this.velocityPerPeak;
+      axis.velocity += peakDeg * t.scale * recoilScale * DEG_TO_RAD * this.velocityPerPeak;
     };
     kick(this.pitch, peaks.pitchDeg * jitter());
     kick(this.roll, this.rollSign * peaks.rollDeg * jitter());

@@ -54,6 +54,7 @@ function drawLabel(name?: string): CanvasTexture {
 }
 
 const point = new Vector3();
+export type OverlapsHud = (x: number, y: number, halfWidth: number, halfHeight: number) => boolean;
 
 export class EnemyNameplate extends Sprite {
   private full: CanvasTexture;
@@ -120,10 +121,14 @@ export class EnemyNameplate extends Sprite {
     return this.crownY >= V_TOP * this.px;
   }
 
-  place(labels: readonly EnemyNameplate[], width: number): void {
+  place(labels: readonly EnemyNameplate[], width: number, overlapsHud?: OverlapsHud): void {
     this.x = this.crownX;
     const top = this.crownY - this.height;
     let named = top >= 0 && this.x >= this.halfWidth && this.x + this.halfWidth <= width;
+    // The name occupies the top EM of the texture. Keep the red V when
+    // damage text crosses the name, just as for overlapping raiders.
+    const halfEm = EM * this.px / 2;
+    if (named && overlapsHud?.(this.x, top + halfEm, this.halfWidth, halfEm)) named = false;
     for (const other of labels) {
       if (!named) break;
       if (other === this) continue;

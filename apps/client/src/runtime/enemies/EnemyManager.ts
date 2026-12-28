@@ -1,6 +1,8 @@
 import { resolvePlayerShot, type ShotBuffs } from "../combat/playerShot";
+import { ENEMY_HEAD_CENTER_M, isEnemyHeadHeight } from "../combat/enemyHitZone";
+import { raycastFirstHit } from "../sim/collision/raycastAabb";
 import type { Ak47ShotEvent } from "../weapons/Ak47FireController";
-import { SHARED_CHAMPION_WAVE_ENEMY_COUNT as ENEMIES_PER_WAVE } from "../../../../shared/highScore";
+import { getWaveEnemyCount, SHARED_CHAMPION_WAVE_ENEMY_COUNT as MAX_LIVE_ENEMIES } from "../../../../shared/highScore";
 import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import { clamp01 } from "../utils/math";
 import { Mesh, PerspectiveCamera, Raycaster, Scene, Vector3 } from "three";
@@ -44,7 +46,8 @@ import {
   type EnemyShotImpact,
   type EnemyTarget,
 } from "./EnemyController";
-import type { EnemyNameplate } from "./EnemyNameplate";
+import type { EnemyNameplate, OverlapsHud } from "./EnemyNameplate";
+import { EnemyProjectiles } from "./EnemyProjectiles";
 import { EnemyVisual, type EnemyVisualHitReaction } from "./EnemyVisual";
 import {
   buildTacticalGraph,
@@ -63,6 +66,11 @@ const ADAPTIVE_SPAWN_JITTER_M = 0.75;
 const SCORE_IMPROVEMENT_THRESHOLD = 0.75;
 const LONG_SIGHT_OVERWATCH_RANGE_M = 18;
 const FINAL_SEARCH_COUNT = 3;
+const RESERVE_PAIR_KILLS = 3;
+const RESERVE_MIN_RANGE_M = 18;
+const RESERVE_TARGET_RANGE_M = 22;
+const RESERVE_MIN_SPACING_M = 4;
+const VISIBLE_FALL_GRACE_S = 0.65;
 const CONTACT_LIFETIME_S = 8;
 const FOOTSTEP_LIFETIME_S = 3;
 const RADIO_INTERVAL_S = 0.35;
@@ -153,12 +161,12 @@ const ROLE_TEMPLATE: readonly EnemyRole[] = [
   "roamer",
 ] as const;
 
-if (ENEMY_SPAWN_CONFIG.length !== ENEMIES_PER_WAVE) {
-  throw new Error(`[enemy-manager] ENEMY_SPAWN_CONFIG length ${ENEMY_SPAWN_CONFIG.length} does not match ENEMIES_PER_WAVE ${ENEMIES_PER_WAVE}`);
+if (ENEMY_SPAWN_CONFIG.length !== MAX_LIVE_ENEMIES) {
+  throw new Error(`[enemy-manager] ENEMY_SPAWN_CONFIG length ${ENEMY_SPAWN_CONFIG.length} does not match MAX_LIVE_ENEMIES ${MAX_LIVE_ENEMIES}`);
 }
 
-if (ROLE_TEMPLATE.length !== ENEMIES_PER_WAVE) {
-  throw new Error(`[enemy-manager] ROLE_TEMPLATE length ${ROLE_TEMPLATE.length} does not match ENEMIES_PER_WAVE ${ENEMIES_PER_WAVE}`);
+if (ROLE_TEMPLATE.length !== MAX_LIVE_ENEMIES) {
+  throw new Error(`[enemy-manager] ROLE_TEMPLATE length ${ROLE_TEMPLATE.length} does not match MAX_LIVE_ENEMIES ${MAX_LIVE_ENEMIES}`);
 }
 
 type ContactSource = "visual" | "footstep" | "gunshot" | "radio" | "hunt";
@@ -203,7 +211,7 @@ type DirectiveMemory = {
   startedAtS: number;
   commitUntilS: number;
   hadDirectSight: boolean;
-  cover: { point: { x: number; z: number }; untilS: number; reload: boolean; reason: string } | undefined;
+  cover: { point: { x: number; z: number }; dashAtS: number; untilS: number; reload: boolean; reason: string } | undefined;
 };
 
 type PressureProfile = {
@@ -300,6 +308,8 @@ type AdaptiveSpawnCandidate = SpawnPlacement & {
   distanceToPlayerM: number;
 };
 
+type PreparedSpawn = Pick<AdaptiveSpawnCandidate, "node" | "spawnX" | "spawnY" | "spawnZ">;
+
 type RespawnPhase = {
   distanceFloorM: number;
   allowAdjacentZones: boolean;
@@ -352,9 +362,10 @@ export type EnemySpawnTelemetry = {
   correctedPlacements: number;
 };
 
-export type EnemyHitResult =
-  | { hit: true; enemyId: string; distance: number; hitX: number; hitY: number; hitZ: number; feetY: number }
-  | { hit: false };
+export type EnemyRayHit = {
+  hit: true; enemyId: string; distance: number; hitX: number; hitY: number; hitZ: number; feetY: number;
+};
+export type EnemyHitResult = EnemyRayHit | { hit: false };
 
 export type EnemyKillCallback = (
   name: string,
@@ -379,6 +390,7 @@ export function resolveVisualHitReaction(
     return {
       dirX: impact.dirX, dirZ: impact.dirZ, headshot: reaction.headshot,
       hitX: impact.hitX, hitY: impact.hitY, hitZ: impact.hitZ,
+      ...(impact.oneTap && { oneTap: true }),
     };
   }
   return { dirX: enemyPos.x - playerPos.x, dirZ: enemyPos.z - playerPos.z, headshot: reaction.headshot };
@@ -389,6 +401,7 @@ export type EnemyManagerDebugSnapshot = {
   waveElapsedS: number;
   tier: number;
   aliveCount: number;
+  remainingCount: number;
   graphNodeCount: number;
   searchPhase: SearchPhase;
   topSearchZones: Array<{
@@ -530,7 +543,7 @@ export class EnemyManager {
   private readonly gameplayTuning: GameplayTuning;
   private controllers: EnemyController[] = [];
   private visuals: EnemyVisual[] = [];
-  private readonly nextFootstepAtS = new Float64Array(ENEMIES_PER_WAVE);
+  private readonly nextFootstepAtS = new Float64Array(MAX_LIVE_ENEMIES);
   private nameplatesVisible = true;
   private readonly labels: EnemyNameplate[] = [];
   private readonly labelSight = createLineOfSightScratch();
@@ -610,7 +623,7 @@ export class EnemyManager {
     if (!visible) for (const visual of this.visuals) visual.nameSprite.visible = false;
   }
 
-  layoutNameplates(camera: PerspectiveCamera, viewportHeight: number): void {
+  layoutNameplates(camera: PerspectiveCamera, viewportHeight: number, overlapsHud?: OverlapsHud): void {
     if (!this.nameplatesVisible || !this.visualsVisible) return;
     camera.updateMatrixWorld();
     const labels = this.labels;
@@ -639,7 +652,7 @@ export class EnemyManager {
     }
     // Nearer raiders get first choice of a full name. Keep every V.
     labels.sort((a, b) => a.depth - b.depth);
-    for (const label of labels) label.place(labels, viewportHeight * camera.aspect);
+    for (const label of labels) label.place(labels, viewportHeight * camera.aspect, overlapsHud);
   }
 
   setVisualsVisible(visible: boolean): void {
@@ -656,7 +669,12 @@ export class EnemyManager {
   private audioListener: { matrixWorld: { elements: ArrayLike<number> } } | null = null;
   private onEnemyKilled: EnemyKillCallback | null = null;
 
-  private readonly deathFadeStarted = new Set<number>();
+  private readonly deathFadeStarted = new Map<number, number>();
+  private waveNames: readonly string[] = [];
+  private readonly reserveIndexByEnemyId = new Map<string, number>();
+  private reserves = 0;
+  private waveSeed = 0;
+  private preparedSpawns: PreparedSpawn[] | null = null;
   private waveNumber = 0;
   private waveRespawnTimer: number | null = null;
   private waveElapsedS = 0;
@@ -698,6 +716,7 @@ export class EnemyManager {
   };
   private readonly spawnCollisionScratch: WorldColliderEntry[] = [];
   private playerHealthDelta = 0;
+  private godMode = false;
   private preventedFriendlyFireCount = 0;
   private readonly spawnDebugByEnemyId = new Map<string, EnemySpawnDebugSnapshot>();
 
@@ -719,6 +738,7 @@ export class EnemyManager {
   private readonly pendingSharedReports: SharedContactReport[] = [];
   private readonly zoneSearchStateByZoneId = new Map<string, ZoneSearchState>();
   private readonly squadTaskByEnemyId = new Map<string, SquadTask>();
+  private readonly openingOrders = new Map<string, { target: TacticalNode; startS: number }>();
   private readonly respawnLosScratch = createLineOfSightScratch();
   private readonly tacticalPathCache = new Map<string, readonly string[]>();
   private readonly zoneDistanceCache = new Map<string, Map<string, number>>();
@@ -737,13 +757,15 @@ export class EnemyManager {
   ) {
     this.scene = scene;
     this.gameplayTuning = gameplayTuning;
-    if (gameplayTuning.waves.enemiesPerWave !== ENEMIES_PER_WAVE) {
+    if (gameplayTuning.waves.maxLiveEnemies !== MAX_LIVE_ENEMIES) {
       throw new Error(
-        `[enemy-manager] tuning requests ${gameplayTuning.waves.enemiesPerWave} enemies, runtime owns ${ENEMIES_PER_WAVE}`,
+        `[enemy-manager] tuning requests ${gameplayTuning.waves.maxLiveEnemies} enemies, runtime owns ${MAX_LIVE_ENEMIES}`,
       );
     }
+    this.projectiles = new EnemyProjectiles(gameplayTuning, bearing =>
+      this.handlePlayerHit(bearing, gameplayTuning.enemy.combat.damagePerHit));
     this.sharedLoader = new GLTFLoader();
-    this.targetPool = Array.from({ length: ENEMIES_PER_WAVE + 1 }, () => ({
+    this.targetPool = Array.from({ length: MAX_LIVE_ENEMIES + 1 }, () => ({
       id: "",
       team: "enemy",
       position: { x: 0, y: 0, z: 0 },
@@ -755,11 +777,19 @@ export class EnemyManager {
   }
 
   onPlayerHit: ((bearing: number, damage: number) => void) | null = null;
+  readonly projectiles: EnemyProjectiles;
+  private readonly previousPlayerAabb = { ...this.playerAabb };
+  private handlePlayerHit(bearing: number, damage: number): void {
+    // Both hitscan and slow rounds sample the shield on the contact frame.
+    const dealt = this.godMode ? 0 : damage;
+    this.playerHealthDelta += dealt;
+    this.onPlayerHit?.(bearing, dealt);
+  }
+
   private readonly handleEnemyShot = (targetId: string, damage: number, x: number, z: number): void => {
     if (targetId === "player") {
-      this.playerHealthDelta += damage;
       // Fixed world bearing from the shot, never track a shooter after impact.
-      this.onPlayerHit?.(Math.atan2(x - this.lastPlayerPosition.x, this.lastPlayerPosition.z - z), damage);
+      this.handlePlayerHit(Math.atan2(x - this.lastPlayerPosition.x, this.lastPlayerPosition.z - z), damage);
     } else {
       this.preventedFriendlyFireCount += 1;
     }
@@ -794,11 +824,12 @@ export class EnemyManager {
     this.shotEnclosure = createShotEnclosureSampler(blockout);
     this.tacticalMapId = blockout.mapId;
     this.tacticalGraph = buildTacticalGraph(blockout, anchors);
+    this.preparedSpawns = null;
     this.tacticalPathCache.clear();
     this.zoneDistanceCache.clear();
     this.authoredEnemySpawns = (blockout.authoredSpawns ?? [])
       .filter((spawn) => spawn.kind === "enemy")
-      .slice(0, ENEMIES_PER_WAVE);
+      .slice(0, MAX_LIVE_ENEMIES);
     this.initializeSearchState();
   }
 
@@ -846,6 +877,7 @@ export class EnemyManager {
       waveElapsedS: this.waveElapsedS,
       tier: this.blackboard.currentTier,
       aliveCount: enemies.length,
+      remainingCount: enemies.length + this.reserves,
       graphNodeCount: this.tacticalGraph?.nodes.length ?? 0,
       searchPhase: this.searchPhase,
       topSearchZones,
@@ -861,7 +893,13 @@ export class EnemyManager {
   }
 
   allDead(): boolean {
-    return this.controllers.length > 0 && this.controllers.every((controller) => controller.isDead());
+    return !this.reserves && this.controllers.length > 0 && this.controllers.every((controller) => controller.isDead());
+  }
+
+  getRemainingCount(): number {
+    let count = this.reserves;
+    for (const controller of this.controllers) if (!controller.isDead()) count++;
+    return count;
   }
 
   getWaveCountdownS(): number | null {
@@ -873,7 +911,11 @@ export class EnemyManager {
   }
 
   spawn(worldColliders: WorldColliders, request: SpawnRequest = { mode: "initial" }): void {
+    if (this.worldCollidersRef !== worldColliders || !this.preparedSpawns) {
+      this.preparedSpawns = this.prepareSpawnPoints(worldColliders);
+    }
     this.worldCollidersRef = worldColliders;
+    this.projectiles.clear();
     this.waveNumber += 1;
     this.waveRespawnTimer = null;
     this.waveElapsedS = 0;
@@ -913,13 +955,14 @@ export class EnemyManager {
 
     if (
       this.controllers.length > 0 &&
-      (this.controllers.length !== ENEMIES_PER_WAVE || this.visuals.length !== ENEMIES_PER_WAVE)
+      (this.controllers.length !== MAX_LIVE_ENEMIES || this.visuals.length !== MAX_LIVE_ENEMIES)
     ) {
       this.dispose(this.scene);
     }
 
     const mapSeed = resolveRuntimeSeed(this.tacticalMapId, null);
     const waveSeed = deriveSubSeed(mapSeed, `wave_${this.waveNumber}`);
+    this.waveSeed = waveSeed;
     const spawnBatch =
       request.mode === "respawn" && this.waveNumber > 1 && request.playerPos
         ? this.resolveAdaptiveRespawnPlacements(worldColliders, request.playerPos, waveSeed) ?? this.resolveFixedSpawnPlacements(worldColliders, request.playerPos)
@@ -932,10 +975,13 @@ export class EnemyManager {
       request.playerPos ?? null,
     );
     this.lastSpawnTelemetry = finalizedSpawnBatch.telemetry;
-    const names = this.callsigns.nextWave(ENEMIES_PER_WAVE);
+    const names = this.callsigns.nextWave(getWaveEnemyCount(this.waveNumber));
+    this.waveNames = names;
+    this.reserves = names.length - MAX_LIVE_ENEMIES;
+    this.reserveIndexByEnemyId.clear();
 
     if (this.controllers.length === 0) {
-      for (let i = 0; i < ENEMIES_PER_WAVE; i += 1) {
+      for (let i = 0; i < MAX_LIVE_ENEMIES; i += 1) {
         const name = names[i]!;
         const placement = finalizedSpawnBatch.placements[i]!;
         const id: EnemyId = ENEMY_SPAWN_CONFIG[i]!.id;
@@ -956,11 +1002,12 @@ export class EnemyManager {
         this.spawnDebugByEnemyId.set(id, placement.spawnDebug);
       }
     } else {
-      for (let i = 0; i < ENEMIES_PER_WAVE; i += 1) {
+      for (let i = 0; i < MAX_LIVE_ENEMIES; i += 1) {
         const placement = finalizedSpawnBatch.placements[i]!;
         const controller = this.controllers[i]!;
         const visual = this.visuals[i]!;
         const seed = deriveSubSeed(waveSeed, controller.id);
+        this.publicTargetIds.delete(controller);
         controller.reset(placement.spawnX, placement.spawnZ, seed, placement.spawnY, names[i]!);
         visual.nameSprite.rename(controller.name);
         visual.reset();
@@ -969,6 +1016,7 @@ export class EnemyManager {
     }
 
     this.assignRoles(waveSeed);
+    this.assignOpeningRoutes();
   }
 
   reportPlayerGunshot(position: { x: number; y: number; z: number }): void {
@@ -1039,11 +1087,11 @@ export class EnemyManager {
     playerPos: { x: number; y: number; z: number } | null,
   ): { placements: SpawnPlacement[]; telemetry: EnemySpawnTelemetry } {
     const placements: SpawnPlacement[] = [];
-    const authoredSpawns = this.authoredEnemySpawns.length === ENEMIES_PER_WAVE
+    const authoredSpawns = this.authoredEnemySpawns.length === MAX_LIVE_ENEMIES
       ? this.authoredEnemySpawns
       : null;
 
-    for (let index = 0; index < ENEMIES_PER_WAVE; index += 1) {
+    for (let index = 0; index < MAX_LIVE_ENEMIES; index += 1) {
       const config = ENEMY_SPAWN_CONFIG[index]!;
       const authored = authoredSpawns?.[index] ?? null;
       const baseX = authored?.x ?? config.x;
@@ -1105,7 +1153,7 @@ export class EnemyManager {
     waveSeed: number,
   ): { placements: SpawnPlacement[]; telemetry: EnemySpawnTelemetry } | null {
     const candidates = this.buildSpawnCandidates(worldColliders, playerPos);
-    if (!candidates || candidates.length < ENEMIES_PER_WAVE) {
+    if (!candidates || candidates.length < MAX_LIVE_ENEMIES) {
       return null;
     }
 
@@ -1121,7 +1169,7 @@ export class EnemyManager {
       return playerStartsSouth ? candidate.spawnZ > mapMidZ : candidate.spawnZ < mapMidZ;
     });
 
-    if (oppositeSideCandidates.length < ENEMIES_PER_WAVE) {
+    if (oppositeSideCandidates.length < MAX_LIVE_ENEMIES) {
       return null;
     }
 
@@ -1162,7 +1210,7 @@ export class EnemyManager {
     waveSeed: number,
   ): { placements: SpawnPlacement[]; telemetry: EnemySpawnTelemetry } | null {
     const candidates = this.buildSpawnCandidates(worldColliders, playerPos);
-    if (!candidates || candidates.length < ENEMIES_PER_WAVE) {
+    if (!candidates || candidates.length < MAX_LIVE_ENEMIES) {
       return null;
     }
 
@@ -1196,53 +1244,45 @@ export class EnemyManager {
     return null;
   }
 
+  // Jitter, collision and floor resolution depend only on the installed map.
+  // Initial waves and reserves share that work, never a cached sight result.
+  private prepareSpawnPoints(world: WorldColliders): PreparedSpawn[] {
+    const points: PreparedSpawn[] = [];
+    for (const node of this.tacticalGraph?.nodes ?? []) {
+      const point = this.resolveSafeSpawnPoint(node.x, node.z, ADAPTIVE_SPAWN_JITTER_M, world, {
+        expectedZoneId: node.zoneId,
+        requireWalkableZone: true,
+      });
+      if (point) points.push({ node, spawnX: point.spawnX, spawnY: point.spawnY, spawnZ: point.spawnZ });
+    }
+    return points;
+  }
+
   private buildSpawnCandidates(
     worldColliders: WorldColliders,
     playerPos: { x: number; y: number; z: number },
   ): AdaptiveSpawnCandidate[] | null {
-    if (!this.tacticalGraph || this.tacticalGraph.nodes.length < ENEMIES_PER_WAVE) {
-      return null;
-    }
-
-    return this.tacticalGraph.nodes
-      .map((node) => {
-        const resolution = this.resolveSafeSpawnPoint(
-          node.x,
-          node.z,
-          ADAPTIVE_SPAWN_JITTER_M,
-          worldColliders,
-          {
-            expectedZoneId: node.zoneId,
-            requireWalkableZone: true,
-          },
-        );
-        if (!resolution) {
-          return null;
-        }
-        const { spawnX, spawnY, spawnZ } = resolution;
-        return {
-          node,
-          nodeId: node.id,
-          zoneId: node.zoneId,
-          lane: node.lane,
-          nodeType: node.nodeType,
-          spawnX,
-          spawnY,
-          spawnZ,
-          distanceToPlayerM: distanceM(spawnX, spawnZ, playerPos.x, playerPos.z),
-          visibleToPlayer: hasLineOfSight(
-            playerPos,
-            this.currentPlayerEyeHeightM,
-            { x: spawnX, y: spawnY, z: spawnZ },
-            ENEMY_EYE_HEIGHT_M,
-            worldColliders,
-            NO_RESPAWN_BLOCKERS,
-            this.respawnLosScratch,
-          ),
-        };
-      })
-      .filter((candidate): candidate is AdaptiveSpawnCandidate => candidate !== null)
-      .sort((a, b) => a.nodeId.localeCompare(b.nodeId));
+    if (!this.preparedSpawns) return null;
+    return this.preparedSpawns.map(({ node, spawnX, spawnY, spawnZ }) => ({
+      node,
+      nodeId: node.id,
+      zoneId: node.zoneId,
+      lane: node.lane,
+      nodeType: node.nodeType,
+      spawnX,
+      spawnY,
+      spawnZ,
+      distanceToPlayerM: distanceM(spawnX, spawnZ, playerPos.x, playerPos.z),
+      visibleToPlayer: hasLineOfSight(
+        playerPos,
+        this.currentPlayerEyeHeightM,
+        { x: spawnX, y: spawnY, z: spawnZ },
+        ENEMY_EYE_HEIGHT_M,
+        worldColliders,
+        NO_RESPAWN_BLOCKERS,
+        this.respawnLosScratch,
+      ),
+    }));
   }
 
   private buildAdaptiveRespawnPhases(): RespawnPhase[] {
@@ -1303,7 +1343,7 @@ export class EnemyManager {
     const zoneUsage = new Map<string, number>();
     let visibleCount = 0;
 
-    for (let pickIndex = 0; pickIndex < ENEMIES_PER_WAVE; pickIndex += 1) {
+    for (let pickIndex = 0; pickIndex < MAX_LIVE_ENEMIES; pickIndex += 1) {
       let bestCandidate: AdaptiveSpawnCandidate | null = null;
       let bestScore = Number.NEGATIVE_INFINITY;
 
@@ -1345,12 +1385,12 @@ export class EnemyManager {
     }
 
     const totalAvailable = Array.from(availableByLane.values()).reduce((sum, count) => sum + count, 0);
-    if (totalAvailable < ENEMIES_PER_WAVE) {
+    if (totalAvailable < MAX_LIVE_ENEMIES) {
       return null;
     }
 
     const targets = createLaneUsageMap();
-    let remaining = ENEMIES_PER_WAVE;
+    let remaining = MAX_LIVE_ENEMIES;
 
     for (const lane of TACTICAL_LANES) {
       const baseTarget = Math.min(INITIAL_SPAWN_MIN_PER_LANE, availableByLane.get(lane) ?? 0);
@@ -1405,7 +1445,7 @@ export class EnemyManager {
   ): AdaptiveSpawnCandidate[] | null {
     const pickOrder: TacticalLane[] = [];
     const remainingByLane = new Map(laneTargets);
-    while (pickOrder.length < ENEMIES_PER_WAVE) {
+    while (pickOrder.length < MAX_LIVE_ENEMIES) {
       let appended = false;
       for (const lane of TACTICAL_LANES) {
         const remaining = remainingByLane.get(lane) ?? 0;
@@ -1413,7 +1453,7 @@ export class EnemyManager {
         pickOrder.push(lane);
         remainingByLane.set(lane, remaining - 1);
         appended = true;
-        if (pickOrder.length === ENEMIES_PER_WAVE) break;
+        if (pickOrder.length === MAX_LIVE_ENEMIES) break;
       }
       if (!appended) {
         return null;
@@ -1753,6 +1793,7 @@ export class EnemyManager {
           searchDistanceM: Math.hypot(offset.x, offset.z),
           validation,
         };
+        if (resolution.searchDistanceM === 0) return resolution;
         if (!best || resolution.searchDistanceM < best.searchDistanceM) {
           best = resolution;
         }
@@ -2037,6 +2078,7 @@ export class EnemyManager {
     playerHeightM = PLAYER_HEIGHT_M,
     playerEyeHeightM = PLAYER_EYE_HEIGHT_M,
     bulletTime = false,
+    godMode = false,
   ): void {
     // Keep wave progression, intermissions and player tracking on the run clock.
     const enemyDt = bulletTime ? deltaSeconds * this.gameplayTuning.buffs.enemyTimeScale : deltaSeconds;
@@ -2050,6 +2092,7 @@ export class EnemyManager {
     this.currentPlayerHeightM = playerHeightM;
     this.currentPlayerEyeHeightM = playerEyeHeightM;
     this.viewerEye.set(playerPos.x, playerPos.y + playerEyeHeightM, playerPos.z);
+    this.godMode = godMode;
     this.playerHealthDelta = 0;
     if (!this.allDead()) {
       this.waveElapsedS += Math.max(0, deltaSeconds);
@@ -2060,12 +2103,17 @@ export class EnemyManager {
       this.gameplayTuning,
     );
 
+    if (this.projectiles.active.length) Object.assign(this.previousPlayerAabb, this.playerAabb);
     this.playerAabb.minX = playerPos.x - PLAYER_HALF_WIDTH_M;
     this.playerAabb.minY = playerPos.y;
     this.playerAabb.minZ = playerPos.z - PLAYER_HALF_WIDTH_M;
     this.playerAabb.maxX = playerPos.x + PLAYER_HALF_WIDTH_M;
     this.playerAabb.maxY = playerPos.y + this.currentPlayerHeightM;
     this.playerAabb.maxZ = playerPos.z + PLAYER_HALF_WIDTH_M;
+
+    if (this.projectiles.active.length && !this.allDead()) {
+      this.projectiles.update(deltaSeconds, this.previousPlayerAabb, this.playerAabb, bulletTime);
+    }
 
     this.aabbScratch.length = 0;
     for (const controller of this.controllers) {
@@ -2102,7 +2150,7 @@ export class EnemyManager {
 
     // Only the opening spawn is known. Never seed a new search by reading
     // the live position of a silent player walking back through a spawn.
-    const survivors = targetCount - 1;
+    const survivors = targetCount - 1 + this.reserves;
     const closing = survivors > 0 && survivors <= FINAL_SEARCH_COUNT;
     // A lone survivor no longer needs to hold an alternate entrance.
     if (closing && (!this.closingWave || (survivors === 1 && !this.loneSurvivor))) {
@@ -2213,6 +2261,7 @@ export class EnemyManager {
       } else {
         directive.hasDirectSight = hasDirectSight;
         directive.directiveAgeS = this.waveElapsedS - (memory?.startedAtS ?? this.waveElapsedS);
+        directive.hesitating = !!memory?.cover && this.waveElapsedS + 1e-9 < memory.cover.dashAtS;
       }
 
       // Token coordination mutates allowFire for this frame. Restore the
@@ -2231,10 +2280,14 @@ export class EnemyManager {
         this.targetsScratch,
         worldColliders,
         this.aabbScratch,
-        this.handleEnemyShot,
+        bulletTime ? null : this.handleEnemyShot,
         this.handlePerception,
         this.formation.get(controller.id),
       );
+      if (bulletTime) {
+        const ray = controller.firedShot();
+        if (ray) this.projectiles.launch(ray);
+      }
     }
 
     this.resolveLiveBotOverlaps(worldColliders);
@@ -2256,7 +2309,7 @@ export class EnemyManager {
 
       if (controller.isDead()) {
         if (!this.deathFadeStarted.has(i)) {
-          this.deathFadeStarted.add(i);
+          this.deathFadeStarted.set(i, this.waveElapsedS);
           if (audio && playerHealth > 0) this.reportWitnessedDeath(controller, playerTarget, worldColliders);
           visual.startDeathFade(hitReaction, worldColliders);
           const deathPos = controller.getPosition();
@@ -2264,7 +2317,7 @@ export class EnemyManager {
             controller.name,
             controller.wasLastHitHeadshot(),
             { x: deathPos.x, y: deathPos.y, z: deathPos.z },
-            i,
+            this.reserveIndexByEnemyId.get(controller.id) ?? i,
           );
         }
         visual.updateDeathFade(enemyDt, this.viewerEye);
@@ -2315,7 +2368,7 @@ export class EnemyManager {
           if (firing) {
             options.enclosure = this.shotEnclosure?.(pos.x, pos.z) ?? 0;
             const miss = controller.missedShot();
-            if (miss && this.audioListener && playerHealth > 0) {
+            if (!bulletTime && miss && this.audioListener && playerHealth > 0) {
               const pass = closestPass(miss, playerTarget.position, playerTarget.aimHeightM, this.audioListener.matrixWorld.elements);
               if (pass && hasLineOfSight(pass.point, 0, playerTarget.position, playerTarget.aimHeightM,
                 worldColliders, [], this.audioLosScratch)) options.pass = pass;
@@ -2333,6 +2386,140 @@ export class EnemyManager {
           return this.enemySoundPosition(source, playerTarget, distanceM(pos.x, pos.z, playerPos.x, playerPos.z), worldColliders);
         });
     }
+    // Finish every kill callback and witness reaction before recycling any
+    // slot. A new life first participates in perception and fire next tick.
+    if (this.reserves) this.releaseReserves(worldColliders);
+  }
+
+  private releaseReserves(world: WorldColliders): void {
+    const released = this.waveNames.length - MAX_LIVE_ENEMIES - this.reserves;
+    const killed = released + this.deathFadeStarted.size;
+    const due = Math.min(this.reserves, 2 * Math.floor(killed / RESERVE_PAIR_KILLS) - released);
+    if (due <= 0) return;
+
+    // Reuse older falls first within each visibility group. Give a recent
+    // visible impact a short grace period on the run clock, even in Bullet
+    // Time. A complete wipe must immediately bring in the next squad.
+    const wiped = this.deathFadeStarted.size === MAX_LIVE_ENEMIES;
+    const ready: number[] = [];
+    const visible: number[] = [];
+    for (const [slot, start] of this.deathFadeStarted) {
+      const p = this.controllers[slot]!.getPosition();
+      const exposed = hasLineOfSight(this.viewerEye, 0, p, 0.4, world, NO_RESPAWN_BLOCKERS, this.respawnLosScratch)
+        || hasLineOfSight(this.viewerEye, 0, p, ENEMY_EYE_HEIGHT_M, world, NO_RESPAWN_BLOCKERS, this.respawnLosScratch);
+      if (!exposed) ready.push(slot);
+      else if (wiped || this.waveElapsedS - start >= VISIBLE_FALL_GRACE_S) visible.push(slot);
+      if (ready.length >= due) break;
+    }
+    ready.push(...visible);
+    if (ready.length < 2) return;
+
+    const player = this.lastPlayerPosition;
+    const playerZone = findZoneForPoint(this.tacticalGraph, player.x, player.z, player.y);
+    const steps = playerZone ? this.buildZoneDistanceMap(playerZone.id) : null;
+    const choices: { point: PreparedSpawn; score: number }[] = [];
+    for (const point of this.preparedSpawns ?? []) {
+      const { node, spawnX, spawnZ } = point;
+      if (!node.adjacency.length || node.zoneId === playerZone?.id || this.blackboard.occupiedNodeIds.has(node.id)) continue;
+      const distance = distanceM(spawnX, spawnZ, player.x, player.z);
+      if (distance < RESERVE_MIN_RANGE_M || (steps && !steps.has(node.zoneId))) continue;
+      // Prefer nearby lanes with a short route. Never relax concealment,
+      // room, or body clearance to meet the preferred distance.
+      const score = Math.abs(distance - RESERVE_TARGET_RANGE_M) + (steps?.get(node.zoneId) ?? 0) * 0.5;
+      choices.push({ point, score });
+    }
+    choices.sort((a, b) => a.score - b.score);
+    let placed = 0;
+    let partner: EnemySpawnDebugSnapshot | null = null;
+    for (const { point } of choices) {
+      const { node, spawnX, spawnY, spawnZ } = point;
+      if (partner && distanceSq(spawnX, spawnZ, partner.spawnX, partner.spawnZ) < RESERVE_MIN_SPACING_M ** 2) continue;
+      if (this.controllers.some(controller => {
+        if (controller.isDead()) return false;
+        const p = controller.getPosition();
+        return distanceSq(spawnX, spawnZ, p.x, p.z) < RESERVE_MIN_SPACING_M ** 2;
+      })) continue;
+      const check = this.validateSpawnPoint(spawnX, spawnZ, world, node.zoneId);
+      if (!check.valid || check.actualZoneId !== node.zoneId || check.spawnY !== spawnY) continue;
+      if (world.hasTraversalSurfaces && !world.traversalSurfaces.sample(spawnX, spawnZ)) continue;
+      if (!this.concealedEntry(point, world)) continue;
+      const debug = this.createSpawnDebugSnapshot(spawnX, spawnY, spawnZ, check, "none", null);
+      // Release a pair together only after both entrances and both slots
+      // are ready. A second pair can follow in the same update.
+      if (!partner) {
+        partner = debug;
+        continue;
+      }
+      this.activateReserve(ready[placed]!, partner, world);
+      this.activateReserve(ready[placed + 1]!, debug, world);
+      partner = null;
+      placed += 2;
+      if (placed === due || placed + 2 > ready.length) break;
+    }
+  }
+
+  private concealedEntry(point: PreparedSpawn, world: WorldColliders): boolean {
+    const { spawnX: x, spawnY: y, spawnZ: z } = point;
+    const eye = this.viewerEye;
+    // One solid wall must hide all eight corners of the padded raider
+    // and rifle box. Separate occluders could leave a doorway between rays.
+    const radius = .9;
+    const top = y + ENEMY_HEIGHT_M + .1;
+    world.queryCandidates({
+      minX: Math.min(eye.x, x - radius), maxX: Math.max(eye.x, x + radius),
+      minY: Math.min(eye.y, y), maxY: Math.max(eye.y, top),
+      minZ: Math.min(eye.z, z - radius), maxZ: Math.max(eye.z, z + radius),
+    }, this.spawnCollisionScratch);
+    for (const wall of this.spawnCollisionScratch) {
+      if (wall.kind !== "wall") continue;
+      // Unnormalized directions use segment fractions. Leave the last
+      // percent clear so the wall is in front of even the closest corner.
+      const covered = (px: number, py: number, pz: number) => {
+        const hit = rayVsAabb(eye.x, eye.y, eye.z, px - eye.x, py - eye.y, pz - eye.z, .99, wall);
+        return hit > 0 && Number.isFinite(hit);
+      };
+      if (!covered(x, y + ENEMY_EYE_HEIGHT_M, z)) continue;
+      if ([x - radius, x + radius].every(px => [z - radius, z + radius].every(pz =>
+        covered(px, y, pz) && covered(px, top, pz)))) return true;
+    }
+    return false;
+  }
+
+  private activateReserve(slot: number, spawn: EnemySpawnDebugSnapshot, world: WorldColliders): void {
+    const controller = this.controllers[slot]!;
+    const id = controller.id;
+    const index = this.waveNames.length - this.reserves;
+    this.reserveIndexByEnemyId.set(id, index);
+    this.reserves--;
+    this.deathFadeStarted.delete(slot);
+    this.nextFootstepAtS[slot] = 0;
+    this.publicTargetIds.delete(controller);
+    this.enemyCalls.retire(id);
+    this.formation.retire(id);
+    // Dead slots have already surrendered their directives, tasks and
+    // attack tokens above. Forget private knowledge and in-flight replies.
+    this.openingOrders.delete(id);
+    this.directiveMemoryByEnemyId.delete(id);
+    this.localKnowledgeByEnemyId.delete(id);
+    this.sharedKnowledgeByEnemyId.delete(id);
+    this.lastReportAtS.delete(id);
+    // Teammates retain the reported location, but can't mistake the
+    // incoming raider for the witness when planning a flank.
+    for (const contact of this.sharedKnowledgeByEnemyId.values()) {
+      if (contact.sourceEnemyId === id) delete contact.sourceEnemyId;
+    }
+    for (let i = this.pendingSharedReports.length - 1; i >= 0; i--) {
+      const report = this.pendingSharedReports[i]!;
+      if (report.targetEnemyId === id) this.pendingSharedReports.splice(i, 1);
+      else if (report.contact.sourceEnemyId === id) delete report.contact.sourceEnemyId;
+    }
+    const { spawnX: x, spawnY: y, spawnZ: z } = spawn;
+    this.spawnDebugByEnemyId.set(id, spawn);
+    controller.reset(x, z, deriveSubSeed(this.waveSeed, `reserve_${index}`), y, this.waveNames[index]!);
+    const visual = this.visuals[slot]!;
+    visual.nameSprite.rename(controller.name);
+    visual.reset();
+    visual.update(x, y, z, controller.getYaw(), true, 0, true, world.traversalSurfaces);
   }
 
   private enemySoundPosition(
@@ -2375,7 +2562,7 @@ export class EnemyManager {
     const clampedTier = clampEnemyTier(tier);
     const attackerLimit = this.gameplayTuning.waves.simultaneousAttackerLimitByTier[clampedTier]!;
     const staggerS = this.gameplayTuning.waves.burstStartStaggerMsByTier[clampedTier]! / 1_000;
-    const usesCoordination = attackerLimit < ENEMIES_PER_WAVE || staggerS > 0;
+    const usesCoordination = attackerLimit < MAX_LIVE_ENEMIES || staggerS > 0;
 
     if (!usesCoordination) {
       this.attackTokenHolders.clear();
@@ -2469,6 +2656,7 @@ export class EnemyManager {
    */
   updateWaveTransition(deltaSeconds: number): boolean {
     if (!this.allDead()) return false;
+    this.projectiles.clear();
 
     if (this.waveRespawnTimer === null) {
       this.waveRespawnTimer = this.gameplayTuning.flow.intermissionDurationS;
@@ -2537,6 +2725,78 @@ export class EnemyManager {
     }
   }
 
+  // Plan from the squad's starting positions only. Even on later waves
+  // these orders carry no information about a silent player's location.
+  private assignOpeningRoutes(): void {
+    this.openingOrders.clear();
+    const graph = this.tacticalGraph;
+    if (!graph) return;
+    const starts = this.controllers.flatMap(bot => {
+      const { x, z } = bot.getPosition();
+      const node = findNearestTacticalNode(graph, x, z);
+      return node ? [{ id: bot.id, node }] : [];
+    });
+    const send = (goal: string, startS: number, staggerFromM = Infinity) => {
+      const target = graph.nodeById.get(goal);
+      if (!target || [...this.openingOrders.values()].some(order => order.target === target)) return Infinity;
+      const arch = target.tags.includes("entry-node");
+      const steps = this.buildZoneDistanceMap(target.zoneId);
+      const estimate = (node: TacticalNode) => distanceM(node.x, node.z, target.x, target.z)
+        + 4 * (steps.get(node.zoneId) ?? Infinity);
+      const nearby = starts.filter(({ id, node }) => node.zoneId !== target.zoneId && !this.openingOrders.has(id));
+      nearby.sort((a, b) => estimate(a.node) - estimate(b.node));
+      let best = Infinity;
+      let runner = "";
+      let length = Infinity;
+      // Only compare routes for the two nearest candidates per assignment.
+      for (const { id, node } of nearby.slice(0, 2)) {
+        const path = this.findTacticalPathCached(node.id, goal, arch);
+        if (path.at(-1) !== goal) continue;
+        const distance = this.routeLength(path);
+        if (this.waveNumber > 1 && distance > 32) continue;
+        // Both leave immediately. Prefer routes differing by about two seconds.
+        const cost = distance + (Math.abs(distance - staggerFromM) < 6 ? 14 : 0);
+        if (cost >= best) continue;
+        best = cost;
+        runner = id;
+        length = distance;
+      }
+      if (runner) this.openingOrders.set(runner, { target, startS });
+      return length;
+    };
+    const west = send("edge:FOUNTAIN_COURT->LINK_WEST_MID", 0);
+    send("edge:FOUNTAIN_COURT->LINK_EAST_MID", 0, west);
+    // Adaptive starts can put an entire flank too far from mid. Cover
+    // a nearby junction instead of spending the whole opening in transit.
+    for (const { id, node } of starts) {
+      if (this.openingOrders.size === 2) break;
+      if (this.openingOrders.has(id)) continue;
+      const steps = this.buildZoneDistanceMap(node.zoneId);
+      const junction = findNearestTacticalNode(graph, node.x, node.z, n => n.nodeType === "zone_center"
+        && n.zoneId !== node.zoneId && (steps.get(n.zoneId) ?? Infinity) <= 2
+        && (graph.zoneAdjacency.get(n.zoneId)?.length ?? 0) >= 3
+        && ![...this.openingOrders.values()].some(o => o.target.zoneId === n.zoneId));
+      if (junction) this.openingOrders.set(id, { target: junction, startS: 0 });
+    }
+    // The second runners leave a second later to bring the two patrols
+    // together on the shared approach, then split into separate rooms.
+    send("zone:PALM_COURT", 1.5);
+    send("zone:BATH_COURT", .5);
+    send("zone:LOOM_HALL", 1.5);
+    send("zone:DYERS_DOGLEG", .5);
+    send("zone:INDIGO_YARD", 1);
+  }
+
+  private routeLength(path: readonly string[]): number {
+    let length = 0;
+    for (let i = 1; i < path.length; i++) {
+      const from = this.tacticalGraph!.nodeById.get(path[i - 1]!)!;
+      const to = this.tacticalGraph!.nodeById.get(path[i]!)!;
+      length += distanceM(from.x, from.z, to.x, to.z);
+    }
+    return length;
+  }
+
   private buildDirective(
     controller: EnemyController,
     playerTarget: EnemyTarget,
@@ -2563,7 +2823,7 @@ export class EnemyManager {
       currentZone ? n => n.zoneId === currentZone.id : undefined);
     const currentLane = currentNode?.lane ?? laneFromPosition(controllerPos.x);
     const laneAssignments = this.buildLaneAssignments(controller.id);
-    const knowledge = hasDirectSight
+    const contact = hasDirectSight
       ? this.createContactEstimate(playerTarget.position, "visual", 1.2, 1.0, controller.id, true, false)
       : this.pickKnowledge(
         controller.id,
@@ -2578,7 +2838,20 @@ export class EnemyManager {
       || (tierProfile.mandatoryReloadFallback && controller.getMag() <= 6 && controller.getReserve() > 0);
     const previousTask = this.squadTaskByEnemyId.get(controller.id);
     this.squadTaskByEnemyId.delete(controller.id);
-    const searchBelief = !fallingBack && !knowledge && this.searchPhase !== "caution"
+    // A distant report should not turn the outer patrol around at the
+    // first corner. Keep reporting sightings and react to local danger.
+    const opening = this.searchPhase === "caution" ? this.openingOrders.get(controller.id) : undefined;
+    const knowledge = opening && contact && !tookDamage && !casualty && !fallingBack
+      && (opening.startS > 0 || contact.lane !== currentLane)
+      && currentZone?.id !== opening.target.zoneId
+      && distanceM(controllerPos.x, controllerPos.z, contact.x, contact.z) > LONG_SIGHT_OVERWATCH_RANGE_M
+      ? null : contact;
+    const interruptedPatrol = (knowledge || fallingBack || this.closingWave) && this.openingOrders.delete(controller.id);
+    const patrol = opening && !interruptedPatrol && this.waveElapsedS >= opening.startS ? opening.target : null;
+    // A fast multi-kill can call reserves during the opening hold. Give
+    // them an ordinary search route immediately, without any player intel.
+    const searching = this.searchPhase !== "caution" || this.reserveIndexByEnemyId.has(controller.id);
+    const searchBelief = !fallingBack && !knowledge && searching
       ? this.pickSearchBelief(controller, activeRole, currentNode, controllerPos, previousTask)
       : null;
     const report = this.sharedKnowledgeByEnemyId.get(controller.id);
@@ -2604,6 +2877,8 @@ export class EnemyManager {
     let selection: NodeSelection;
     if (fallingBack) {
       selection = this.pickFallbackNode(controllerPos.x, controllerPos.z, knowledge);
+    } else if (patrol) {
+      selection = { node: patrol, score: 90 };
     } else if (overwatch && currentNode) {
       selection = { node: currentNode, score: 999 };
     } else if (flank) {
@@ -2662,7 +2937,7 @@ export class EnemyManager {
     if (fallingBack) {
       state = atTargetNode ? "RELOAD" : "FALLBACK";
       debugReason = "reload fallback";
-    } else if (overwatch) {
+    } else if (overwatch && !patrol) {
       state = atTargetNode ? "OVERWATCH" : "ROTATE";
       allowFire = atTargetNode;
       debugReason = "direct long sight overwatch";
@@ -2683,7 +2958,7 @@ export class EnemyManager {
       allowFire = atTargetNode && hasDirectSight;
     } else if (!knowledge) {
       state = atTargetNode ? "HOLD" : "ROTATE";
-      debugReason = activeRole === "anchor" ? "default lane hold" : "default rotation";
+      debugReason = patrol ? "opening patrol" : activeRole === "anchor" ? "default lane hold" : "default rotation";
     } else if (activeRole === "flanker") {
       state = atTargetNode
         ? (effectiveCollapse ? "PRESSURE" : knowledgeSuggestsSearch ? "INVESTIGATE" : "PRESSURE")
@@ -2755,11 +3030,12 @@ export class EnemyManager {
       && (knowledge || searchBelief)
       && this.waveElapsedS - previous.startedAtS >= pressureProfile.overdueCollapseS,
     );
-    if (previous && !searchBelief && !previousTask && !flank && !advance && this.waveElapsedS < previous.commitUntilS && !forceHuntReplan) {
+    if (previous && !patrol && !searchBelief && !previousTask && !flank && !advance && this.waveElapsedS < previous.commitUntilS && !forceHuntReplan) {
       const sameNode = previous.targetNodeId === targetNode?.id;
       const scoreImprovedEnough = targetScore >= previous.score + SCORE_IMPROVEMENT_THRESHOLD;
       const criticalOverride =
         (hasDirectSight && !previous.hadDirectSight)
+        || interruptedPatrol
         || previous.cover
         || state === "RELOAD"
         || state === "FALLBACK"
@@ -2800,7 +3076,8 @@ export class EnemyManager {
     const atPreviousMoveNode = previousMoveNode
       && distanceM(controllerPos.x, controllerPos.z, previousMoveNode.x, previousMoveNode.z) <= ENEMY_MIN_NODE_RADIUS_M;
     const pathStart = previousMoveNode ?? currentNode;
-    const path = this.findTacticalPathCached(pathStart?.id ?? null, targetNode?.id ?? null, Boolean(flank));
+    const viaGate = Boolean(flank || patrol?.tags.includes("entry-node"));
+    const path = this.findTacticalPathCached(pathStart?.id ?? null, targetNode?.id ?? null, viaGate);
     // Distinct portal and zone nodes can occupy the same position. Skip those
     // zero-length steps instead of pointing at an already-reached waypoint.
     const nextMoveNodeId = path.slice(1).find((id) => {
@@ -2823,7 +3100,7 @@ export class EnemyManager {
       state = "ROTATE";
     }
     if (flank) debugReason = "alternate entrance";
-    const focusPoint = !knowledge && searchBelief && moveNode && state === "ROTATE"
+    const focusPoint = !knowledge && (searchBelief || patrol) && moveNode && state === "ROTATE"
       ? { x: moveNode.x, y: moveNode.y, z: moveNode.z }
       : this.resolveFocusPoint(targetNode, knowledge);
     // Commit to a single short move. Recomputing a lateral offset from
@@ -2834,7 +3111,12 @@ export class EnemyManager {
     if (!cover && threat && this.worldCollidersRef && (casualty || tookDamage || fallingBack)) {
       const point = this.formation.defensiveStep(controller, threat, this.worldCollidersRef, Boolean(casualty));
       if (point) {
-        cover = { point, reload: fallingBack, untilS: this.waveElapsedS + (fallingBack ? tierProfile.reloadTimeS : this.closingWave ? .55 : 1.1),
+        // Commit once, including the wind-up. Another hit during this step
+        // must not restart the pause. A reload still seeks cover immediately.
+        const waitS = fallingBack || this.closingWave || (point.x === controllerPos.x && point.z === controllerPos.z)
+          ? 0 : this.gameplayTuning.enemy.movement.defensiveHesitationSByTier[this.blackboard.currentTier]!;
+        const dashAtS = this.waveElapsedS + waitS;
+        cover = { point, reload: fallingBack, dashAtS, untilS: this.waveElapsedS + (fallingBack ? tierProfile.reloadTimeS : this.closingWave ? .55 : 1.1),
           reason: fallingBack ? "reload in cover" : casualty ? "break from casualty" : "break sight" };
       }
     }
@@ -2872,12 +3154,13 @@ export class EnemyManager {
       targetNodeId: targetNode?.id ?? null,
       movePoint: cover?.point ?? movePoint,
       approachingDoor: !cover && !!moveNode?.tags.includes("entry-node"),
+      hesitating: !!cover && this.waveElapsedS + 1e-9 < cover.dashAtS,
       holdPoint: cover?.point ?? holdPoint,
       focusPoint,
       peekOffsetM: activeRole === "anchor" ? 0.7 : activeRole === "flanker" ? 1.1 : 0.9,
       tacticalAllowFire: allowFire,
       allowFire,
-      aggressive: state === "PRESSURE" || (this.closingWave && state === "ROTATE" && !hasDirectSight),
+      aggressive: state === "PRESSURE" || (state === "ROTATE" && (!!patrol || (this.closingWave && !hasDirectSight))),
       hasDirectSight,
       directiveAgeS: this.waveElapsedS - startedAtS,
       debugReason,
@@ -3080,13 +3363,7 @@ export class EnemyManager {
       if (entry.id === main.id) continue;
       const route = this.findTacticalPathCached(current.id, entry.id, true);
       if (route.at(-1) !== entry.id) continue;
-      let length = 0;
-      let from = current;
-      for (const id of route) {
-        const to = graph.nodeById.get(id)!;
-        length += distanceM(from.x, from.z, to.x, to.z);
-        from = to;
-      }
+      const length = this.routeLength(route);
       if (length >= limit) continue;
       best = entry;
       limit = length;
@@ -3112,7 +3389,9 @@ export class EnemyManager {
     const centerOf = (id: string) => graph.nodeById.get(graph.zoneCenterNodeIds.get(id)!);
     const assign = (task: SquadTask, destination: TacticalNode, score: number): SearchBelief => {
       this.squadTaskByEnemyId.set(enemyId, task);
-      return { destination, score, phase: this.searchPhase, taskKind: task.kind, reason: task.reason };
+      // Early reserves start at the first search phase while the opening squad holds.
+      const phase = this.searchPhase === "caution" ? "probe" : this.searchPhase;
+      return { destination, score, phase, taskKind: task.kind, reason: task.reason };
     };
 
     // A destination stays reserved while the bot crosses intermediate
@@ -3140,6 +3419,10 @@ export class EnemyManager {
     }
     const scout = role === "roamer" && !this.closingWave;
     const patrolLane = this.blackboard.roleRankByEnemyId.get(enemyId) === 0 ? "west" : "east";
+    // Let a garden patrol finish crossing the room when the rest of the
+    // squad starts searching. Keep the normal reservation and clear rules.
+    const opening = this.openingOrders.get(enemyId)?.target;
+    this.openingOrders.delete(enemyId);
     const distances = this.buildZoneDistanceMap(current.zoneId);
     const heading = this.loneSurvivor ? controller.getYaw() : undefined;
     let best = -Infinity;
@@ -3155,6 +3438,7 @@ export class EnemyManager {
       const recentlyChecked = zone.lastClearedAtS !== null && this.waveElapsedS - zone.lastClearedAtS < 18;
       let score = zone.belief + (large ? 0.19 : 0);
       if (scout && outer && node.lane === patrolLane) score += 1.6;
+      if (outer && node === opening && (!scout || node.lane === patrolLane)) score += 2;
       if (this.closingWave) {
         // Without a lead, cross the busiest junctions instead of repeatedly
         // clearing neighbouring rooms on the same side of the map.
@@ -3661,25 +3945,82 @@ export class EnemyManager {
     return this.playerHealthDelta;
   }
 
-  resolvePlayerShot(camera: PerspectiveCamera, direction: Vector3, shot: Ak47ShotEvent, buffs: ShotBuffs) {
-    if (!this.worldCollidersRef) return null;
-    const hit = this.checkRaycastHit(camera.position, direction, shot.travelDistance + 0.1);
-    const direct = hit.hit && hit.distance <= shot.travelDistance + 0.05 ? hit : { hit: false } as const;
-    const result = resolvePlayerShot(camera, this.controllers, this.worldCollidersRef, shot, direct, buffs, this.gameplayTuning);
-    if (result.aimPoint) {
-      // A running raider can lean well clear of the combat box center.
-      // Follow the animated skull for the glint only, never for targeting.
-      const index = this.controllers.findIndex(enemy => enemy.id === result.hits[0]!.enemyId);
-      const visual = this.visuals[index];
-      if (visual) result.aimPoint = visual.headGlintPosition();
-    }
-    return result;
+  private readonly aimSight = createLineOfSightScratch();
+  private readonly aimHead = new Vector3();
+
+  private aimHit(eye: Vector3, head: Vector3, world: WorldColliders): EnemyHitResult {
+    const { dir, hit } = this.aimSight;
+    const distance = dir.subVectors(head, eye).length();
+    dir.normalize();
+    if (raycastFirstHit(world, eye, dir, distance, hit)) return { hit: false };
+    // Include the exact front face despite the strict range cutoff in checkRaycastHit.
+    return this.checkRaycastHit(eye, dir, distance + .001);
   }
 
-  checkRaycastHit(origin: Vector3, dir: Vector3, maxDist: number): EnemyHitResult {
+  /** Choose by screen distance. Both idle tracking and each due round read live combat bounds. */
+  findAimbotTarget(camera: PerspectiveCamera, out: Vector3): boolean {
+    const world = this.worldCollidersRef;
+    if (!world || !this.visualsVisible) return false;
+    camera.updateMatrixWorld();
+    const eye = camera.position;
+    const projected = this.aimSight.origin;
+    let closest = Infinity;
+    for (let i = 0; i < this.controllers.length; i++) {
+      const enemy = this.controllers[i]!;
+      if (enemy.isDead()) continue;
+      const bounds = enemy.getAabb();
+      const visual = this.visuals[i];
+      const head = this.aimHead;
+      visual?.getHeadCenter(head);
+      // A flinch or a low stance can put the animated bone outside the damage zone.
+      if (!visual || head.x <= bounds.minX || head.x >= bounds.maxX || head.z <= bounds.minZ || head.z >= bounds.maxZ
+        || head.y >= bounds.maxY || !isEnemyHeadHeight(head.y, bounds.minY)) {
+        head.set((bounds.minX + bounds.maxX) / 2, bounds.minY + ENEMY_HEAD_CENTER_M, (bounds.minZ + bounds.maxZ) / 2);
+      }
+      projected.copy(head).project(camera);
+      if (Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || Math.abs(projected.z) > 1) continue;
+      const offset = (projected.x * camera.aspect) ** 2 + projected.y ** 2;
+      if (offset >= closest) continue;
+      const entry = this.aimHit(eye, head, world);
+      if (!entry.hit || entry.enemyId !== enemy.id) continue;
+      // From below at close range, the ray to the center can enter at chest height.
+      // Require both the center and the steeper shot to the front face to be clear.
+      if (!isEnemyHeadHeight(entry.hitY, entry.feetY)) {
+        head.set(entry.hitX, bounds.minY + ENEMY_HEAD_CENTER_M, entry.hitZ);
+        projected.copy(head).project(camera);
+        if (Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || Math.abs(projected.z) > 1) continue;
+        const adjusted = this.aimHit(eye, head, world);
+        if (!adjusted.hit || adjusted.enemyId !== enemy.id || !isEnemyHeadHeight(adjusted.hitY, adjusted.feetY)) continue;
+      }
+      closest = offset;
+      out.copy(head);
+    }
+    return closest < Infinity;
+  }
+
+  resolvePlayerShot(camera: PerspectiveCamera, direction: Vector3, shot: Ak47ShotEvent, buffs: ShotBuffs) {
+    if (!this.worldCollidersRef) return null;
+    const entries: EnemyRayHit[] = [];
+    if (buffs.oneTap) {
+      // The weapon has already clipped its spread-adjusted ray to solid cover.
+      this.checkRaycastHit(camera.position, direction, shot.travelDistance, entries);
+      entries.sort((a, b) => a.distance - b.distance);
+    } else {
+      const hit = this.checkRaycastHit(camera.position, direction, shot.travelDistance + 0.1);
+      if (hit.hit && hit.distance <= shot.travelDistance + 0.05) entries.push(hit);
+    }
+    const result = resolvePlayerShot(this.controllers, this.worldCollidersRef, shot, entries, buffs, this.gameplayTuning);
+    // Take the waist sample before movement or the death pose starts.
+    const hits = result.hits.map(hit => {
+      const visual = this.visuals[this.controllers.findIndex(enemy => enemy.id === hit.enemyId)];
+      return { ...hit, waist: visual?.waistAtImpact() };
+    });
+    return { ...result, hits };
+  }
+
+  checkRaycastHit(origin: Vector3, dir: Vector3, maxDist: number, entries?: EnemyRayHit[]): EnemyHitResult {
     let bestDist = maxDist;
-    let bestId: string | null = null;
-    let bestFeetY = 0;
+    let closest: EnemyRayHit | undefined;
 
     const ox = origin.x;
     const oy = origin.y;
@@ -3696,33 +4037,33 @@ export class EnemyManager {
       if (controller.isDead()) continue;
       const aabb = controller.getAabb();
       const t = rayVsAabb(ox, oy, oz, dx, dy, dz, maxDist, aabb);
+      if (t >= (entries ? maxDist : bestDist)) continue;
+      const hit: EnemyRayHit = {
+        hit: true, enemyId: aabb.id, distance: t, feetY: aabb.minY,
+        hitX: ox + dx * t, hitY: oy + dy * t, hitZ: oz + dz * t,
+      };
+      entries?.push(hit);
       if (t < bestDist) {
         bestDist = t;
-        bestId = aabb.id;
-        bestFeetY = aabb.minY;
+        closest = hit;
       }
     }
 
-    if (bestId === null) return { hit: false };
-
-    return {
-      hit: true,
-      enemyId: bestId,
-      distance: bestDist,
-      hitX: ox + dx * bestDist,
-      hitY: oy + dy * bestDist,
-      hitZ: oz + dz * bestDist,
-      feetY: bestFeetY,
-    };
+    return closest ?? { hit: false };
   }
 
   dispose(scene: Scene): void {
+    this.projectiles.clear();
     for (const visual of this.visuals) {
       visual.dispose(scene);
     }
     this.visuals = [];
     this.labels.length = 0;
     this.controllers = [];
+    this.waveNames = [];
+    this.openingOrders.clear();
+    this.reserves = 0;
+    this.reserveIndexByEnemyId.clear();
     this.aabbScratch.length = 0;
     this.targetsScratch.length = 0;
     this.deathFadeStarted.clear();
@@ -3756,6 +4097,7 @@ export class EnemyManager {
     this.waveNumber = 0;
     this.worldCollidersRef = null;
     this.tacticalGraph = null;
+    this.preparedSpawns = null;
     this.tacticalPathCache.clear();
     this.zoneDistanceCache.clear();
   }

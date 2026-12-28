@@ -11,7 +11,7 @@ import {
 
 const DESKTOP_HUMAN_IDENTITY = getGameplayProfileIdentity("desktop-human");
 
-test("desktop-human profile freezes its five-second intermission and continues once after two seconds", { tag: "@smoke" }, async ({ page }, testInfo) => {
+test("desktop-human profile freezes its three-second intermission and continues once after one second", { tag: "@smoke" }, async ({ page }, testInfo) => {
   const recorder = attachConsoleRecorder(page);
   const championReadUrls: string[] = [];
   page.on("request", (request) => {
@@ -68,12 +68,12 @@ test("desktop-human profile freezes its five-second intermission and continues o
   await expect(page.getByTestId("score-hud")).toBeVisible();
   await advanceRuntime(page, 150);
   await expect(roundComplete).toBeVisible();
-  await expect(roundOverlay.getByText("5s", { exact: true })).toBeVisible();
+  await expect(roundOverlay.getByText("3s", { exact: true })).toBeVisible();
   await expect(roundOverlay.locator(".arena-results b")).toHaveText([/^00:/, "100", "10 / 10", "10 · 100%", "0", "—"]);
   await expect(page.getByTestId("score-hud")).toBeHidden();
   await expect(continueButton).toBeHidden();
 
-  await advanceRuntime(page, 1_250);
+  await advanceRuntime(page, 350);
   const frozenBeforeContinue = await readRuntimeState(page);
   expect(frozenBeforeContinue.bots.waveNumber).toBe(1);
   expect(frozenBeforeContinue.bots.waveElapsedS).toBe(frozenAtStart.bots.waveElapsedS);
@@ -109,4 +109,89 @@ test("desktop-human profile freezes its five-second intermission and continues o
   expect(
     recorder.snapshot().filter((event) => event.type === "error" || event.kind === "pageerror"),
   ).toEqual([]);
+});
+
+test("buffs start at 12 seconds and carry at least six through automatic and skipped breaks", async ({ page }, testInfo) => {
+  await page.goto(buildRuntimeUrl(testInfo.project.use.baseURL as string, {
+    autostart: "human", agentName: "BuffCarry",
+    extraSearchParams: { qa: 1, floors: "blockout", walls: "blockout", ao: 0, god: 1, seed: 2 },
+  }), { waitUntil: "domcontentloaded" });
+  await waitForRuntimeReady(page, { routeId: "buff-carry" });
+  const timer = (name: string) => page.locator(".hud-buff-captions > div").filter({ hasText: name }).locator("span");
+  const rounds = timer("Explosive Rounds");
+  const bloodlust = timer("Bloodlust");
+  await page.evaluate(() => window.__debug_set_buff_vignette!({ type: "explosive_rounds" }));
+  await advanceRuntime(page, 100);
+  await expect(rounds).toHaveText("12s");
+  await advanceRuntime(page, 8300);
+  await page.evaluate(() => window.__debug_set_buff_vignette!({ type: "rapid_fire", exclusive: false }));
+  await advanceRuntime(page, 3200);
+  await page.evaluate(() => window.__debug_eliminate_all_bots!());
+  await advanceRuntime(page, 1500);
+  await expect(page.getByRole("heading", { name: "Wave 1 cleared" })).toBeVisible();
+  await expect(rounds).toHaveText("1s");
+  await expect(bloodlust).toHaveText("9s");
+  await advanceRuntime(page, 1600);
+  await expect(rounds).toBeVisible();
+  await expect(rounds).toHaveText("6s");
+  await expect(bloodlust).toHaveText("9s");
+
+  await advanceRuntime(page, 4200);
+  await page.evaluate(() => window.__debug_eliminate_all_bots!());
+  await advanceRuntime(page, 1150);
+  await page.keyboard.press("Enter");
+  await advanceRuntime(page, 50);
+  await expect(rounds).toBeVisible();
+  await expect(rounds).toHaveText("6s");
+  await expect(bloodlust).toHaveText("6s");
+  await advanceRuntime(page, 6000);
+  await expect(page.locator(".hud-buff-captions > div")).toHaveCount(0);
+});
+
+test("reinforcements count toward the HUD, wave clear and points even after simultaneous eliminations", async ({ page }, testInfo) => {
+  const recorder = attachConsoleRecorder(page);
+  await page.goto(buildRuntimeUrl(testInfo.project.use.baseURL as string, {
+    autostart: "human", agentName: "WaveCheck",
+    extraSearchParams: { qa: 1, floors: "blockout", walls: "blockout", ao: 0, god: 1, seed: 2 },
+  }), { waitUntil: "domcontentloaded" });
+  await waitForRuntimeReady(page, { routeId: "arcade-waves" });
+  const wipe = () => page.evaluate(() => window.__debug_eliminate_all_bots!());
+  const summary = page.getByRole("dialog", { name: "Wave summary" });
+  const count = page.locator(".hud-wave");
+  let totalScore = 0;
+  for (const [index, size] of [10, 10, 12, 12, 14, 14].entries()) {
+    const wave = index + 1;
+    await advanceRuntime(page, 100);
+    const initial = await readRuntimeState(page);
+    expect(initial.bots).toMatchObject({ waveNumber: wave, aliveCount: 10, remainingCount: size });
+    await expect(count).toHaveText(new RegExp("Wave " + wave + "\\s*" + size + " left", "i"));
+    if (wave === 5) await page.evaluate(() => window.__debug_set_buff_vignette!({ type: "bullet_time" }));
+    expect(await wipe()).toBe(10);
+    await advanceRuntime(page, 50);
+    if (size > 10) {
+      // The first shot crossed every reinforcement threshold. These new
+      // arrivals must be alive and damageable without a premature recap.
+      const reserve = await readRuntimeState(page);
+      expect(reserve.bots).toMatchObject({ waveNumber: wave, aliveCount: size - 10, remainingCount: size - 10 });
+      await expect(count).toHaveText(new RegExp((size - 10) + " left", "i"));
+      await advanceRuntime(page, 600);
+      await expect(summary).toBeHidden();
+      expect(await wipe()).toBe(size - 10);
+      await advanceRuntime(page, 50);
+    }
+    await advanceRuntime(page, 530);
+    await expect(summary).toBeVisible();
+    const waveScore = size * 2 * (5 + 2 * index);
+    totalScore += waveScore;
+    await expect(summary.locator(".arena-results b").nth(1)).toHaveText(String(waveScore));
+    await expect(summary.locator(".arena-results b").nth(2)).toHaveText(size + " / " + size);
+    const state = await readDocumentedAgentState(page);
+    expect(state.score.current).toBe(totalScore);
+    await advanceRuntime(page, 2_350);
+    await expect(summary).toBeVisible();
+    await advanceRuntime(page, 120);
+    await expect(summary).toBeHidden();
+    expect((await readRuntimeState(page)).bots.waveNumber).toBe(wave + 1);
+  }
+  expect(recorder.snapshot().filter(event => event.type === "error" || event.kind === "pageerror")).toEqual([]);
 });

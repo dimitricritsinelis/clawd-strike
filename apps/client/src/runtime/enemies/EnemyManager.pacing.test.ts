@@ -7,7 +7,8 @@ import { parseAnchorsSpec, parseBlockoutSpec } from "../map/spec/parseMapSpec";
 import { WorldColliders, type WorldColliderKind } from "../sim/collision/WorldColliders";
 import { EnemyManager } from "./EnemyManager";
 import { setEnemyVisualModelStreamingEnabled } from "./EnemyVisual";
-import { findTacticalPath, type TacticalGraph } from "./TacticalGraph";
+import { findTacticalPath, findZoneForPoint, type TacticalGraph } from "./TacticalGraph";
+import { PLAYER_EYE_HEIGHT_M } from "../sim/PlayerController";
 
 // Use the installed layout, capsule movement and real perception. Only
 // nameplate/muzzle drawing and the visual model loader need stand-ins.
@@ -41,6 +42,146 @@ function advance(manager: EnemyManager, seconds: number, pos = start) {
   for (let frame = 0; frame < Math.round(seconds * 30); frame++) manager.update(1/30, pos, 100, world);
   return manager.getDebugSnapshot();
 }
+
+test("reinforcements enter after kills three and six, with ten pooled slots and one callback per life", () => {
+  const manager = wave();
+  const pool = [...manager["visuals"]];
+  const prepared = manager["preparedSpawns"];
+  for (const total of [10, 10, 12, 12, 14, 14]) {
+    const names: string[] = [], indices: number[] = [];
+    manager.setKillCallback((name, _headshot, _pos, index) => { names.push(name); indices.push(index); });
+    assert.equal(manager.getDebugSnapshot().aliveCount, 10);
+    assert.equal(manager.getRemainingCount(), total);
+    for (let kill = 1; kill <= total; kill++) {
+      const target = manager.getDebugSnapshot().enemies[0]!;
+      manager.applyDamageToEnemy(target.id, 999, true);
+      assert.equal(manager.getRemainingCount(), total - kill);
+      assert.equal(manager.allDead(), kill === total);
+      const snapshot = advance(manager, .1);
+      const activated = Math.min(total - 10, 2 * Math.floor(kill / 3));
+      assert.equal(snapshot.aliveCount, 10 + activated - kill);
+      assert.equal(snapshot.remainingCount, total - kill);
+      assert.equal(names.length, kill);
+      assert.equal(manager.getWaveCountdownS() !== null, kill === total);
+    }
+    assert.equal(new Set(names).size, total);
+    assert.deepEqual(indices.sort((a,b) => a-b), Array.from({ length: total }, (_, i) => i));
+    assert.ok(pool.every((visual, i) => visual === manager["visuals"][i]));
+    assert.equal(manager["preparedSpawns"], prepared);
+    assert.ok(manager.skipWaveCountdown());
+    assert.ok(manager.updateWaveTransition(0));
+  }
+});
+
+test("a Bullet Time wipe releases both pairs immediately, hidden, separated and with fresh identities", () => {
+  const manager = wave();
+  while (manager.getWaveNumber() < 5) manager.spawn(world, { mode: "respawn", playerPos: start });
+  const graph = manager["tacticalGraph"]!;
+  const before = manager["controllers"].map(c => c.name);
+  const reported: string[] = [];
+  manager.setKillCallback(name => reported.push(name));
+  advance(manager, .1);
+  manager.reportPlayerGunshot(manager["controllers"][0]!.getPosition());
+  for (const bot of manager["controllers"]) manager["publicTargetIds"].set(bot, "old");
+  // The admitted shooter dies before starting its burst.
+  manager["attackTokenHolders"].add(manager["controllers"][0]!.id);
+  manager["nextAttackTokenGrantAtS"] = null;
+  assert.equal(manager.eliminateAllForDebug(), 10);
+  assert.equal(manager.allDead(), false);
+  assert.equal(manager.skipWaveCountdown(), false);
+  assert.equal(manager.updateWaveTransition(5), false);
+  const player = graph.nodeById.get("zone:INDIGO_YARD")!;
+  manager.update(1/60, player, 100, world, undefined, undefined, true);
+  const snap = manager.getDebugSnapshot();
+  assert.equal(snap.aliveCount, 4);
+  assert.equal(snap.remainingCount, 4);
+  assert.equal(manager["closingWave"], false);
+  assert.equal(manager["attackTokenHolders"].size, 0);
+  assert.ok(manager["nextAttackTokenGrantAtS"]! > manager.getWaveElapsedS());
+  assert.equal(manager.getWaveCountdownS(), null);
+  assert.deepEqual(reported, before);
+  assert.equal(new Set([...before, ...snap.enemies.map(e => e.name)]).size, 14);
+  for (const bot of snap.enemies) {
+    const slot = manager["controllers"].findIndex(c => c.id === bot.id);
+    const controller = manager["controllers"][slot]!;
+    assert.equal(manager["publicTargetIds"].has(controller), false);
+    assert.equal(manager["localKnowledgeByEnemyId"].has(bot.id), false);
+    assert.equal(manager["pendingSharedReports"].some(r => r.targetEnemyId === bot.id), false);
+    assert.equal(manager["directiveMemoryByEnemyId"].has(bot.id), false);
+    assert.equal(manager["attackTokenHolders"].has(bot.id), false);
+    assert.equal(controller.isFiring(), false);
+    assert.equal(bot.directSight, false);
+    assert.ok(bot.spawnValidation?.valid);
+    const p = bot.position;
+    assert.equal(p.y, world.traversalSurfaces.sample(p.x, p.z)?.elevationM ?? 0);
+    assert.notEqual(findZoneForPoint(graph, p.x, p.z, p.y)?.id, player.zoneId);
+    assert.ok(Math.hypot(p.x - player.x, p.z - player.z) >= 18);
+    for (const other of snap.enemies) {
+      if (bot !== other) assert.ok(Math.hypot(p.x - other.position.x, p.z - other.position.z) >= 4);
+    }
+    for (const h of [.1, 1, 1.6, 1.8]) {
+      assert.equal(hasLineOfSight(player, PLAYER_EYE_HEIGHT_M, p, h, world, [], createLineOfSightScratch()), false);
+    }
+  }
+  const walking = advance(manager, 1, player);
+  for (const { id, position } of walking.enemies) {
+    const spawn = snap.enemies.find(bot => bot.id === id)!.position;
+    const travel = Math.hypot(position.x - spawn.x, position.z - spawn.z);
+    assert.ok(travel > .1 && travel < 6, `${id} travelled ${travel} m`);
+  }
+  const closest = walking.enemies[0]!;
+  const approach = { ...closest.position, z: closest.position.z - .8 };
+  manager.update(1/60, approach, 100, world);
+  const firstContact = manager.getDebugSnapshot().enemies.find(e => e.id === closest.id)!;
+  assert.ok(firstContact.directSight && firstContact.reactionRemainingS > 0);
+  assert.equal(firstContact.mag, closest.mag);
+  manager.applyDamageToEnemy(snap.enemies[0]!.id, 999);
+  advance(manager, .1, player);
+  assert.equal(manager["closingWave"], true);
+  assert.equal(manager.eliminateAllForDebug(), 3);
+  advance(manager, .1, player);
+  assert.equal(reported.length, 14);
+  assert.equal(manager.allDead(), true);
+});
+
+test("all four reserves can enter safely from every Bazaar room after a wipe", () => {
+  const manager = wave();
+  const graph = manager["tacticalGraph"]!;
+  while (manager.getWaveNumber() < 4) manager.spawn(world, { mode: "respawn", playerPos: start });
+  for (const [room, id] of graph.zoneCenterNodeIds) {
+    const player = graph.nodeById.get(id)!;
+    manager.spawn(world, { mode: "respawn", playerPos: player });
+    manager.eliminateAllForDebug();
+    manager.update(1/60, player, 100, world);
+    const { enemies } = manager.getDebugSnapshot();
+    assert.equal(enemies.length, 4, room);
+    for (const { position, spawnValidation } of enemies) {
+      assert.ok(spawnValidation?.valid && spawnValidation.actualZoneId !== room, room);
+      assert.ok(Math.hypot(position.x - player.x, position.z - player.z) >= 18, room);
+      assert.equal(hasLineOfSight(player, PLAYER_EYE_HEIGHT_M, position, 1.6, world, [], createLineOfSightScratch()), false, room);
+    }
+  }
+});
+
+test("visible falls keep their impact in Bullet Time without holding reinforcements for the full fade", () => {
+  const manager = wave();
+  while (manager.getWaveNumber() < 3) manager.spawn(world, { mode: "respawn", playerPos: start });
+  const player = { x: 28, y: 0, z: 16 };
+  for (const [i, bot] of manager["controllers"].slice(0, 3).entries()) {
+    // One hidden slot is available immediately. The pair must wait for
+    // a second one without waiting for both visible bodies to fade.
+    if (i === 0) bot.reset(40, 26, 7);
+    else bot.reset(28, 19 + i, 7);
+    bot.applyDamage(999);
+  }
+  const tick = () => manager.update(1/60, player, 100, world, undefined, undefined, true);
+  tick();
+  assert.equal(manager.getDebugSnapshot().aliveCount, 7);
+  assert.equal(manager.getRemainingCount(), 9);
+  for (let i = 0; i < 45; i++) tick();
+  assert.equal(manager.getDebugSnapshot().aliveCount, 9);
+  assert.equal(manager.getRemainingCount(), 9);
+});
 
 test("the same raider's name becomes brighter as it moves out of cover", () => {
   const manager = wave();
@@ -100,6 +241,20 @@ test("overlapping names through cover keep distinct Vs, and the nearest name win
   assert.equal(far.nameSprite.visible, false);
 });
 
+test("a passing damage number temporarily replaces only the overlapping name with its red V", () => {
+  const manager = wave();
+  const camera = new PerspectiveCamera(70, 16 / 9, .1, 100);
+  const [left, right, ...others] = manager["visuals"];
+  for (const other of others) other.setRenderVisible(false);
+  left!.update(-2, 0, -10, 0, true);
+  right!.update(2, 0, -10, 0, true);
+  manager.layoutNameplates(camera, 630, x => x < 560);
+  assert.ok(left!.nameSprite.visible && !left!.nameSprite.nameVisible);
+  assert.ok(right!.nameSprite.nameVisible);
+  manager.layoutNameplates(camera, 630, () => false);
+  assert.ok(left!.nameSprite.nameVisible && right!.nameSprite.nameVisible);
+});
+
 test("a doorway full of aligned raiders keeps separate markers without moving clear ones", () => {
   const manager = wave();
   const camera = new PerspectiveCamera(70, 16 / 9, 0.1, 100);
@@ -132,6 +287,64 @@ test("a doorway full of aligned raiders keeps separate markers without moving cl
   visuals[1]!.update(3, 0, -13, 0, true);
   manager.layoutNameplates(camera, 630);
   assert.ok(labels[0]!.nameVisible && labels[1]!.nameVisible);
+});
+
+test("both starts send two scouts through opposite mid arches and patrol the outer courts without intel", () => {
+  for (const side of ["A", "B"] as const) {
+    const manager = new EnemyManager(new Scene());
+    manager.setTacticalContext(map, anchors);
+    const pos = { ...start, z: side === "A" ? 7 : 85 };
+    manager.spawn(world, { mode: "initial", playerPos: pos, playerSpawnId: side });
+    manager.suppressPlayerIntelForDebug(20_000);
+    const first = advance(manager, .1, pos);
+    const scouts = first.enemies.filter(e => e.debugReason === "opening patrol");
+    assert.deepEqual(scouts.map(e => e.targetNodeId).sort(),
+      ["edge:FOUNTAIN_COURT->LINK_EAST_MID", "edge:FOUNTAIN_COURT->LINK_WEST_MID"]);
+    const arrivals = new Map<string, number>();
+    const rooms = new Set<string>();
+    const graph = manager["tacticalGraph"]!;
+    let pairedApproach = false;
+    for (let tick = 1; tick <= 170; tick++) {
+      const snapshot = advance(manager, .1, pos);
+      const runners = snapshot.enemies.filter(e => e.debugReason === "opening patrol" && e.state === "ROTATE");
+      pairedApproach ||= runners.some(a => runners.some(b => {
+        const d = Math.hypot(a.position.x - b.position.x, a.position.z - b.position.z);
+        return d >= 1 && d < manager["gameplayTuning"].buffs.splashRadiusM
+          && a.targetNodeId !== b.targetNodeId && a.movePoint?.x === b.movePoint?.x && a.movePoint?.z === b.movePoint?.z;
+      }));
+      for (const enemy of snapshot.enemies) {
+        const { x, z } = enemy.position;
+        const zone = findZoneForPoint(graph, x, z)?.id;
+        if (zone) rooms.add(zone);
+        if (zone !== "FOUNTAIN_COURT" || arrivals.has(enemy.id)) continue;
+        const scout = scouts.find(s => s.id === enemy.id);
+        if (!scout) continue;
+        const east = scout.targetNodeId!.endsWith("EAST_MID");
+        assert.ok(east ? x > 35 && z > 39 && z < 44 : x < 21 && z > 36 && z < 41);
+        arrivals.set(enemy.id, snapshot.waveElapsedS);
+      }
+    }
+    const [firstS, secondS] = [...arrivals.values()];
+    assert.ok(firstS && secondS && secondS - firstS > 1 && secondS < 10, JSON.stringify([...arrivals]));
+    assert.ok(pairedApproach, "two different patrols should share an approach within splash range at " + side);
+    for (const room of ["PALM_COURT", "INDIGO_YARD", "LOOM_HALL"]) assert.ok(rooms.has(room), side + room);
+    assert.equal(manager.getDebugSnapshot().lastSeenPlayer, null);
+  }
+});
+
+test("later waves launch two scouts even when mid is far from the adaptive starts", () => {
+  const manager = wave();
+  for (const pos of [start, { x: 28, y: 0, z: 40 }, { x: 66, y: 0, z: 26 }, { x: -4, y: 0, z: 62 }]) {
+    manager.spawn(world, { mode: "respawn", playerPos: pos });
+    manager.suppressPlayerIntelForDebug(1_000);
+    const initial = manager.getDebugSnapshot();
+    const scouts = advance(manager, .4, pos).enemies.filter(e => e.debugReason === "opening patrol");
+    assert.equal(scouts.length, 2);
+    for (const scout of scouts) {
+      const from = initial.enemies.find(e => e.id === scout.id)!.position;
+      assert.ok(Math.hypot(scout.position.x - from.x, scout.position.z - from.z) > .2);
+    }
+  }
 });
 
 test("ten enemies reserve distinct search destinations including both flanks after nine seconds", () => {
@@ -322,6 +535,34 @@ test("Bullet Time slows enemy movement and fire while wave time stays at normal 
   assert.ok(slow.ammo > normal.ammo, JSON.stringify({normal, slow}));
 });
 
+test("early defensive steps wait once for 400 ms, never fire and never delay a reload", () => {
+  for (const waveNumber of [1, 2, 3]) {
+    const manager = wave();
+    while (manager.getWaveNumber() < waveNumber) manager.spawn(world, { mode: "respawn", playerPos: start });
+    const guard = manager["controllers"][0]!;
+    guard.reset(28, 10, 7);
+    guard.canSeeTarget = () => true;
+    // Isolate timing from cover selection and commit to one reachable point.
+    manager["formation"].defensiveStep = () => ({ x: 30, z: 10 });
+    advance(manager, 1/30);
+    const initial = guard.getPosition().x;
+    for (let frame = 0; frame < 12; frame++) {
+      manager.applyDamageToEnemy(guard.id, 1);
+      advance(manager, 1/30);
+      assert.equal(guard.isFiring(), false);
+      assert.equal(guard.getDebugSnapshot().state, "FALLBACK");
+      if (waveNumber < 3) assert.ok(Math.abs(guard.getPosition().x - initial) < .02);
+    }
+    if (waveNumber === 3) assert.ok(guard.getPosition().x > initial + .8);
+    advance(manager, .1);
+    assert.ok(guard.getPosition().x > initial + .05);
+    Object.assign(guard, { reloading: true });
+    advance(manager, .2);
+    assert.equal(guard.getDebugSnapshot().state, "RELOAD");
+    assert.ok(guard.getReloadElapsedS() > .15);
+  }
+});
+
 test("only a witness steps off a fallen teammate's line, without inventing player intel", () => {
   const manager = wave();
   manager.suppressPlayerIntelForDebug(5_000);
@@ -341,6 +582,9 @@ test("only a witness steps off a fallen teammate's line, without inventing playe
   assert.equal(response.lastHeardPlayer, null);
   const held = advance(manager, .3).enemies.find(e => e.id === witness!.id)!;
   assert.deepEqual(held.movePoint, dodge.movePoint);
+  assert.ok(Math.abs(held.position.x - dodge.position.x) < .05);
+  const moving = advance(manager, .3).enemies.find(e => e.id === witness!.id)!;
+  assert.ok(Math.abs(moving.position.x - held.position.x) > .15);
   assert.notEqual(advance(manager, 1.2).enemies.find(e => e.id === witness!.id)!.debugReason, dodge.debugReason);
 });
 

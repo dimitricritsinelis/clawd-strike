@@ -33,6 +33,26 @@ const world = new WorldColliders([
   { id: "floor", kind: "floor_slab", min: { x: -20, y: -1, z: -20 }, max: { x: 20, y: 0, z: 20 } },
 ], { x: -20, y: -20, w: 40, h: 40 });
 
+test("Bullet Time strafes under 5 mm still incur spread and make normal progress", () => {
+  for (const tier of [0, 1]) {
+    const bot = new EnemyController("guard", "guard", 0, 0, 1);
+    const player = { id: "player", position: { x: 0, y: 0, z: -6 }, team: "player" as const,
+      health: 100, aimHeightM: 1.5 };
+    const order: EnemyDirective = { ...moveDirective(0, 0), tier, state: "HOLD",
+      tierProfile: resolveEnemyTierProfile(tier), hasDirectSight: true };
+    const dt = .4 / 120;
+    for (let i = 0; i < 60; i++) bot.step(dt, order, [player], world, [], () => {});
+    const x = bot.getPosition().x;
+    bot.step(dt, order, [player], world, [], () => {});
+    const distance = Math.abs(bot.getPosition().x - x);
+    const speed = tier === 0 ? .9 : 1.125;
+    assert.ok(Math.abs(distance - speed * dt) < 1e-8);
+    assert.equal(hasInsufficientEnemyMotion(distance, speed, dt), false);
+    assert.equal(hasInsufficientEnemyMotion(0, speed, dt), true);
+    assert.equal(bot.getDebugSnapshot().movementSpreadActive, true);
+  }
+});
+
 test("a held reload order cannot restart a completed reload or spend extra reserve", () => {
   const order: EnemyDirective = { ...moveDirective(0, 0), state: "RELOAD" };
   for (const hz of [30, 60, 120]) {

@@ -137,7 +137,15 @@ test("buff pickups announce their color above the crosshair and restore the prev
   await advanceRuntime(page, 1900);
   await expect(notices).toBeEmpty();
   await expect(page.locator(".hud-buff-captions")).toContainText("Invincible");
-  await advanceRuntime(page, 8100);
+  const edges = veins.locator("canvas");
+  await expect(edges).toHaveCount(2);
+  const width = page.viewportSize()!.width;
+  expect(await edges.evaluateAll((canvases, w) => canvases.every(el => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && (box.right <= .12 * w || box.left >= .88 * w)
+      && Number(getComputedStyle(el.parentElement!).opacity) > .5;
+  }), width)).toBe(true);
+  await advanceRuntime(page, 10100);
   await expect(veins).toHaveCSS("color", "rgb(69, 210, 127)");
   await expect(page.locator(".hud-buff-captions")).not.toContainText("Invincible");
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -147,9 +155,162 @@ test("buff pickups announce their color above the crosshair and restore the prev
   await page.evaluate(() => window.__debug_set_buff_vignette!({ type: "rapid_fire" }));
   await advanceRuntime(page, 100);
   const bloodlust = page.locator(".hud-buff-captions > div");
-  await expect(bloodlust).toHaveText(/Bloodlust\s+\d+s\s*\+25% RPM · \+35% reload/);
+  await expect(bloodlust).toHaveText(/Bloodlust\s+\d+s\s*900 RPM · \+35% reload/);
   expect((await bloodlust.boundingBox())!.width).toBeLessThan(180);
   await expect(veins).toHaveCSS("transform", "none");
+  const edge = veins.locator(":scope > div").first();
+  const steady = await edge.evaluate(el => getComputedStyle(el).opacity);
+  const still = await edges.first().evaluate(el => (el as HTMLCanvasElement).toDataURL());
+  await advanceRuntime(page, 650);
+  await expect(edge).toHaveCSS("opacity", steady);
+  expect(await edges.first().evaluate(el => (el as HTMLCanvasElement).toDataURL())).toBe(still);
+});
+
+test("buff edges and charge track the simulation through pauses, refreshes and expiry", async ({ page }) => {
+  await page.route("**/buff-charge-test", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+  await page.goto("/buff-charge-test");
+  const result = await page.evaluate(async () => {
+    const ui = "/src/runtime/ui/";
+    const tuning = "/src/runtime/tuning/gameplayTuning.ts";
+    const { BuffTextHud } = await import(ui + "BuffTextHud.ts");
+    const { BuffVignette } = await import(ui + "BuffVignette.ts");
+    const { getGameplayTuning } = await import(tuning);
+    const hud = new BuffTextHud(document.body, getGameplayTuning("desktop-human"));
+    const fx = new BuffVignette(document.body);
+    const fill = (row: Element) => new DOMMatrix(row.querySelector("i")!.style.transform).a;
+    const edges = [...document.querySelectorAll(".hud-buff-veins canvas")];
+    fx.activate("health_boost");
+    fx.deactivate("health_boost");
+    fx.update(.016);
+    const consumed = fx.veins.hidden && fx.getDebugState().visibility === 0;
+    const speed = { type: "speed_boost", durationS: 10, remainingS: 5, persistent: false };
+    const shield = { type: "health_boost", durationS: 0, remainingS: 0, persistent: true };
+    fx.activate(speed.type);
+    fx.update(5, true);
+    hud.update([speed, shield], 9, 5);
+    const [timer, armor] = document.querySelectorAll(".hud-buff-captions > div");
+    const half = fill(timer!);
+    const charge = fill(armor!);
+    const before = document.body.innerHTML;
+    fx.update(0);
+    hud.update([speed, shield], 9, 0);
+    const frozen = document.body.innerHTML === before;
+    fx.activate(shield.type);
+    fx.activate(speed.type);
+    fx.update(0);
+    const refresh = fx.getDebugState();
+    hud.announce(speed.type);
+    speed.remainingS = 10;
+    hud.update([speed, shield], 9, .01);
+    const full = fill(timer!);
+    speed.remainingS = 12;
+    hud.update([speed, shield], 9, .01);
+    speed.remainingS = 11;
+    hud.update([speed, shield], 9, 1);
+    const extended = fill(timer!);
+    fx.deactivate(speed.type);
+    fx.update(1);
+    hud.update([shield], 9, 1);
+    const previous = fx.getDebugState().dominantBuff;
+    const restored = !timer!.isConnected && armor!.isConnected;
+    fx.deactivate(shield.type);
+    fx.update(.25);
+    const expired = fx.veins.hidden && fx.motion.hidden;
+    const reused = edges.length === 2 && edges.every(edge => edge.isConnected);
+    fx.dispose();
+    hud.dispose();
+    return { consumed, half, charge, frozen, refresh, full, extended, previous, restored, expired, reused };
+  });
+  expect(result).toMatchObject({
+    consumed: true, half: .5, frozen: true, full: 1, previous: "health_boost",
+    refresh: { activeBuffCount: 2, dominantBuff: "speed_boost" }, restored: true, expired: true, reused: true,
+  });
+  expect(result.charge).toBeCloseTo(9 / 30, 6);
+  expect(result.extended).toBeCloseTo(11 / 12, 2);
+});
+
+test("first pickup reuses prepared edge art and restores the previous color without rebuilding motion layers", async ({ page }) => {
+  await page.route("**/buff-art-test", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+  await page.goto("/buff-art-test");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const result = await page.evaluate(async types => {
+    const ui = "/src/runtime/ui/";
+    await import(ui + "combatHud.css");
+    const { BuffVignette } = await import(ui + "BuffVignette.ts");
+    const allocations: HTMLCanvasElement[] = [];
+    document.createElement = new Proxy(document.createElement, {
+      apply(target, receiver, args) {
+        const el = Reflect.apply(target, receiver, args);
+        if (el instanceof HTMLCanvasElement) allocations.push(el);
+        return el;
+      },
+    });
+    const fx = new BuffVignette(document.body);
+    const canvases = Array.from(document.querySelectorAll<HTMLCanvasElement>(".hud-buff-edges canvas"));
+    const [edge, right] = document.querySelectorAll<HTMLCanvasElement>(".hud-buff-veins canvas");
+    const motion = canvases.filter(el => !el.closest(".hud-buff-veins"));
+    const painted = (el: HTMLCanvasElement) => el.getContext("2d")!
+      .getImageData(0, 0, el.width, el.height).data.some((v, i) => i % 4 === 3 && v > 0);
+    const count = allocations.length;
+    const sprites = allocations.filter(el => !el.isConnected);
+    const prepared = motion.length > 0 && sprites.length > 0 && allocations.every(painted);
+    // The renderer animates the visible strips. Its source art and the time/speed
+    // layers should stay byte-for-byte stable for all colors.
+    const baked = [...motion, ...sprites].map(el => el.toDataURL());
+    fx.activate("speed_boost");
+    fx.update(.02, true);
+    const sprint = edge!.toDataURL();
+    const visible = painted(edge!);
+    fx.update(.02, true);
+    const next = edge!.toDataURL();
+    for (let i = 0; i < 60; i++) fx.update(1 / 60, true);
+    const moving = edge!.toDataURL();
+    const animated = moving !== sprint && next !== sprint;
+    fx.update(0);
+    fx.update(.1, true, false, false);
+    const frozen = edge!.toDataURL() === moving;
+    fx.activate("bullet_time");
+    fx.update(.02, true);
+    const time = edge!.toDataURL();
+    const unmasked = canvases.every(el => getComputedStyle(el.parentElement!).maskImage === "none");
+    fx.deactivate("bullet_time");
+    fx.update(.02, true);
+    const returning = fx.dominantType === "speed_boost" && edge!.toDataURL() !== time;
+    fx.update(.25, true); // Let the outgoing clock dissolve.
+    const resumed = edge!.toDataURL();
+    // The underlying wind keeps moving even while the clock takes the lead.
+    // Replay the same travel without an intervening pickup on the same surfaces.
+    fx.clear();
+    fx.activate("speed_boost");
+    fx.update(.02, true);
+    fx.update(.02, true);
+    for (let i = 0; i < 60; i++) fx.update(1 / 60, true);
+    fx.update(.1, true, false, false);
+    fx.update(.02, true);
+    fx.update(.02, true);
+    fx.update(.25, true);
+    const restored = returning && edge!.toDataURL() === resumed;
+    const colors = new Set(types.map(type => {
+      fx.activate(type);
+      fx.update(.2);
+      return edge!.toDataURL();
+    })).size;
+    const nearRifle = () => right!.getContext("2d")!
+      .getImageData(0, right!.height / 2, right!.width, right!.height / 2).data.some((v, i) => i % 4 === 3 && v > 0);
+    const initial = nearRifle();
+    fx.update(.2, false, true);
+    const reload = initial && !nearRifle() && painted(right!);
+    fx.update(.2);
+    const returned = nearRifle();
+    const stable = [...motion, ...sprites].every((el, i) => el.toDataURL() === baked[i]);
+    const reused = allocations.length === count && canvases.every(el => el.isConnected);
+    fx.dispose();
+    return { prepared, visible, stable, animated, frozen, colors, reload, returned, distinct: time !== sprint, unmasked, restored, reused };
+  }, BUFF_TYPES);
+  expect(result).toEqual({
+    prepared: true, visible: true, stable: true, animated: true, frozen: true,
+    colors: 12, reload: true, returned: true, distinct: true, unmasked: true, restored: true, reused: true,
+  });
 });
 
 test.describe("touch buff HUD", () => {
@@ -167,7 +328,7 @@ test.describe("touch buff HUD", () => {
     await advanceRuntime(page, 100);
     const captions = page.locator(".hud-buff-captions");
     await expect(captions.locator("div")).toHaveCount(12);
-    await expect(captions).toContainText("Auto headshots");
+    await expect(captions).toContainText("1 headshot per press");
     await expect(page.locator(".hud-buff-notices")).toContainText("Berserker Activated");
     for (const size of [{ width: 844, height: 390 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(size);
@@ -293,7 +454,10 @@ test("shield, invulnerability, time gains and movement effects report their actu
     game.invulnerable = true;
     game.enemyManager.onPlayerHit(0, 20);
     const hud = new BuffTextHud(document.body, getGameplayTuning("desktop-human"));
-    const stack = [{type: "health_boost", persistent: true}, {type: "berserker", remainingS: 12}];
+    const stack = [
+      { type: "health_boost", persistent: true, durationS: 0, remainingS: 0 },
+      { type: "berserker", persistent: false, durationS: 10, remainingS: 12 },
+    ];
     hud.update(stack, 10, .01, 4);
     hud.update(stack, 10, 0);
     const gain = hud.gain.textContent;
@@ -303,7 +467,7 @@ test("shield, invulnerability, time gains and movement effects report their actu
     fx.update(.1, false);
     const still = fx.motion.hidden;
     fx.update(.1, true);
-    const moving = !fx.motion.hidden && fx.veins.hidden;
+    const moving = !fx.motion.hidden && !fx.veins.hidden;
     fx.activate("vampire");
     fx.update(.1);
     return {hp, shield, depleted: health.shield.hidden, hits, gold, normal, gain, expired: !hud.gain.isConnected,

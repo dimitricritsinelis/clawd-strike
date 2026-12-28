@@ -12,7 +12,9 @@ import {
   handleSharedChampionRunStartRequest,
 } from "./highScoreRunApi.js";
 import {
+  LEGACY_FIXED_WAVE_RULESET,
   SHARED_CHAMPION_SCORE_RULESET,
+  getWavesCleared,
   calculateSharedChampionScore,
   calculateSharedChampionMaxKills,
   calculateSharedChampionMaxShotsFired,
@@ -474,12 +476,12 @@ test("deriveRunFields rejects malformed stored player names", () => {
   );
 });
 
-test("v4 score formula remains unchanged while board keys isolate every profile", () => {
+test("the new ruleset keeps kill values and isolates every profile", () => {
   assert.equal(calculateSharedChampionScore(11, [2, 1]), 74);
   const boardKeys = Object.values(GAMEPLAY_PROFILE_IDENTITIES).map(deriveSharedChampionBoardKey);
   assert.equal(new Set(boardKeys).size, boardKeys.length);
   for (const boardKey of boardKeys) {
-    assert.match(boardKey, /wave-score-v4-k5-wi2-hs2x-b10/);
+    assert.match(boardKey, /wave-score-v5-k5-wi2-hs2x-b10-12-14/);
     assert.notEqual(boardKey, "default");
   }
 });
@@ -506,7 +508,7 @@ test("active combat time permits pauses and excluded wave intermissions", () => 
 test("wall-clock pauses cannot inflate active-time kill or shot feasibility caps", () => {
   const maxKills = calculateSharedChampionMaxKills(1_000);
   const inflatedKills = maxKills + 1;
-  const inflatedKillWaves = Math.ceil(inflatedKills / 10);
+  const inflatedKillWaves = getWavesCleared(inflatedKills - 1) + 1;
   const killInflation = validateSharedChampionRunSummary({
     survivalTimeS: 1,
     kills: inflatedKills,
@@ -739,27 +741,77 @@ test("revisions share a champion but keep strict run identity and season boundar
   assert.equal((await response.json() as { reason: string }).reason, "profile-identity-mismatch");
 });
 
-test("an in-flight v1 token retains its exact original board and revision in history", async () => {
-  const current = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
-  const earlier = { ...current, tuningRevision: "older-release" };
+test("previous rules and mixed board keys cannot submit to a current board", async () => {
+  const identity = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
   const token = createRunTokenRecord({
-    runId: "during-rollout", playerName: "Runner", controlMode: "human", identity: earlier,
+    runId: "during-rollout", playerName: "Runner", controlMode: "human", identity,
   });
-  token.boardKey = ["profile-v1", SHARED_CHAMPION_SCORE_RULESET, earlier.balanceSeason,
-    earlier.profileId, earlier.tuningRevision].join(":");
+  const oldKey = "profile-v2:wave-score-v4-k5-wi2-hs2x-b10:preseason-2026-08:desktop-human";
   const store = createInMemorySharedChampionStore();
-  const input = {
-    tokenRecord: token, summary: createValidRunFinishSummary(), elapsedMs: 1_000,
-    score: 5, clientIpFingerprint: null, userAgentFingerprint: null,
-  };
-  const result = await store.finalizeValidatedRun(input);
-  assert.equal(result.run.boardKey, token.boardKey);
-  assert.equal(result.run.tuningRevision, earlier.tuningRevision);
-  assert.equal(result.champion?.boardKey, deriveSharedChampionBoardKey(current));
-  assert.deepEqual(await store.getChampion(current), result.champion);
-  await assert.rejects(store.finalizeValidatedRun({
-    ...input, tokenRecord: { ...token, tuningRevision: current.tuningRevision },
-  }), /profile identity/);
+  for (const tokenRecord of [
+    { ...token, ruleset: LEGACY_FIXED_WAVE_RULESET, boardKey: oldKey },
+    { ...token, ruleset: LEGACY_FIXED_WAVE_RULESET },
+    { ...token, boardKey: oldKey },
+    { ...token, boardKey: ["profile-v1", SHARED_CHAMPION_SCORE_RULESET,
+      identity.balanceSeason, identity.profileId, identity.tuningRevision].join(":") },
+  ] as const) {
+    const response = await handleSharedChampionRunFinishRequest(createRunFinishRequest({ identity }), {
+      ...store, async consumeRunToken() { return { status: "consumed", record: tokenRecord }; },
+    });
+    assert.equal(response.status, 409);
+    if (tokenRecord.ruleset === LEGACY_FIXED_WAVE_RULESET) {
+      assert.deepEqual(await response.json(), {
+        accepted: false, updated: false, champion: null, reason: "run-token-ruleset-mismatch",
+      });
+    }
+    await assert.rejects(store.finalizeValidatedRun({
+      tokenRecord, summary: createValidRunFinishSummary(), elapsedMs: 1_000,
+      score: 5, clientIpFingerprint: null, userAgentFingerprint: null,
+    }), /profile identity/);
+    assert.equal(await store.getChampion(identity), null);
+  }
+});
+
+test("accepted audits retain their original rules, board, revision, score and wave progress", () => {
+  const revision = "desktop-human-baseline-ae7e6e5c23ae-r8";
+  const identity = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
+  const legacy = "wave-score-v4-k5-wi2-hs2x-b10:preseason-2026-08:desktop-human";
+  const current = deriveSharedChampionBoardKey(identity);
+  const issued = new Date("2026-03-08T00:00:00.000Z");
+  const claimed = new Date(issued.getTime() + 10_000);
+  const rows = [
+    ["original", LEGACY_FIXED_WAVE_RULESET, "profile-v1:" + legacy + ":" + revision, revision],
+    ["previous", LEGACY_FIXED_WAVE_RULESET, "profile-v2:" + legacy, "previous-release"],
+    ["current", SHARED_CHAMPION_SCORE_RULESET, current, identity.tuningRevision],
+    ["wrong-key", SHARED_CHAMPION_SCORE_RULESET, "profile-v2:" + legacy, identity.tuningRevision],
+    ["wrong-revision", LEGACY_FIXED_WAVE_RULESET, "profile-v1:" + legacy + ":" + revision, "wrong"],
+    ["wrong-audit", LEGACY_FIXED_WAVE_RULESET, "profile-v2:" + legacy, revision],
+  ] as const;
+  const plan = planSharedChampionAcceptedRunBackfill({
+    acceptedAudits: rows.map(([run_id, ruleset]) => ({
+      id: run_id, run_id, created_at: claimed,
+      payload: { elapsedMs: 10_000, ruleset: run_id === "wrong-audit" ? SHARED_CHAMPION_SCORE_RULESET : ruleset, summary: {
+        ...createValidRunFinishSummary(),
+        survivalTimeS: 10, kills: 31, shotsFired: 31, shotsHit: 31,
+        headshotsPerWave: ruleset === LEGACY_FIXED_WAVE_RULESET ? [0, 0, 0, 0] : [0, 0, 0],
+        finalScore: ruleset === LEGACY_FIXED_WAVE_RULESET ? 221 : 219,
+      } },
+    })),
+    runTokensByRunId: new Map(rows.map(([run_id, ruleset, board_key, tuning_revision]) => [run_id, {
+      run_id, ruleset, board_key, tuning_revision,
+      profile_id: identity.profileId, balance_season: identity.balanceSeason,
+      issued_at: issued, claimed_at: claimed, expires_at: new Date(issued.getTime() + 1_800_000),
+      player_name: "Runner", control_mode: "human", map_id: "bazaar-map",
+      claim_ip_fingerprint: null, claim_user_agent_fingerprint: null,
+      created_ip_fingerprint: null, created_user_agent_fingerprint: null,
+    }])),
+    existingRunIds: new Set(),
+  });
+  assert.deepEqual(plan.malformedRunIds, ["wrong-key", "wrong-revision", "wrong-audit"]);
+  assert.deepEqual(plan.inserts.map(r => [r.runId, r.ruleset, r.boardKey, r.tuningRevision]),
+    rows.slice(0, 3));
+  assert.deepEqual(plan.inserts.map(r => [r.score, r.wavesCleared, r.waveReached]),
+    [[221, 3, 4], [221, 3, 4], [219, 2, 3]]);
 });
 
 test("run finish consumes but cannot switch a token to another profile board", async () => {
@@ -917,6 +969,7 @@ test("run finish normalizes token names and persists active elapsed across pause
     tuningRevision: identity.tuningRevision,
     balanceSeason: identity.balanceSeason,
     boardKey: deriveSharedChampionBoardKey(identity),
+    ruleset: SHARED_CHAMPION_SCORE_RULESET,
     elapsedMs: 1000,
     wallElapsedMs: 20_000,
     score: 5,
@@ -1109,6 +1162,7 @@ test("backfill planning is conservative and idempotent", () => {
   assert.equal(report.inserts[0]?.playerName, "Dimitri");
   assert.equal(report.inserts[0]?.score, 50);
   assert.equal(report.inserts[0]?.elapsedMs, 6000);
+  assert.equal(report.inserts[0]?.ruleset, LEGACY_FIXED_WAVE_RULESET);
   assert.equal(report.inserts[0]?.profileId, null);
   assert.equal(report.inserts[0]?.tuningRevision, null);
   assert.equal(report.inserts[0]?.balanceSeason, null);

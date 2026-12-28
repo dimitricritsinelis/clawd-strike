@@ -36,7 +36,7 @@ function createChampion(
   };
 }
 
-const ENEMIES_PER_WAVE = 10;
+
 const DESKTOP_HUMAN_IDENTITY = getGameplayProfileIdentity("desktop-human");
 const DESKTOP_AGENT_IDENTITY = getGameplayProfileIdentity("desktop-agent");
 
@@ -48,29 +48,28 @@ function waveKillValue(wave: number): number {
   return 5 + (wave - 1) * 2;
 }
 
-function distributeHeadshots(kills: number, headshots: number): number[] {
-  const totalWaves = kills > 0 ? Math.ceil(kills / ENEMIES_PER_WAVE) : 0;
+// An independent reference for the published wave sizes and kill values.
+function killsByWave(kills: number): number[] {
   const result: number[] = [];
-  let remaining = headshots;
-  for (let w = 1; w <= totalWaves; w++) {
-    const killsInWave = Math.min(ENEMIES_PER_WAVE, kills - (w - 1) * ENEMIES_PER_WAVE);
-    const hsInWave = Math.min(remaining, killsInWave);
-    result.push(hsInWave);
-    remaining -= hsInWave;
+  while (kills > 0) {
+    const waveSize = result.length < 2 ? 10 : result.length < 4 ? 12 : 14;
+    result.push(Math.min(kills, waveSize));
+    kills -= waveSize;
   }
   return result;
 }
 
+function distributeHeadshots(kills: number, headshots: number): number[] {
+  return killsByWave(kills).map(count => {
+    const hits = Math.min(count, headshots);
+    headshots -= hits;
+    return hits;
+  });
+}
+
 function computeFinalScore(kills: number, headshotsPerWave: number[]): number {
-  const totalWaves = kills > 0 ? Math.ceil(kills / ENEMIES_PER_WAVE) : 0;
-  let score = 0;
-  for (let w = 1; w <= totalWaves; w++) {
-    const killsInWave = Math.min(ENEMIES_PER_WAVE, kills - (w - 1) * ENEMIES_PER_WAVE);
-    const hsInWave = headshotsPerWave[w - 1] ?? 0;
-    const kv = waveKillValue(w);
-    score += killsInWave * kv + hsInWave * kv;
-  }
-  return score;
+  return killsByWave(kills).reduce((total, count, index) =>
+    total + (count + (headshotsPerWave[index] ?? 0)) * waveKillValue(index + 1), 0);
 }
 
 function buildRunSummary(kills: number, headshots: number) {

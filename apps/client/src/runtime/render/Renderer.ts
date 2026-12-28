@@ -8,7 +8,7 @@ import {
   SRGBColorSpace,
   type Texture,
   Vector2,
-  type Vector3,
+  Vector3,
   type WebGLRenderer,
   WebGLRenderTarget,
   DepthTexture,
@@ -62,6 +62,7 @@ export function attachComposerDepth(composer: EffectComposer): void {
 const GOLDEN_POST_SHADER = {
   uniforms: {
     tDiffuse: { value: null },
+    bulletRipple: { value: new Vector3() },
     resolution: { value: new Vector2(1, 1) },
     bloomStrength: { value: 0.015 },
     bloomThreshold: { value: 0.96 },
@@ -85,6 +86,7 @@ const GOLDEN_POST_SHADER = {
   `,
   fragmentShader: `
     uniform sampler2D tDiffuse;
+    uniform vec3 bulletRipple;
     uniform vec2 resolution;
     uniform float bloomStrength;
     uniform float bloomThreshold;
@@ -101,21 +103,29 @@ const GOLDEN_POST_SHADER = {
 
     void main() {
       vec2 texel = 1.0 / max(resolution, vec2(1.0));
-      vec3 base = texture2D(tDiffuse, vUv).rgb;
+      vec2 uv = vUv;
+      if (bulletRipple.z > 0.) {
+        // A narrow refractive ring around the incoming round, under the HUD.
+        vec2 delta = uv - bulletRipple.xy;
+        float radius = length(delta * resolution) / (bulletRipple.z * resolution.y);
+        float band = 1. - smoothstep(.0, .31, abs(radius - .63));
+        uv -= delta * (.067 * band);
+      }
+      vec3 base = texture2D(tDiffuse, uv).rgb;
       float baseLuma = dot(base, vec3(0.2126, 0.7152, 0.0722));
       if (sharpenStrength > 0.0) {
-        vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, texel.y)).rgb
-          + texture2D(tDiffuse, vUv - vec2(0.0, texel.y)).rgb
-          + texture2D(tDiffuse, vUv + vec2(texel.x, 0.0)).rgb
-          + texture2D(tDiffuse, vUv - vec2(texel.x, 0.0)).rgb;
+        vec3 n = texture2D(tDiffuse, uv + vec2(0.0, texel.y)).rgb
+          + texture2D(tDiffuse, uv - vec2(0.0, texel.y)).rgb
+          + texture2D(tDiffuse, uv + vec2(texel.x, 0.0)).rgb
+          + texture2D(tDiffuse, uv - vec2(texel.x, 0.0)).rgb;
         vec3 detail = base - n * 0.25;
         float limit = 0.25 * max(baseLuma, 0.02);
         base = max(base + clamp(detail * sharpenStrength, vec3(-limit), vec3(limit)), vec3(0.0));
       }
-      vec3 bloom = highlights(texture2D(tDiffuse, vUv + vec2(texel.x * 2.0, 0.0)).rgb);
-      bloom += highlights(texture2D(tDiffuse, vUv - vec2(texel.x * 2.0, 0.0)).rgb);
-      bloom += highlights(texture2D(tDiffuse, vUv + vec2(0.0, texel.y * 2.0)).rgb);
-      bloom += highlights(texture2D(tDiffuse, vUv - vec2(0.0, texel.y * 2.0)).rgb);
+      vec3 bloom = highlights(texture2D(tDiffuse, uv + vec2(texel.x * 2.0, 0.0)).rgb);
+      bloom += highlights(texture2D(tDiffuse, uv - vec2(texel.x * 2.0, 0.0)).rgb);
+      bloom += highlights(texture2D(tDiffuse, uv + vec2(0.0, texel.y * 2.0)).rgb);
+      bloom += highlights(texture2D(tDiffuse, uv - vec2(0.0, texel.y * 2.0)).rgb);
       bloom *= 0.25 * bloomStrength;
 
       {
@@ -293,6 +303,17 @@ export class Renderer {
       composerSamples: this.composer?.readBuffer.samples ?? 0,
       post: Boolean(this.goldenPostPass),
     })}`);
+  }
+
+  /** The world grade runs before the hands and HUD. No extra fullscreen pass. */
+  setTimeDilation(strength: number): void {
+    if (this.goldenPostPass) {
+      this.goldenPostPass.uniforms.gradeSaturation!.value = GOLDEN_POST_SHADER.uniforms.gradeSaturation.value - .23 * strength;
+    }
+  }
+
+  setBulletRipple(ripple: Vector3): void {
+    if (this.goldenPostPass) this.goldenPostPass.uniforms.bulletRipple!.value = ripple;
   }
 
   getAspect(): number {

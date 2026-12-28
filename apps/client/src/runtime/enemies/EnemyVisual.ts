@@ -75,6 +75,7 @@ export const DEATH_SINK_M = 0.15;
 
 /** Render-only reaction to a hit; direction is the bullet's horizontal travel. */
 export type EnemyVisualHitReaction = Readonly<{
+  oneTap?: boolean;
   dirX: number;
   dirZ: number;
   headshot: boolean;
@@ -196,7 +197,7 @@ function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader): Promise<EnemyMode
     .then((gltf) => {
       gltf.scene.updateMatrixWorld(true);
 
-      if (!gltf.scene.getObjectByName("MuzzleSocket") || gltf.animations.length !== 9) {
+      if (!gltf.scene.getObjectByName("MuzzleSocket") || gltf.animations.length !== 10) {
         throw new Error("Raider candidate is missing its rig, socket or animation set");
       }
       // The asset ships pre-optimized (LOD and texture sizing happen offline in
@@ -284,6 +285,7 @@ export class EnemyVisual {
   private footstep = false;
   private disposed = false;
   readonly nameSprite: EnemyNameplate;
+  private waist: Object3D;
   private renderVisible = true;
   private nearOpacity = 1;
   private readonly muzzleAnchor: Group;
@@ -331,6 +333,7 @@ export class EnemyVisual {
       metalness: 0.05,
     });
     this.bodyMesh = new Mesh(bodyGeo, this.bodyMat);
+    this.waist = this.bodyMesh;
     this.bodyMesh.position.y = BODY_HEIGHT_M * 0.5; // center cylinder at half height
     this.root.add(this.bodyMesh);
 
@@ -407,6 +410,7 @@ export class EnemyVisual {
         this.bodyMesh.visible = false;
         this.headMesh.visible = false;
         this.nameSprite.head = modelInstance.getObjectByName("Head") ?? this.headMesh;
+        this.waist = modelInstance.getObjectByName("Pelvis") ?? this.bodyMesh;
         this.nameSprite.crownOffset = 0.25;
       }).catch((error: unknown) => {
         // Model load failed — fallback body/head remain visible.
@@ -437,8 +441,12 @@ export class EnemyVisual {
     }
   }
 
-  headGlintPosition(): Vector3 {
-    const center = this.nameSprite.head.getWorldPosition(new Vector3());
+  waistAtImpact(): Vector3 {
+    return this.waist.getWorldPosition(new Vector3());
+  }
+
+  getHeadCenter(out: Vector3): Vector3 {
+    const center = this.nameSprite.head.getWorldPosition(out);
     if (this.modelRoot) center.y += .095;
     return center;
   }
@@ -530,7 +538,7 @@ export class EnemyVisual {
       : (reaction.hitX - this.root.position.x) * Math.cos(this.yaw)
         - (reaction.hitZ - this.root.position.z) * Math.sin(this.yaw);
     this.animation?.die(this.deathFallAxis.x, this.deathFallAxis.z, reaction?.headshot ?? false, frame?.twistSign,
-      reaction?.hitY === undefined ? 1.2 : reaction.hitY - this.root.position.y, world, entrySide);
+      reaction?.hitY === undefined ? 1.2 : reaction.hitY - this.root.position.y, world, entrySide, reaction?.oneTap);
     if (reaction) this.beginHitFlash(reaction);
     this.applyDeathPose();
   }
@@ -553,6 +561,10 @@ export class EnemyVisual {
       }
     }
     return !visible;
+  }
+
+  getMuzzlePosition(out: Vector3): Vector3 {
+    return this.muzzleAnchor.getWorldPosition(out);
   }
 
   triggerShotFx(): void {

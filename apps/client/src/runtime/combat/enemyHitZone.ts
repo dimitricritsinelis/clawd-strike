@@ -9,6 +9,11 @@ const ENEMY_LEG_THRESHOLD_RATIO = 0.25;
  * head actually begins on a 1.8 m figure.
  */
 const ENEMY_HEAD_THRESHOLD_RATIO = 0.86;
+export const ENEMY_HEAD_CENTER_M = ENEMY_HEIGHT_M * (1 + ENEMY_HEAD_THRESHOLD_RATIO) / 2;
+
+export function isEnemyHeadHeight(hitY: number, feetY: number): boolean {
+  return hitY - feetY > ENEMY_HEIGHT_M * ENEMY_HEAD_THRESHOLD_RATIO;
+}
 
 type EnemyHitZone = "legs" | "body" | "head";
 
@@ -23,11 +28,10 @@ export function resolveEnemyHitDamage(
   feetY: number,
   baseDamage = 25,
 ): EnemyHitDamage {
-  const relativeHitY = hitY - feetY;
-  if (relativeHitY > ENEMY_HEIGHT_M * ENEMY_HEAD_THRESHOLD_RATIO) {
+  if (isEnemyHeadHeight(hitY, feetY)) {
     return { zone: "head", damage: baseDamage * 4, isHeadshot: true };
   }
-  if (relativeHitY < ENEMY_HEIGHT_M * ENEMY_LEG_THRESHOLD_RATIO) {
+  if (hitY - feetY < ENEMY_HEIGHT_M * ENEMY_LEG_THRESHOLD_RATIO) {
     return { zone: "legs", damage: Math.round(baseDamage * 0.5), isHeadshot: false };
   }
   return { zone: "body", damage: baseDamage, isHeadshot: false };

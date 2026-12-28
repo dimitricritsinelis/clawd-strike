@@ -1,7 +1,7 @@
 import { DeterministicRng } from "../utils/Rng";
 
 /**
- * Procedural bullet-hole atlas: one row per surface class, several variants
+ * Procedural bullet-hole atlas: one row per finish, several variants
  * per row. Each cell is authored as a height field (the actual crater, spall
  * flakes, splinters or cracks) from which the albedo shading, tangent-space
  * normal map and parallax depth are all derived, so the lit hole reads as a
@@ -12,13 +12,16 @@ import { DeterministicRng } from "../utils/Rng";
  */
 
 export type DecalSurfaceClass = "masonry" | "wood" | "metal" | "glass" | "soft";
+export type DecalArtwork = DecalSurfaceClass | "plaster" | "ceramic";
 
-/** Atlas row order. Kept here (no three.js import) so the atlas worker stays small. */
+/** Keep the original row indices and their seeds when adding masonry finishes. */
 export const DECAL_SURFACE_CLASSES: readonly DecalSurfaceClass[] = ["masonry", "wood", "metal", "glass", "soft"];
+const ARTWORK_ROWS: readonly DecalArtwork[] = [...DECAL_SURFACE_CLASSES, "plaster", "ceramic"];
 
-const BULLET_HOLE_ATLAS_CELL_PX = 256;
+// Seven 216px rows fit in the same texture budget as five 256px rows.
+const BULLET_HOLE_ATLAS_CELL_PX = 216;
 export const BULLET_HOLE_ATLAS_VARIANTS = 4;
-export const BULLET_HOLE_ATLAS_ROWS = DECAL_SURFACE_CLASSES.length;
+export const BULLET_HOLE_ATLAS_ROWS = ARTWORK_ROWS.length;
 
 /** Deepest cavity any class may encode, as a fraction of the decal edge length. */
 export const BULLET_HOLE_MAX_DEPTH_UV = 0.11;
@@ -28,29 +31,35 @@ export const BULLET_HOLE_MAX_DEPTH_UV = 0.11;
  * Masonry spalls deep; sheet metal dents shallowly; glass and cloth are
  * nearly flat.
  */
-const CLASS_DEPTH_UV: Record<DecalSurfaceClass, number> = {
+const CLASS_DEPTH_UV: Record<DecalArtwork, number> = {
   masonry: 0.11,
   wood: 0.085,
   metal: 0.05,
   glass: 0.012,
   soft: 0.03,
+  plaster: 0.095,
+  ceramic: 0.075,
 };
 
-const CLASS_ROUGHNESS: Record<DecalSurfaceClass, number> = {
+const CLASS_ROUGHNESS: Record<DecalArtwork, number> = {
   masonry: 0.95,
   wood: 0.9,
   metal: 0.55,
   glass: 0.08,
   soft: 1,
+  plaster: 0.98,
+  ceramic: 0.22,
 };
 
 /** Colour written under fully transparent texels so filtering never fringes. */
-const CLASS_FILL_RGB: Record<DecalSurfaceClass, readonly [number, number, number]> = {
+const CLASS_FILL_RGB: Record<DecalArtwork, readonly [number, number, number]> = {
   masonry: [0.96, 0.95, 0.93],
   wood: [0.32, 0.28, 0.24],
   metal: [0.3, 0.25, 0.21],
   glass: [0.95, 0.96, 0.97],
   soft: [0.4, 0.4, 0.4],
+  plaster: [0.97, 0.96, 0.94],
+  ceramic: [0.55, 0.52, 0.48],
 };
 
 export type BulletHoleAtlas = {
@@ -67,8 +76,8 @@ export type BulletHoleAtlas = {
   surface: Uint8Array;
 };
 
-export function bulletHoleAtlasRow(surface: DecalSurfaceClass): number {
-  return DECAL_SURFACE_CLASSES.indexOf(surface);
+export function bulletHoleAtlasRow(artwork: DecalArtwork): number {
+  return ARTWORK_ROWS.indexOf(artwork);
 }
 
 // ── Noise ────────────────────────────────────────────────────────────────────
@@ -715,12 +724,110 @@ function paintSoft(cell: Cell, rng: DeterministicRng, seed: number): void {
   }
 }
 
-const PAINTERS: Record<DecalSurfaceClass, (cell: Cell, rng: DeterministicRng, seed: number) => void> = {
+// A broad, shallow sheet of limewash flakes off around the deeper puncture.
+function paintPlaster(cell: Cell, rng: DeterministicRng, seed: number): void {
+  const { n, px } = cell;
+  const peel = makeChippedOutline(rng, rng.int(11, 18), rng.range(0.39, 0.46), 0.44);
+  const crater = makeChippedOutline(rng, 9, 0.23, 0.26);
+  const core = makeChippedOutline(rng, 8, 0.105, 0.16);
+  const offsetX = rng.range(-0.065, 0.065);
+  const offsetY = rng.range(-0.065, 0.065);
+  for (let j = 0; j < n; j++) {
+    const y = cell.x(j);
+    for (let i = 0; i < n; i++) {
+      const x = cell.x(i);
+      const r = Math.sqrt(x * x + y * y);
+      if (r > 0.8) continue;
+      const index = j * n + i;
+      const grit = fbm(x * 26, y * 26, seed, 2);
+      const dust = (1 - smoothstep(0.26, 0.8, r)) * (0.16 + 0.12 * grit);
+      cell.over(index, 1, 0.99, 0.96, dust);
+
+      const theta = Math.atan2(y, x);
+      const dx = x - offsetX, dy = y - offsetY;
+      const flake = peel(Math.atan2(dy, dx)) - Math.sqrt(dx * dx + dy * dy) + 0.047 * grit;
+      const edge = Math.max(flake, crater(theta) - r);
+      const coverage = clamp01(edge / px + 0.5);
+      if (!coverage) continue;
+
+      // The chalk layer stays nearly flat until the broken, sandy inner wall.
+      const throat = 1 - smoothstep(core(theta), crater(theta) + 0.025 * grit, r);
+      const lip = 1 - smoothstep(0, 0.025, edge);
+      const tone = 0.92 + 0.09 * grit + 0.12 * lip - 0.69 * throat;
+      cell.over(index, tone, tone * 0.98, tone * 0.94, coverage);
+      cell.height[index] = -(0.09 + 0.69 * throat + 0.035 * grit) * coverage;
+      const hole = clamp01((core(theta) - r) / px + 0.5);
+      cell.over(index, 0.035, 0.029, 0.024, hole);
+      cell.height[index] = -hole + cell.height[index]! * (1 - hole);
+    }
+  }
+}
+
+function paintCeramic(cell: Cell, rng: DeterministicRng, seed: number): void {
+  const { n, px } = cell;
+  const chip = makeChippedOutline(rng, rng.int(7, 11), rng.range(0.23, 0.28), 0.34);
+  const core = makeChippedOutline(rng, 7, 0.095, 0.16);
+
+  // A glint of glaze borders each dark fissure. Branches split at a kink
+  // along the parent crack and taper away well before the cell boundary.
+  function fracture(path: [number, number][], width: number): void {
+    cell.stroke(path, width + px * 1.6, px, (index, coverage, along) => {
+      cell.over(index, 1, 0.99, 0.97, coverage * (1 - along) * 0.72);
+    });
+    cell.stroke(path, width, px * 0.4, (index, coverage, along) => {
+      const weight = coverage * (1 - 0.6 * along);
+      cell.height[index] = Math.min(cell.height[index]!, -0.14 * weight);
+      cell.over(index, 0.085, 0.07, 0.06, weight);
+    });
+  }
+  const count = rng.int(4, 7);
+  for (let c = 0; c < count; c++) {
+    const theta = (c + rng.range(-0.32, 0.32)) * Math.PI * 2 / count;
+    const start = chip(theta) * 0.78;
+    const path = crackPath(rng, Math.cos(theta) * start, Math.sin(theta) * start, theta, rng.range(0.37, 0.59), 0.052, 0.36);
+    fracture(path, 0.024);
+    if (c % 2 === 0) {
+      const [x, y] = path[Math.floor(path.length * rng.range(0.32, 0.58))]!;
+      const fork = theta + rng.range(0.58, 1.2) * (rng.next() < 0.5 ? -1 : 1);
+      fracture(crackPath(rng, x, y, fork, rng.range(0.14, 0.25), 0.04, 0.38), 0.014);
+    }
+  }
+
+  // The broken glaze exposes a matte clay body inside a sharp glossy rim.
+  for (let j = 0; j < n; j++) {
+    const y = cell.x(j);
+    for (let i = 0; i < n; i++) {
+      const x = cell.x(i);
+      const r = Math.sqrt(x * x + y * y);
+      if (r > 0.36) continue;
+      const theta = Math.atan2(y, x);
+      const edge = chip(theta) - r;
+      const coverage = clamp01(edge / px + 0.5);
+      if (!coverage) continue;
+      const index = j * n + i;
+      const grain = fbm(x * 42, y * 42, seed, 2);
+      const glaze = 1 - smoothstep(0.012, 0.035, edge + grain * 0.012);
+      const inner = core(theta);
+      const slope = 1 - smoothstep(inner, chip(theta), r);
+      const hole = clamp01((inner - r) / px + 0.5);
+      const tone = 0.8 - 0.53 * slope + 0.08 * grain;
+      cell.over(index, tone, tone * 0.89, tone * 0.77, coverage);
+      cell.over(index, 1, 0.99, 0.97, glaze * coverage);
+      cell.over(index, 0.028, 0.023, 0.02, hole);
+      cell.height[index] = -hole - (1 - hole) * (0.17 + 0.56 * slope - 0.13 * glaze) * coverage;
+      cell.rough[index] = 0.9 - 0.71 * glaze;
+    }
+  }
+}
+
+const PAINTERS: Record<DecalArtwork, (cell: Cell, rng: DeterministicRng, seed: number) => void> = {
   masonry: paintMasonry,
   wood: paintWood,
   metal: paintMetal,
   glass: paintGlass,
   soft: paintSoft,
+  plaster: paintPlaster,
+  ceramic: paintCeramic,
 };
 
 // ── Atlas assembly ───────────────────────────────────────────────────────────
@@ -735,7 +842,7 @@ export function generateBulletHoleAtlas(seed = 1, cellPx = BULLET_HOLE_ATLAS_CEL
   const surface = new Uint8Array(width * height * 4);
 
   for (let row = 0; row < rows; row++) {
-    const surfaceClass = DECAL_SURFACE_CLASSES[row]!;
+    const surfaceClass = ARTWORK_ROWS[row]!;
     const depthScale = CLASS_DEPTH_UV[surfaceClass] / BULLET_HOLE_MAX_DEPTH_UV;
     // Height step of 1 = CLASS_DEPTH_UV of the decal edge; one pixel = 1/cellPx.
     const slopeScale = CLASS_DEPTH_UV[surfaceClass] * cellPx;

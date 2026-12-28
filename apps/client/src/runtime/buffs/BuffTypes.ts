@@ -17,9 +17,15 @@ export type BuffDefinition = {
   vignetteColor: string; // HUD accent color, matches orbColor
 };
 
+/** The first regular drop of a run always gives the player an offensive option. */
+export const OPENING_DROP = {
+  byKill: 3,
+  types: ["rapid_fire", "explosive_rounds", "chain_lightning"],
+} as const satisfies { byKill: number; types: readonly BuffType[] };
+
 /** Nominal per-kill chance before the dry-streak safeguard is applied. */
 export const BUFF_DROP_CHANCE = 0.15;
-/** A seventh would-be miss is converted into a drop, so every 10-kill wave drops at least once. */
+/** A seventh would-be miss is converted into a drop, so every wave drops at least once. */
 export const MAX_CONSECUTIVE_BUFF_NON_DROPS = 6;
 
 export const BUFF_DEFINITIONS: Record<BuffType, BuffDefinition> = {

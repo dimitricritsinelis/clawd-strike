@@ -1,6 +1,5 @@
-import { type PerspectiveCamera, Vector3 } from "three";
 import type { EnemyController } from "../enemies/EnemyController";
-import type { EnemyHitResult } from "../enemies/EnemyManager";
+import type { EnemyRayHit } from "../enemies/EnemyManager";
 import { createLineOfSightScratch, hasLineOfSight } from "../enemies/enemyLineOfSight";
 import { ENEMY_HEIGHT_M } from "../enemies/enemyDimensions";
 import type { WorldColliders } from "../sim/collision/WorldColliders";
@@ -10,7 +9,6 @@ import { resolveEnemyHitDamage } from "./enemyHitZone";
 
 type Point = { x: number; y: number; z: number };
 export type ShotBuffs = {
-  aimbot: boolean;
   oneTap: boolean;
   explosive: boolean;
   lightning: boolean;
@@ -23,31 +21,6 @@ type DamageEvent = {
   enemyId: string;
 };
 
-// Use the combat bounds and world colliders, never the through-wall labels.
-// A different target may be alive for each round of a catch-up burst.
-function visibleHead(camera: PerspectiveCamera, enemies: readonly EnemyController[], world: WorldColliders): EnemyHitResult {
-  camera.updateMatrixWorld();
-  const blockers = enemies.filter(enemy => !enemy.isDead()).map(enemy => enemy.getAabb());
-  const scratch = createLineOfSightScratch();
-  const projected = new Vector3();
-  const head = new Vector3();
-  let best: EnemyHitResult = { hit: false };
-  let closest = Infinity;
-  for (const bounds of blockers) {
-    head.set((bounds.minX + bounds.maxX) / 2, bounds.minY + ENEMY_HEIGHT_M * .93, (bounds.minZ + bounds.maxZ) / 2);
-    projected.copy(head).project(camera);
-    if (Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || Math.abs(projected.z) > 1) continue;
-    const offset = (projected.x * camera.aspect) ** 2 + projected.y ** 2;
-    if (offset >= closest || !hasLineOfSight(camera.position, 0, head, 0, world, blockers, scratch, bounds.id)) continue;
-    closest = offset;
-    best = {
-      hit: true, enemyId: bounds.id, distance: camera.position.distanceTo(head),
-      hitX: head.x, hitY: head.y, hitZ: head.z, feetY: bounds.minY,
-    };
-  }
-  return best;
-}
-
 function chest(enemy: EnemyController): Point {
   const { x, y, z } = enemy.getPosition();
   return { x, y: y + ENEMY_HEIGHT_M * .6, z };
@@ -55,28 +28,27 @@ function chest(enemy: EnemyController): Point {
 
 /** Resolve all damage before AI movement and the single end-of-frame death pass. */
 export function resolvePlayerShot(
-  camera: PerspectiveCamera, enemies: readonly EnemyController[], world: WorldColliders,
-  shot: Ak47ShotEvent, rayHit: EnemyHitResult, buffs: ShotBuffs, tuning: GameplayTuning,
+  enemies: readonly EnemyController[], world: WorldColliders,
+  shot: Ak47ShotEvent, entries: readonly EnemyRayHit[], buffs: ShotBuffs, tuning: GameplayTuning,
 ) {
-  const aim = buffs.aimbot ? visibleHead(camera, enemies, world) : null;
-  const hit = aim?.hit ? aim : rayHit;
-  const direct = hit.hit ? enemies.find(enemy => enemy.id === hit.enemyId) : undefined;
+  const rail: Point[] | undefined = buffs.oneTap ? [] : undefined;
   const hits: DamageEvent[] = [];
   const arcs: { from: Point; to: Point }[] = [];
-  const shocks: Point[] = [];
+  let direct: EnemyController | undefined;
+  let shock: Point | undefined;
+  const chainOrigins: Point[] = [];
   let kills = 0;
   let explosion: Point | undefined;
+  let blastHeight: number | undefined;
 
-  function damageEnemy(enemy: EnemyController, worldPos: Point, damage: number, isHeadshot: boolean) {
-    // Only direct hits have a bullet entry point. Aimbot can redirect the ray.
-    if (enemy === direct && hit.hit) {
-      const distance = Math.max(hit.distance, .001);
+  function damageEnemy(enemy: EnemyController, worldPos: Point, damage: number, isHeadshot: boolean, bullet = false) {
+    if (bullet) {
       enemy.applyDamage(damage, isHeadshot, {
-        hitX: hit.hitX, hitY: hit.hitY, hitZ: hit.hitZ,
-        dirX: (hit.hitX - camera.position.x) / distance,
-        dirY: (hit.hitY - camera.position.y) / distance,
-        dirZ: (hit.hitZ - camera.position.z) / distance,
+        hitX: worldPos.x, hitY: worldPos.y, hitZ: worldPos.z,
+        dirX: shot.direction.x || 0, dirY: shot.direction.y || 0, dirZ: shot.direction.z || 0,
+        ...(buffs.oneTap && { oneTap: true }),
       });
+      rail?.push(worldPos);
     } else {
       enemy.applyDamage(damage, isHeadshot);
     }
@@ -86,16 +58,31 @@ export function resolvePlayerShot(
     else hits.push({ enemyId: enemy.id, worldPos, damage, isHeadshot });
     if (enemy.isDead()) {
       kills++;
-      if (buffs.lightning) shocks.push(chest(enemy));
+      if (buffs.lightning) chainOrigins.push(chest(enemy));
     }
   }
 
-  if (hit.hit && direct) {
+  // Resolve the whole line before any splash or chain pulse. Only the first
+  // contact can score a headshot or detonate the round.
+  for (const hit of entries) {
+    const enemy = enemies.find(candidate => candidate.id === hit.enemyId);
+    if (!enemy || enemy.isDead()) continue;
     const { damage, isHeadshot } = resolveEnemyHitDamage(hit.hitY, hit.feetY);
     const worldPos = { x: hit.hitX, y: hit.hitY, z: hit.hitZ };
-    damageEnemy(direct, worldPos, buffs.oneTap ? tuning.enemy.combat.maxHealth : damage, isHeadshot);
-    if (buffs.explosive) explosion = worldPos;
-  } else if (buffs.explosive && shot.hit && shot.hitPoint && shot.hitNormal) {
+    if (!direct) {
+      direct = enemy;
+      if (buffs.lightning) shock = chest(enemy);
+      if (buffs.explosive) {
+        explosion = worldPos;
+        if (enemy.isGrounded()) blastHeight = Math.max(0, hit.hitY - hit.feetY);
+      }
+    }
+    // One combined impact preserves the bullet's hit zone and fall direction.
+    const bullet = buffs.oneTap ? tuning.enemy.combat.maxHealth : damage;
+    const bonus = shock && bullet < enemy.getHealth() ? tuning.buffs.shockDamage : 0;
+    damageEnemy(enemy, worldPos, bullet + bonus, enemy === direct && isHeadshot, true);
+  }
+  if (!direct && buffs.explosive && shot.hit && shot.hitPoint && shot.hitNormal) {
     // Start just outside the struck surface so the wall shields only its far side.
     const { hitPoint, hitNormal } = shot;
     explosion = {
@@ -105,7 +92,7 @@ export function resolvePlayerShot(
     };
   }
 
-  if (explosion || shocks.length) {
+  if (explosion || chainOrigins.length) {
     const scratch = createLineOfSightScratch();
     const { splashRadiusM, splashDamage, chainRadiusM, chainDamage } = tuning.buffs;
     function pulse(origin: Point, radius: number, damage: number, lightning: boolean) {
@@ -120,10 +107,8 @@ export function resolvePlayerShot(
     }
     if (explosion) pulse(explosion, splashRadiusM, splashDamage, false);
     // Each newly killed enemy appends one pulse. Dead enemies cannot be hit again.
-    for (const origin of shocks) pulse(origin, chainRadiusM, chainDamage, true);
+    for (const origin of chainOrigins) pulse(origin, chainRadiusM, chainDamage, true);
   }
-  // The reticle can be well clear of a redirected hit. Keep its visual cue
-  // at the resolved head, never a splash victim or the fallback weapon ray.
-  const aimPoint = aim?.hit && direct ? hits[0]?.worldPos : undefined;
-  return { directHit: Boolean(direct), hits, kills, explosion, arcs, aimPoint };
+  const aimPoint = shot.aimLocked && direct && hits[0]?.isHeadshot ? hits[0].worldPos : undefined;
+  return { directHit: Boolean(direct), hits, kills, explosion, blastHeight, shock, arcs, aimPoint, rail };
 }

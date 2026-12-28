@@ -13,47 +13,47 @@ test("buff effect text matches the shared gameplay baseline", () => {
   const copy = createBuffDisplayCopy(DESKTOP_HUMAN_GAMEPLAY_TUNING);
 
   assert.deepEqual(copy.compactEffects, {
-    speed_boost: "+20% speed",
-    rapid_fire: "+25% RPM · +35% reload",
-    unlimited_ammo: "Infinite ammo",
+    speed_boost: "+20% speed · 2× on kill",
+    rapid_fire: "900–1200 RPM · +100/kill",
+    unlimited_ammo: "Infinite ammo · Steady aim",
     health_boost: "30 shield",
-    vampire: "+30 HP per kill",
-    one_tap: "Lethal direct hits",
-    god_mode: "Invincible",
-    chain_lightning: "60 dmg · 8 m on kill",
+    vampire: "+30 HP/kill · 150 max",
+    one_tap: "Pierces and kills in a line",
+    god_mode: "Invincible · 360° shield",
+    chain_lightning: "+25 on hit · 14 m chain on kill",
     explosive_rounds: "40 splash dmg · 4 m",
-    bullet_time: "40% enemy speed",
-    aimbot: "Auto headshots",
-    berserker: "+2s to timers per kill",
+    bullet_time: "25% enemy speed",
+    aimbot: "1 headshot per press",
+    berserker: "+2s to timers/kill · Orb at 3",
   });
   assert.deepEqual(copy.detailedEffects, {
-    speed_boost: "+20% movement speed",
-    rapid_fire: "+25% fire rate, +35% reload speed",
-    unlimited_ammo: "Fire continuously without reloading",
-    health_boost: "30 shield points absorb damage first",
-    vampire: "Restore 30 HP per kill",
-    one_tap: "Every direct hit kills, even leg shots",
-    god_mode: "Take no damage to health or shield",
-    chain_lightning: "Kills shock enemies within 8 m for 60 damage",
-    explosive_rounds: "Bullet impacts deal 40 splash damage within 4 m",
-    bullet_time: "Enemies move and fire at 40% speed",
-    aimbot: "Shots target the visible head nearest your crosshair",
-    berserker: "Each kill adds 2s to all active buff timers",
+    speed_boost: "+20% speed. Running keeps your aim steady. Kills grant 2× base speed for 1.5s",
+    rapid_fire: "900 RPM, +100 per kill up to 1200. Less recoil and +35% reload speed",
+    unlimited_ammo: "Infinite ammo. Fire continuously for 0.5s to remove spread and recoil",
+    health_boost: "Absorb 30 damage before losing HP. Pick up Iron Skin again to refill",
+    vampire: "Heal 30 HP per kill, up to 150. When it ends, HP above 100 drains at 10/s",
+    one_tap: "Each shot kills every enemy in its path until it hits cover",
+    god_mode: "A 360° shield blocks all hits and preserves Iron Skin",
+    chain_lightning: "+25 damage on nonlethal hits. Kills chain 60 damage to exposed enemies within 14 m",
+    explosive_rounds: "Impacts deal 40 damage to other exposed enemies within 4 m",
+    bullet_time: "Enemies move and fire at 25% speed. Their bullets travel at 10 m/s",
+    aimbot: "Tracks the visible head closest to your crosshair. Release fire after each locked shot",
+    berserker: "+2s per kill to all buff timers. Auto-collect one bonus orb at 3 kills",
   });
-  assert.equal(copy.standardDurationLabel, "10s");
+  assert.equal(copy.standardDurationLabel, "12s");
   assert.deepEqual(copy.durationLabels, {
-    speed_boost: "10s",
-    rapid_fire: "10s",
-    unlimited_ammo: "10s",
+    speed_boost: "12s",
+    rapid_fire: "12s",
+    unlimited_ammo: "12s",
     health_boost: "Until depleted",
-    vampire: "10s",
-    one_tap: "10s",
-    god_mode: "10s",
-    chain_lightning: "10s",
-    explosive_rounds: "10s",
-    bullet_time: "10s",
-    aimbot: "10s",
-    berserker: "10s",
+    vampire: "12s",
+    one_tap: "12s",
+    god_mode: "12s",
+    chain_lightning: "12s",
+    explosive_rounds: "12s",
+    bullet_time: "12s",
+    aimbot: "12s",
+    berserker: "12s",
   });
 });
 
@@ -69,6 +69,7 @@ test("buff copy follows a future profile tuning instead of retaining baseline nu
       freeReloads: false,
       shieldHealth: 25,
       shieldPersistsUntilBroken: false,
+      shockDamage: 15,
       chainDamage: 35,
       chainRadiusM: 6,
       splashDamage: 20,
@@ -79,20 +80,20 @@ test("buff copy follows a future profile tuning instead of retaining baseline nu
   };
   const copy = createBuffDisplayCopy(divergentTuning);
 
-  assert.equal(copy.compactEffects.speed_boost, "+10% speed");
-  assert.equal(copy.compactEffects.rapid_fire, "+11.1% RPM · +20% reload");
+  assert.equal(copy.compactEffects.speed_boost, "+10% speed · 2× on kill");
+  assert.equal(copy.compactEffects.rapid_fire, "667–1200 RPM · +100/kill");
   assert.equal(copy.compactEffects.unlimited_ammo, "Standard ammo");
   assert.equal(copy.compactEffects.health_boost, "25 shield");
   assert.equal(copy.detailedEffects.health_boost, "+25 overshield (absorbs damage first)");
   assert.equal(copy.standardDurationLabel, "8s");
-  assert.equal(copy.detailedEffects.rapid_fire, "+11.1% fire rate, +20% reload speed");
+  assert.equal(copy.detailedEffects.rapid_fire, "667 RPM, +100 per kill up to 1200. Less recoil and +20% reload speed");
   assert.equal(copy.durationLabels.health_boost, "8s");
-  assert.equal(copy.compactEffects.chain_lightning, "35 dmg · 6 m on kill");
+  assert.equal(copy.compactEffects.chain_lightning, "+15 on hit · 6 m chain on kill");
   assert.equal(copy.compactEffects.explosive_rounds, "20 splash dmg · 3.5 m");
-  assert.equal(copy.detailedEffects.chain_lightning, "Kills shock enemies within 6 m for 35 damage");
-  assert.equal(copy.detailedEffects.explosive_rounds, "Bullet impacts deal 20 splash damage within 3.5 m");
+  assert.equal(copy.detailedEffects.chain_lightning, "+15 damage on nonlethal hits. Kills chain 35 damage to exposed enemies within 6 m");
+  assert.equal(copy.detailedEffects.explosive_rounds, "Impacts deal 20 damage to other exposed enemies within 3.5 m");
   assert.equal(copy.compactEffects.bullet_time, "55% enemy speed");
-  assert.equal(copy.compactEffects.berserker, "+1.5s to timers per kill");
+  assert.equal(copy.compactEffects.berserker, "+1.5s to timers/kill · Orb at 3");
   assert.equal(copy.durationLabels.aimbot, "8s");
 });
 

@@ -56,6 +56,12 @@ export class EnemyCalls {
   private reply: Reply | null = null;
   private candidate: { kind: EnemyCallKind; options: EnemyAk47ShotOptions; score: number } | null = null;
 
+  retire(id: string): void {
+    this.speakers.delete(id);
+    if (this.reply?.from.id === id || this.reply?.partner.id === id) this.reply = null;
+    if (this.candidate?.options.sourceId === id) this.candidate = null;
+  }
+
   private speaker(id: string): Speaker {
     let speaker = this.speakers.get(id);
     if (!speaker) {

@@ -12,14 +12,17 @@ import {
 export const HIGH_SCORE_MAP_ID_MAX_LENGTH = 64;
 const SITEWIDE_CHAMPION_SCOPE = "sitewide";
 export const SITEWIDE_CHAMPION_BOARD_KEY = "default";
-export const SHARED_CHAMPION_SCORE_RULESET = "wave-score-v4-k5-wi2-hs2x-b10";
+export const LEGACY_FIXED_WAVE_RULESET = "wave-score-v4-k5-wi2-hs2x-b10";
+export const SHARED_CHAMPION_SCORE_RULESET = "wave-score-v5-k5-wi2-hs2x-b10-12-14";
+export type SharedChampionScoreRuleset = typeof SHARED_CHAMPION_SCORE_RULESET | typeof LEGACY_FIXED_WAVE_RULESET;
 const SHARED_CHAMPION_PROFILE_BOARD_KEY_VERSION = "profile-v2";
+/** Simultaneous enemies. Later waves refill empty slots. */
 export const SHARED_CHAMPION_WAVE_ENEMY_COUNT = 10;
-// Fastest legal cadence across every currently registered gameplay profile.
-// All three profiles currently share the Desktop Human 0.08 s Rapid Fire
-// baseline. A future faster profile must update this validation bound as part
-// of the same revisioned balance change.
-export const SHARED_CHAMPION_FIRE_INTERVAL_S = 0.08;
+const OPENING_WAVE_SIZES = [10, 10, 12, 12] as const;
+const LATER_WAVE_SIZE = 14;
+// Bloodlust reaches 1200 RPM after three kills. Keep the server ceiling
+// tied to the fastest legal profile, including the ramp.
+export const SHARED_CHAMPION_FIRE_INTERVAL_S = 60 / 1200;
 const SHARED_CHAMPION_KILL_SCORE = 5;
 const SHARED_CHAMPION_WAVE_SCORE_INCREMENT = 2;
 export const SHARED_CHAMPION_RUN_TOKEN_TTL_MS = 30 * 60 * 1000;
@@ -177,9 +180,16 @@ export function isGameplayProfileCompatibleWithControlMode(
 
 /** A tuning revision identifies how a run was played, not a new competition. */
 export function deriveSharedChampionBoardKey(identity: GameplayProfileIdentity): string {
+  return deriveStoredBoardKey(identity, SHARED_CHAMPION_SCORE_RULESET);
+}
+
+export function deriveStoredBoardKey(
+  identity: GameplayProfileIdentity,
+  ruleset: SharedChampionScoreRuleset,
+): string {
   return [
     SHARED_CHAMPION_PROFILE_BOARD_KEY_VERSION,
-    SHARED_CHAMPION_SCORE_RULESET,
+    ruleset,
     identity.balanceSeason,
     identity.profileId,
   ].map((part) => encodeURIComponent(part)).join(":");
@@ -232,21 +242,48 @@ export function computeAccuracyPercent(shotsHit: number, shotsFired: number): nu
   return normalizeAccuracyPercent((shotsHit / shotsFired) * 100);
 }
 
+/** Total kills required to clear this 1-indexed wave, including reinforcements. */
+export function getWaveEnemyCount(wave: number): number {
+  return OPENING_WAVE_SIZES[Math.max(1, Math.floor(wave)) - 1] ?? LATER_WAVE_SIZE;
+}
+
+function waveSizeForScore(wave: number, ruleset: SharedChampionScoreRuleset): number {
+  return ruleset === LEGACY_FIXED_WAVE_RULESET ? 10 : getWaveEnemyCount(wave);
+}
+
+/** Bounded even for untrusted kill totals. The fixed-size tail needs no iteration. */
+export function getWavesCleared(
+  kills: number,
+  ruleset: SharedChampionScoreRuleset = SHARED_CHAMPION_SCORE_RULESET,
+): number {
+  let remaining = normalizeRunCount(kills);
+  if (ruleset === LEGACY_FIXED_WAVE_RULESET) return Math.floor(remaining / 10);
+  let cleared = 0;
+  for (const size of OPENING_WAVE_SIZES) {
+    if (remaining < size) return cleared;
+    remaining -= size;
+    cleared++;
+  }
+  return cleared + Math.floor(remaining / LATER_WAVE_SIZE);
+}
+
 /** Base kill value for a 1-indexed wave number. */
 export function getWaveKillValue(wave: number): number {
   return SHARED_CHAMPION_KILL_SCORE + (Math.max(1, wave) - 1) * SHARED_CHAMPION_WAVE_SCORE_INCREMENT;
 }
 
 /** Wave-scaled score from kills + per-wave headshot distribution. */
-export function calculateSharedChampionScore(kills: number, headshotsPerWave: number[]): number {
-  const normalizedKills = normalizeRunCount(kills);
-  const totalWaves = Math.ceil(normalizedKills / SHARED_CHAMPION_WAVE_ENEMY_COUNT);
+export function calculateSharedChampionScore(
+  kills: number,
+  headshotsPerWave: readonly number[],
+  ruleset: SharedChampionScoreRuleset = SHARED_CHAMPION_SCORE_RULESET,
+): number {
+  let remaining = normalizeRunCount(kills);
   let score = 0;
-  for (let w = 1; w <= totalWaves; w++) {
-    const killsInWave = Math.min(
-      SHARED_CHAMPION_WAVE_ENEMY_COUNT,
-      normalizedKills - (w - 1) * SHARED_CHAMPION_WAVE_ENEMY_COUNT,
-    );
+  for (let w = 1; remaining > 0; w++) {
+    if (w > MAX_HEADSHOTS_PER_WAVE_ENTRIES) throw new RangeError("Too many waves to score");
+    const killsInWave = Math.min(remaining, waveSizeForScore(w, ruleset));
+    remaining -= killsInWave;
     const hsInWave = normalizeRunCount(headshotsPerWave[w - 1] ?? 0);
     const kv = getWaveKillValue(w);
     score += killsInWave * kv + hsInWave * kv;
@@ -281,6 +318,14 @@ export function createSharedChampion(input: {
   };
 }
 
+function hasChampionBoardMetadata(record: Record<string, unknown>): boolean {
+  return record.profileId != null
+    || record.tuningRevision != null
+    || record.balanceSeason != null
+    || (record.boardKey != null && record.boardKey !== SITEWIDE_CHAMPION_BOARD_KEY)
+    || record.ruleset != null;
+}
+
 export function parseSharedChampion(value: unknown): SharedChampion | null {
   if (!value || typeof value !== "object") return null;
 
@@ -294,11 +339,7 @@ export function parseSharedChampion(value: unknown): SharedChampion | null {
   const updatedAt = new Date(record.updatedAt);
   if (Number.isNaN(updatedAt.getTime())) return null;
 
-  const hasAnyIdentityMetadata = record.profileId != null
-    || record.tuningRevision != null
-    || record.balanceSeason != null
-    || (record.boardKey != null && record.boardKey !== SITEWIDE_CHAMPION_BOARD_KEY)
-    || record.ruleset != null;
+  const hasAnyIdentityMetadata = hasChampionBoardMetadata(record);
   const identity = hasAnyIdentityMetadata
     ? parseStoredGameplayProfileIdentity(record)
     : null;
@@ -323,9 +364,14 @@ export function parseSharedChampion(value: unknown): SharedChampion | null {
 export function parseSharedChampionGetResponse(value: unknown): SharedChampionGetResponse | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
-  return {
-    champion: record.champion === null ? null : parseSharedChampion(record.champion),
-  };
+  const candidate = record.champion;
+  if (candidate === null) return { champion: null };
+  const champion = parseSharedChampion(candidate);
+  // A response for a different competition must never clear this board.
+  // Keep the old empty-state behavior for an invalid, unscoped display name.
+  if (champion) return { champion };
+  if (!candidate || typeof candidate !== "object" || !("holderName" in candidate)) return null;
+  return hasChampionBoardMetadata(candidate) ? null : { champion: null };
 }
 
 /**
@@ -413,10 +459,12 @@ export function parseSharedChampionRunFinishResponse(value: unknown): SharedCham
   const reason = record.reason;
   if (!(typeof reason === "string" || reason === null)) return null;
   const normalizedReason: string | null = typeof reason === "string" ? reason : null;
+  const parsed = parseSharedChampionGetResponse(record);
+  if (!parsed) return null;
   return {
     accepted: record.accepted,
     updated: record.updated,
-    champion: record.champion === null ? null : parseSharedChampion(record.champion),
+    champion: parsed.champion,
     reason: normalizedReason,
   };
 }
@@ -456,6 +504,7 @@ export function calculateSharedChampionMaxShotsFired(activeElapsedMs: number): n
 export function validateSharedChampionRunSummary(
   summary: SharedChampionRunSummary,
   wallElapsedMs: number,
+  ruleset: SharedChampionScoreRuleset = SHARED_CHAMPION_SCORE_RULESET,
 ): SharedChampionRunValidation {
   const normalizedWallElapsedMs = Number.isFinite(wallElapsedMs)
     ? Math.max(0, Math.round(wallElapsedMs))
@@ -490,12 +539,23 @@ export function validateSharedChampionRunSummary(
     };
   }
 
+  if (!Number.isSafeInteger(summary.kills) || summary.kills < 0 || summary.kills > maxKills) {
+    return {
+      ok: false,
+      reason: "kills-exceed-cap",
+      computedScore: 0,
+      elapsedMs: activeElapsedMs,
+      maxKills,
+      maxShotsFired,
+    };
+  }
+
   // ── Per-wave headshot validation ──────────────────────────────────────────
   const expectedWaveCount = summary.kills > 0
-    ? Math.ceil(summary.kills / SHARED_CHAMPION_WAVE_ENEMY_COUNT)
+    ? getWavesCleared(summary.kills - 1, ruleset) + 1
     : 0;
 
-  if (summary.headshotsPerWave.length !== expectedWaveCount) {
+  if (expectedWaveCount > MAX_HEADSHOTS_PER_WAVE_ENTRIES || summary.headshotsPerWave.length !== expectedWaveCount) {
     return {
       ok: false,
       reason: "headshots-per-wave-length-mismatch",
@@ -508,13 +568,12 @@ export function validateSharedChampionRunSummary(
 
   let headshotsPerWaveSum = 0;
   let minimumKillingShots = 0;
+  let remaining = summary.kills;
   for (let w = 0; w < summary.headshotsPerWave.length; w++) {
     const hsInWave = summary.headshotsPerWave[w]!;
-    const killsInWave = Math.min(
-      SHARED_CHAMPION_WAVE_ENEMY_COUNT,
-      summary.kills - w * SHARED_CHAMPION_WAVE_ENEMY_COUNT,
-    );
-    if (hsInWave < 0 || hsInWave > killsInWave) {
+    const killsInWave = Math.min(remaining, waveSizeForScore(w + 1, ruleset));
+    remaining -= killsInWave;
+    if (!Number.isSafeInteger(hsInWave) || hsInWave < 0 || hsInWave > killsInWave) {
       return {
         ok: false,
         reason: "headshots-per-wave-out-of-range",
@@ -525,7 +584,7 @@ export function validateSharedChampionRunSummary(
       };
     }
     headshotsPerWaveSum += hsInWave;
-    minimumKillingShots += Math.max(1, hsInWave);
+    minimumKillingShots += Math.max(Math.ceil(killsInWave / SHARED_CHAMPION_WAVE_ENEMY_COUNT), hsInWave);
   }
 
   if (headshotsPerWaveSum !== summary.headshots) {
@@ -540,7 +599,7 @@ export function validateSharedChampionRunSummary(
   }
 
   // ── Score computation using wave-scaled formula ───────────────────────────
-  const computedScore = calculateSharedChampionScore(summary.kills, summary.headshotsPerWave);
+  const computedScore = calculateSharedChampionScore(summary.kills, summary.headshotsPerWave, ruleset);
   const expectedAccuracy = computeAccuracyPercent(summary.shotsHit, summary.shotsFired);
   const reportedScore = normalizeScore(summary.finalScore);
 
@@ -566,8 +625,8 @@ export function validateSharedChampionRunSummary(
     };
   }
 
-  // Splash and lightning can kill the rest of a wave. Each killing bullet
-  // still requires a hit, can earn only one headshot and cannot cross waves.
+  // A bullet can kill only the live enemies, earn at most one headshot and
+  // cannot hit another wave or reinforcements spawned after the shot.
   const extraKills = summary.extraKills ?? 0;
   const killingShots = summary.kills - extraKills;
   if (!Number.isSafeInteger(extraKills) || extraKills < 0
@@ -586,17 +645,6 @@ export function validateSharedChampionRunSummary(
     return {
       ok: false,
       reason: "kills-exceed-shots-hit",
-      computedScore,
-      elapsedMs: activeElapsedMs,
-      maxKills,
-      maxShotsFired,
-    };
-  }
-
-  if (summary.kills > maxKills) {
-    return {
-      ok: false,
-      reason: "kills-exceed-cap",
       computedScore,
       elapsedMs: activeElapsedMs,
       maxKills,

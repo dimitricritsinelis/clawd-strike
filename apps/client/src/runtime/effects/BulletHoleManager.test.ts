@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BoxGeometry,
+  Float32BufferAttribute,
   InstancedMesh,
   Matrix4,
   Mesh,
@@ -21,6 +22,7 @@ import {
   SURFACE_BEHIND_COLLIDER_TOLERANCE_M,
   resolveDecalSizeM,
 } from "./BulletHoleManager";
+import { bulletHoleAtlasRow } from "./bulletHoleAtlas";
 
 const DOWN = { x: 0, y: -1, z: 0 };
 const FORWARD = { x: 0, y: 0, z: -1 };
@@ -88,6 +90,30 @@ test("the hole lands on the visible wall when the collider face is inside the ar
   holes.spawnFromShot({ x: 0.5, y: 2, z: 5 }, FORWARD, { distance: 5.5, point: { x: 0.5, y: 2, z: -0.5 }, normal: { x: 0, y: 0, z: 1 } }, 5.5);
   assert.equal(holes.getLastDecalInfo().placement, "surface");
   assert.ok(Math.abs(decalTransform(scene, 0).position.z - 0.003) < 1e-4);
+  holes.dispose(scene);
+});
+
+test("blast cues share the visible bullet mark and its normal, including in reduced motion", () => {
+  const scene = new Scene();
+  const wall = makeWall();
+  wall.updateMatrixWorld(true);
+  const contacts: [Vector3, Vector3][] = [];
+  const holes = new BulletHoleManager(scene, 42, {
+    getSurfaceRoots: () => [wall],
+    reducedMotion: { matches: true },
+    onImpact: (_, point, normal) => contacts.push([new Vector3().copy(point), new Vector3().copy(normal)]),
+  });
+  const eye = { x: 0, y: 1.5, z: 5 };
+  holes.spawnFromShot(eye, FORWARD, {
+    distance: 5.5, point: { x: 0, y: 1.5, z: -.5 }, normal: { x: 1, y: 0, z: 0 },
+  }, 5.5);
+  holes.spawnFromShot(eye, { x: 0, y: 1, z: 0 }, null, 200);
+  assert.equal(contacts.length, 1, "only a real contact produces a blast");
+  const [point, normal] = contacts[0]!;
+  const mark = decalTransform(scene, 0);
+  assert.ok(mark.position.distanceTo(point) < .004);
+  assert.ok(mark.normal.dot(normal) > .999);
+  assert.equal(holes.getImpactParticles().getInstanceCount(), 0);
   holes.dispose(scene);
 });
 
@@ -215,5 +241,101 @@ test("without surface roots the collider hit is still marked", () => {
   assert.equal(decalMesh(scene).count, 1);
   holes.spawnFromShot({ x: 0, y: 1, z: 5 }, DOWN, null, 200);
   assert.equal(decalMesh(scene).count, 1, "a miss with nothing to mark leaves nothing");
+  holes.dispose(scene);
+});
+
+test("a grazing shot stretches a hard surface groove downstream, keeping normal depth", () => {
+  const { scene, holes } = makeWorld(makeWall());
+  const direction = new Vector3(1, .2, -.25).normalize();
+  const origin = new Vector3(0, 2, 0).addScaledVector(direction, -4);
+  holes.spawnFromShot(origin, direction, null, 20);
+  const matrix = new Matrix4();
+  decalMesh(scene).getMatrixAt(0, matrix);
+  const x = new Vector3().setFromMatrixColumn(matrix, 0);
+  const y = new Vector3().setFromMatrixColumn(matrix, 1);
+  assert.ok(x.length() > 1.7 * y.length());
+  assert.ok(x.normalize().dot(new Vector3(1, .2, 0).normalize()) > .999);
+  assert.ok(decalTransform(scene, 0).normal.z > .999);
+  const chips = holes.getImpactParticles().getActiveParticles("chip");
+  assert.ok(chips.length > 0 && chips.every(p => p.vx > 0 && p.vz > 0));
+  holes.dispose(scene);
+});
+
+test("a narrow edge and swaying cloth react without unsupported marks", () => {
+  const wire = new Mesh(new BoxGeometry(.008, 3, .008), new MeshStandardMaterial({ name: "iron" }));
+  wire.position.set(0, 1.5, 1);
+  const cloth = makeWall("woven_cloth");
+  const count = cloth.geometry.getAttribute("position").count;
+  cloth.geometry.setAttribute("breeze", new Float32BufferAttribute(new Float32Array(count * 4).fill(.015), 4));
+  const { scene, holes } = makeWorld(wire, cloth);
+  holes.spawnFromShot({ x: 0, y: 1.5, z: 5 }, FORWARD, null, 20);
+  assert.equal(holes.getLastDecalInfo().placement, "none");
+  assert.ok(holes.getImpactParticles().getActiveParticles("chip").some(p => p.r > 1));
+  holes.spawnFromShot({ x: 1, y: 1.5, z: 5 }, FORWARD, null, 20);
+  assert.equal(holes.getDecalCount(), 0);
+  assert.ok(holes.getImpactParticles().getActiveParticles("dust").some(p => p.length > 4));
+  holes.dispose(scene);
+});
+
+test("material contact selects the finish and sound even with motion reduced", () => {
+  const scene = new Scene();
+  const walls = [makeWall("stucco"), makeWall("glazed_tile"), makeWall("bronze"), makeWall("glass")];
+  walls.forEach((wall, i) => { wall.position.x = i * 8; });
+  const contacts: string[] = [];
+  const holes = new BulletHoleManager(scene, 5, {
+    getSurfaceRoots: () => walls, reducedMotion: { matches: true },
+    onImpact: material => contacts.push(material),
+  });
+  for (let i = 0; i < walls.length; i++) holes.spawnFromShot({ x: i * 8, y: 2, z: 4 }, FORWARD, null, 20);
+  assert.deepEqual(contacts, ["plaster", "ceramic", "brass", "glass"]);
+  assert.equal(holes.getImpactParticles().getInstanceCount(), 0);
+  const cells = decalMesh(scene).geometry.getAttribute("decalCell");
+  for (const [i, artwork] of (["plaster", "ceramic", "metal", "glass"] as const).entries()) {
+    assert.equal(cells.getY(i), bulletHoleAtlasRow(artwork));
+  }
+  holes.dispose(scene);
+});
+
+test("a leaf sheds fragments only in front of cover and never takes the explosion", () => {
+  const scene = new Scene();
+  const contacts: string[] = [];
+  const roots = [makeWall("leaves", 3), makeWall("timber")];
+  const holes = new BulletHoleManager(scene, 17, {
+    getSurfaceRoots: () => roots, onImpact: surface => contacts.push(surface),
+  });
+  const eye = { x: 0, y: 1, z: 5 };
+  holes.spawnFromShot(eye, FORWARD, null, 10);
+  assert.deepEqual(contacts, ["wood"]);
+  assert.ok(holes.getImpactParticles().getActiveParticles("chip").some(p => p.z > 2.9));
+  assert.equal(holes.getDecalCount(), 1);
+  holes.clear();
+  holes.spawnFromShot(eye, FORWARD, { distance: 1, point: { ...eye, z: 4 }, normal: { x: 0, y: 0, z: 1 } }, 1);
+  assert.equal(holes.getImpactParticles().getActiveParticles("chip").some(p => p.z < 3.5), false);
+  holes.dispose(scene);
+});
+
+test("chips bounce once on a raised tread, pause in flight, and expire", () => {
+  const tread = new Mesh(new BoxGeometry(5, 1, 5), new MeshStandardMaterial({ name: "paving" }));
+  const { scene, holes } = makeWorld(tread);
+  holes.spawnFromShot({ x: 0, y: 2, z: 0 }, DOWN, null, 10);
+  const particles = holes.getImpactParticles();
+  const chips = particles.getActiveParticles("chip");
+  assert.ok(chips.length && chips.every(p => p.length > 0 && p.thickness > 0));
+  let bounces = 0;
+  for (let i = 0; i < 40; i++) {
+    const before = chips.map(p => p.vy);
+    holes.update(1 / 60);
+    for (const [j, chip] of chips.entries()) {
+      if (before[j]! < 0 && chip.vy > 0) {
+        assert.ok(chip.bounced && chip.y >= .5 && chip.vy < -before[j]!);
+        bounces++;
+      }
+    }
+    const paused = chips.map(p => p.y);
+    holes.update(0);
+    assert.deepEqual(chips.map(p => p.y), paused);
+  }
+  assert.ok(bounces > 0 && bounces <= chips.length);
+  assert.equal(particles.getInstanceCount(), 0);
   holes.dispose(scene);
 });

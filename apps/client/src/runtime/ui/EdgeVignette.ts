@@ -46,25 +46,3 @@ export function createEdgeVignetteLayer({
   } satisfies Partial<CSSStyleDeclaration>);
   return layer;
 }
-
-export function setEdgeVignetteColor(
-  layer: HTMLDivElement,
-  colorRgb: string,
-  midAlpha: number,
-  outerAlpha: number,
-  innerClearStopPct?: number,
-  shoulderStopPct?: number,
-): void {
-  const backgroundOptions: EdgeVignetteBackgroundOptions = {
-    colorRgb,
-    midAlpha,
-    outerAlpha,
-  };
-  if (typeof innerClearStopPct === "number") {
-    backgroundOptions.innerClearStopPct = innerClearStopPct;
-  }
-  if (typeof shoulderStopPct === "number") {
-    backgroundOptions.shoulderStopPct = shoulderStopPct;
-  }
-  layer.style.background = buildEdgeVignetteBackground(backgroundOptions);
-}

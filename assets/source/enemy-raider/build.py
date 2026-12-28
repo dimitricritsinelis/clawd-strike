@@ -366,11 +366,10 @@ rig['heightM'] = 1.8
 rig['walkStrideM'] = 1.35
 rig['backwardWalkStrideM'] = 1.10
 rig['runStrideM'] = 2.0
-rig['strafeWalkStrideM'] = .60
+rig['strafeWalkStrideM'] = .72
 rig['strafeRunStrideM'] = 1.2
 rig['footHeightM'] = .13
 rig['forwardAxis'] = '+X'
-rig['reviewStatus'] = 'Approved locomotion design'
 
 def smooth(a, b, value):
     t = max(0, min(1, (value-a)/(b-a)))
@@ -537,7 +536,34 @@ def sidestep(phase, stride, stance, direction, sign, run):
     contact = min(1, phase/stance)
     arc = math.sin(math.pi*swing)
     transfer = smooth(0, 1, contact) - smooth(0, 1, swing)
-    tilt = (.155 if run else .17) * direction * (1-2*transfer)
+    if not run:
+        # Open on the heel. The other foot rolls off the ball, comes
+        # through behind the loaded knee, then sets down under its hip.
+        # Leave some of the roll for the runtime's sole pivot.
+        if lead:
+            tilt = direction * (.18 - .39 * transfer)
+            pitch = -.12 + .35 * transfer + .09 * arc
+            # Open onto the outside corner, then pivot around the ball
+            # of the foot. The ankle follows the hip through contact,
+            # leaving room for the rear boot without widening touchdown.
+            pivot = math.sin(math.pi*contact)**2
+            yaw = direction * (.235 - .19 * transfer + .08 * arc + .245 * pivot)
+            lift = .071 * arc**1.55 * (1.2 - .4 * swing)
+            depth = -.094 + .044 * arc
+            lane = .346
+        else:
+            tilt = direction * (.20 - .42 * transfer)
+            pitch = .035 + .38 * transfer + .08 * arc
+            yaw = direction * (.23 - .37 * transfer)
+            lift = .061 * arc**1.4 * (1.35 - .7 * swing)
+            depth = .104 + .045 * arc
+            lane = .127
+        rotation = Quaternion((0,0,1),yaw) @ Quaternion((1,0,0),tilt) @ Quaternion((0,1,0),pitch)
+        # The support pivot supplies part of the travel. Recover in
+        # world space, easing the free boot back into the next plant.
+        travel = (stride - .24) * (smooth(0, 1, swing) - phase)
+        return depth, sign*lane + direction*travel, lift, rotation
+    tilt = .155 * direction * (1-2*transfer)
     pitch = (-.045 if lead else .045) + (.125 if lead else .19)*transfer
     pitch += (.085 if lead else .04) * arc
     yaw = direction*(.14 if lead else .025) + sign*.09*arc
@@ -545,14 +571,14 @@ def sidestep(phase, stride, stance, direction, sign, run):
     # Subtract the travel supplied by rolling around the planted edge.
     reach = stride*stance - .043
     travel = reach*(.5-contact+smooth(0,1,swing))
-    lift = (.088 if run else .048) * arc**1.45 * (1 if lead else .8)
+    lift = .088 * arc**1.45 * (1 if lead else .8)
     # The lead foot lands slightly behind the other. Keep depth separation
     # through the pass so the inner cuffs stay clear.
     depth = (-1 if lead else 1) * (.083 + .022*arc)
-    lane = sign*(.258 if run else .247) + direction*travel
+    lane = sign*.258 + direction*travel
     return depth, lane, lift, rotation
 
-def foot_path(phase, stride, stance, direction, run):
+def foot_path(phase, stride, stance, direction, run, patrol):
     if not stride:
         return 0, 0, 0
     # In a backstep the ball of the foot meets the ground first. Read the
@@ -565,6 +591,21 @@ def foot_path(phase, stride, stance, direction, run):
     swing = max(0, (phase-stance)/(1-stance))
     arc = math.sin(math.pi*swing)
     travel = stride*(stance/2-phase+smooth(0, 1, swing))
+    if not run and not backward:
+        # Patrol lets the shin open earlier. Under aim, the heel tucks
+        # closer to the seat before the boot reaches out to meet the floor.
+        heel, toe = (-.19, .49) if patrol else (-.205, .565)
+        if phase <= stance:
+            p = phase / stance
+            pitch = heel*(1-smooth(0, .19, p)) + toe*smooth(.59, 1, p)
+        else:
+            peak = .65 if patrol else .70
+            pitch = toe + (peak-toe)*smooth(0, .19, swing)
+            pitch += (heel-peak)*smooth(.19 if patrol else .14, .86, swing)
+        travel += (.32 if patrol else .30) - stride*stance/2 + .16*(pitch-heel)
+        travel -= (.062 if patrol else .083) * arc**2 * (1.45 - swing)
+        lift = (.045 if patrol else .061) * arc**1.45 * (1.26 - .52*swing)
+        return travel, lift, pitch
     pitch = 0
     if direction[0]:
         # A shallow heel strike, weight on the sole, then push off the toe.
@@ -587,7 +628,7 @@ def foot_path(phase, stride, stance, direction, run):
         lift = (.12 if run else .037)*arc**1.45
     return travel, lift, pitch
 
-def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
+def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0, patrol=False):
     for pb in rig.pose.bones:
         pb.matrix_basis.identity()
     cycle = math.sin(phase*math.tau) if stride else 0
@@ -602,11 +643,31 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
     strafe_turn = direction[1]*.245 if lateral else 0
     hip_turn = math.cos(phase*math.tau)*(.082 if lateral else .10*direction[0]) if stride else 0
     pelvis_rotation = Quaternion((0,0,1), strafe_turn + hip_turn) @ Quaternion((1,0,0), -cycle*(.041 if lateral else .023))
-    if lateral:
+    walking = bool(stride and not run)
+    if walking and lateral:
+        # Reach the leading hip over the boot just after it takes the load.
+        lead_phase = phase if direction[1] < 0 else phase + .5
+        accept = math.cos((lead_phase-.075)*math.tau)
+        shift = math.sin((phase+.033)*math.tau)
+        offset.y = -.073*shift + .013*direction[1]
+        offset.z = .027 - .017*accept - .007*load
+        offset.x = .014 - .018*accept
+        turn = direction[1]*(.27 + .119*math.cos((lead_phase+.04)*math.tau))
+        pelvis_rotation = Quaternion((0,0,1), turn) @ Quaternion((1,0,0), -.051*shift)
+    elif walking and forward_walk:
+        # Rise as the free leg passes, trail the supporting hip on the
+        # relaxed side, and move the belt ahead of the shoulders.
+        shift = math.sin((phase-.018)*math.tau)
+        offset.y = -shift*(.047 if patrol else .057)
+        offset.x = (.005 if patrol else .026) + .012*math.sin((phase-.05)*math.tau*2)
+        offset.z = (.046 if patrol else .034) - (.020 if patrol else .018)*load
+        turn = (.165 if patrol else .12)*math.cos((phase+.04)*math.tau)
+        pelvis_rotation = Quaternion((0,0,1), turn) @ Quaternion((1,0,0), -shift*(.046 if patrol else .036))
+    elif lateral:
         # A side step opens and closes the stance once per cycle. Descend
         # into the wide plant, then rise as the trailing leg comes through.
         spread = -direction[1]*math.cos((phase-.075)*math.tau)
-        offset.z = (.037 if run else .027) - spread*(.018 if run else .014) - .006*load
+        offset.z = .037 - spread*.018 - .006*load
     elif run and not forward_walk:
         # On a backpedal the heel leaves in front of the body. Shift the
         # low point to that extended leg instead of forcing a second dip.
@@ -623,14 +684,17 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
             # The pelvis already opens the leading knee. Counter that turn
             # at the trailing knee so the loaded cuffs pass side by side.
             flare = sign * ((.56 if run else .39) if trailing else .21)
-            stance = (.24 if trailing else .27) if run else .50
+            stance = (.24 if trailing else .27) if run else (.515 if trailing else .55)
             depth, lane, lift, rotation = sidestep((phase+shift)%1, stride, stance, direction[1], sign, run)
         else:
             flare = 0
             stance = (.32 if forward_walk else .35) if run else .56
-            depth, lift, pitch = foot_path((phase+shift)%1, stride, stance, direction, run)
+            depth, lift, pitch = foot_path((phase+shift)%1, stride, stance, direction, run, patrol)
             rotation = foot_rotation(side, pitch)
             lane = sign*(.14 if stride else .16)
+            if walking and forward_walk:
+                swing = max(0, ((phase+shift)%1 - stance)/(1-stance))
+                lane = sign*((.121 if patrol else .161) + .022*math.sin(math.pi*swing)**2)
         height = -min((rotation @ point).z for point in boot_points[side])
         ankle = (depth, lane, height+lift)
         targets.append((side, ankle, rotation, flare))
@@ -652,8 +716,14 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
     # Lean from the waist, then compensate at the chest so the stock
     # stays seated and the sight line stays close to its idle angle.
     lean = (.16 if run and forward_walk else .095) + .014*load
+    if walking:
+        lean = (.015 if patrol else .145) + .028*math.cos((phase-.12)*math.tau*2)
+        follow = math.sin((phase-.082)*math.tau)
+        twist = math.cos((phase-.086)*math.tau)*(.066 if patrol else .036)
     spine = Quaternion((0,1,0), lean)
     roll = -follow*(.038 if run else .026) - (.035*direction[1] if lateral else 0)
+    if walking:
+        roll = -follow*(.042 if patrol else .035) - (.052*direction[1] if lateral else 0)
     # Keep both glove contacts and compensate for the offset of the fitted
     # stock at the shoulder. The bore points along +X in the idle pose.
     aim = (Quaternion((1,0,0), roll) @ Quaternion((0,0,1), -twist)
@@ -676,8 +746,8 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
         pb.rotation_quaternion = rest.inverted() @ rotation @ rest
     lag = math.sin((phase-.12)*math.tau) if stride else 0
     for side, sign in [('L',1), ('R',-1)]:
-        pose_arm(side, follow*.032 + sign*(.012*breath-.016*load),
-                 twist*1.6, lag*(.093 if run else .066) + sign*(.012*breath-.026*load))
+        pose_arm(side, follow*(.062 if patrol else .032) + sign*(.012*breath-.016*load),
+                 twist*1.6, lag*(.139 if patrol else .093 if run else .066) + sign*(.012*breath-.026*load))
     bpy.context.view_layer.update()
     chest = rig.pose.bones['Chest']
     to_rest = chest.bone.matrix_local @ chest.matrix.inverted()
@@ -688,14 +758,14 @@ def pose(phase=0, stride=0, direction=(1,0), run=False, idle_time=0):
     for side, ankle, rotation, flare in targets:
         leg(side, ankle, offset, pelvis_rotation, rotation, flare)
 
-def animation(name, seconds, stride=0, direction=(1,0), run=False):
+def animation(name, seconds, stride=0, direction=(1,0), run=False, patrol=False):
     frames = round(seconds*60)
     rig.animation_data_create()
     # Solve before attaching any live action. The dependency graph updates
     # during IK used to overwrite the first pose with the previous NLA strip.
     poses = []
     for frame in range(frames):
-        pose(frame/frames, stride, direction, run, frame/60)
+        pose(frame/frames, stride, direction, run, frame/60, patrol)
         poses.append([(pb.location.copy(), pb.rotation_quaternion.copy()) for pb in rig.pose.bones])
     action = bpy.data.actions.new(name)
     rig.animation_data.action = action
@@ -714,9 +784,11 @@ def animation(name, seconds, stride=0, direction=(1,0), run=False):
     return action
 
 animation('Idle', 3)
+animation('PatrolForward', 1, rig['walkStrideM'], patrol=True)
 for label, direction in [('Forward',(1,0)),('Backward',(-1,0)),('Left',(0,1)),('Right',(0,-1))]:
-    animation('Walk'+label, 1, .60 if direction[1] else (1.35 if direction[0] > 0 else 1.10), direction)
-    animation('Run'+label, .6, 1.2 if direction[1] else 2.0, direction, True)
+    walk = 'strafeWalkStrideM' if direction[1] else ('walkStrideM' if direction[0] > 0 else 'backwardWalkStrideM')
+    animation('Walk'+label, 1, rig[walk], direction)
+    animation('Run'+label, .6, rig['strafeRunStrideM' if direction[1] else 'runStrideM'], direction, True)
 pose()
 weapon_budget = len(weapon.data.loop_triangles)
 surface_report = fit_hd_surface(hero, rig, 27999 - weapon_budget)
@@ -795,7 +867,7 @@ manifest = {
          'author':'lokeig','license':'CC-BY-NC-4.0',
          'md5':hashlib.md5((ROOT/'assets/source/ak47/legacy/ak47.glb').read_bytes()).hexdigest()}],
     'triangles':triangles, 'peakWeaponTriangles':weapon_budget, 'bones':len(definition), 'heightM':1.8,
-    'motion': 'Pivoting lead and follow sidesteps, heel recovery, calibrated rifle and hand contact, suspended pack and thigh-mounted holster.',
+    'motion': 'Separate patrol and combat walks, staggered sidesteps with a trailing toe push, running heel recovery and two-handed rifle contact.',
     'gripShapes': ['Release_L', 'Release_R'],
     'detailSources': [
         {'file':str(p.relative_to(ROOT)), 'md5':hashlib.md5(p.read_bytes()).hexdigest()}

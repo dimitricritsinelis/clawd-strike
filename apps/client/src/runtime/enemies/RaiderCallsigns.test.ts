@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getWaveEnemyCount } from "../../../../shared/highScore";
 import { CALLSIGNS, RaiderCallsigns } from "./RaiderCallsigns";
 
 test("each 12-wave cycle uses all 120 callsigns once, including across reshuffles", () => {
@@ -21,6 +22,22 @@ test("each 12-wave cycle uses all 120 callsigns once, including across reshuffle
         last = names;
       }
       assert.deepEqual(used, new Set(CALLSIGNS));
+    }
+  }
+});
+
+test("variable waves can refill the callsign pool mid-wave without missing or repeating a name", () => {
+  const known = new Set<string>(CALLSIGNS);
+  for (let seed = 1; seed <= 12; seed++) {
+    const rotation = new RaiderCallsigns(seed);
+    let previous: readonly string[] = [];
+    for (let wave = 1; wave <= 64; wave++) {
+      const size = getWaveEnemyCount(wave);
+      const names = rotation.nextWave(size);
+      assert.equal(names.length, size);
+      assert.equal(new Set(names).size, size);
+      assert.ok(names.every(name => known.has(name) && !previous.includes(name)));
+      previous = names;
     }
   }
 });

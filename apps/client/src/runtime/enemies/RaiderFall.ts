@@ -8,6 +8,9 @@ import { RaiderFallArm } from "./RaiderFallArm";
 import actions from "./raiderFalls.json";
 
 const UP = new Vector3(0, 1, 0);
+const FORWARD = new Vector3(1, 0, 0);
+const RIGHT = new Vector3(0, 0, 1);
+const SNAP_PEAK = 4 * STEP;
 const { clamp, smoothstep } = MathUtils;
 export const HEADSHOT_HEAD_SNAP_RAD = 6 * Math.PI / 180;
 export const FALL_SETTLED_S = 1.25;
@@ -27,10 +30,12 @@ export function selectFall(headshot: boolean, height: number, speed: number, fac
 export class RaiderFall {
   readonly motion: keyof typeof actions;
   readonly ground: FallGround;
-  onLegStep?: (t: number, side: number, hip: Vector3, knee: Vector3, ankle: Vector3) => void;
+  onLegLoad?: (t: number, side: number, hip: Vector3, hips: Vector3) => void;
+  onLegStep?: (t: number, side: number, hip: Vector3, knee: Vector3, ankle: Vector3, resolvedFoot: Vector3) => void;
   private readonly hips: Joint;
   private readonly torso: Joint;
   private readonly chestRadius: number;
+  private readonly travelScale: number;
   private readonly skull: Joint;
   private readonly spine;
   private readonly bones;
@@ -38,8 +43,9 @@ export class RaiderFall {
   private readonly feet;
   private readonly rifle;
   private readonly body: RifleBody;
-  private readonly lead: number;
-  private readonly running: boolean;
+  readonly lead: number;
+  readonly running: boolean;
+  readonly backstep: number;
   private readonly impact: RaiderImpact | null;
   private readonly support: RaiderSupport;
   private readonly forwardYaw: number;
@@ -57,6 +63,12 @@ export class RaiderFall {
   private readonly modelInverse: Quaternion;
   private readonly origin: Vector3;
   private readonly segments;
+  private readonly waistBend: Quaternion;
+  private readonly chestBend: Quaternion;
+  private readonly neckFrame: Quaternion;
+  private neckRoll = 0;
+  private neckSpeed = 0;
+  private nod = 0;
   readonly hipRotation = new Quaternion();
   private readonly spineRotation = new Quaternion();
   private readonly chestRotation = new Quaternion();
@@ -70,11 +82,14 @@ export class RaiderFall {
   private readonly inverse = new Quaternion();
   private frame = 0;
   private neck = 0;
+  private transfer = 0;
+  private palmLoad = 0;
+  private supported = 0;
 
   constructor(model: Object3D, private readonly pelvis: Bone, private readonly chest: Bone,
     private readonly head: Bone | null, bones: Bone[], velocity: Vector3, normal: Vector3,
     private readonly shot: Vector3, private readonly headshot: boolean, private readonly side: number,
-    height: number, momentum: ReadonlyMap<Object3D, Vector3>, entrySide: number, world?: WorldColliders) {
+    height: number, momentum: ReadonlyMap<Object3D, Vector3>, entrySide: number, world?: WorldColliders, oneTap = false) {
     this.bones = bones.map(bone => ({ bone, rotation: bone.quaternion.clone() }));
     this.spine = model.getObjectByName("Spine");
     this.origin = position(model);
@@ -84,6 +99,9 @@ export class RaiderFall {
     this.modelInverse = basis.invert();
     this.velocity = velocity.clone().clampLength(0, 4);
     this.direction.crossVectors(shot, UP);
+    // A rail hit breaks the stance. Feed the impulse into the stride before
+    // the cover sweep so the feet, rifle and torso share one bounded fall.
+    if (oneTap) this.velocity.multiplyScalar(.2).addScaledVector(this.direction, 4.6).clampLength(0, 4.8);
     const speed = this.velocity.length();
     this.pack = model.getObjectByName("Pack");
     this.running = speed > 2.15;
@@ -107,9 +125,21 @@ export class RaiderFall {
     const yawOffset = this.running ? this.lead * (headshot ? .365 : .20) : headshot ? side * .42
       : this.motion === "knees" ? this.lead * .42 : this.motion === "fold" ? -.22 * this.lead : .18 * side;
     this.direction.applyAxisAngle(UP, yawOffset + .16 * this.bias).normalize();
-    const travel = actions[this.motion].at(-1)![0]!;
+    // A raised tread meets the jacket sooner, shortening the unpowered
+    // part of the fall. Keep inherited velocity separate from that reach.
+    const reach = actions[this.motion].at(-1)![0]!;
+    const landing = this.point.copy(this.origin).addScaledVector(this.direction, reach + .35);
+    const rise = this.ground.hasSteps ? this.ground.floor(landing) - this.origin.y : 0;
+    const strideScale = this.motion === "fold" ? .68 + .32 * smoothstep(this.velocity.dot(this.direction), 0, 2.15) : 1;
+    this.travelScale = strideScale * (1 - clamp(rise / .74, 0, .42));
+    const travel = reach * this.travelScale;
     this.impact = RaiderImpact.find(this.ground, this.origin, forward, this.direction, this.velocity, side, travel);
-    this.support = new RaiderSupport(model, this.ground, this.overCover);
+    // If the pack will stop the stride over the leading heel, let that
+    // foot recover before the other leg gives way.
+    this.backstep = this.running && this.impact?.seated
+      ? smoothstep(position(this.lead > 0 ? right : left).sub(this.origin).dot(this.impact.face.inward)
+          + .55 - this.impact.face.distance, -.35, .18) : 0;
+    this.support = new RaiderSupport(model, this.ground, !!this.impact || this.ground.hasSteps);
     this.impact?.landing(this.direction);
     this.forwardYaw = Math.atan2(-forward.z, forward.x);
     this.lateral.crossVectors(UP, this.direction);
@@ -117,7 +147,9 @@ export class RaiderFall {
     const facing = Math.atan2(-forward.dot(this.lateral), -forward.dot(this.direction));
     // The two shoulders are staggered on this rig. Turn a prone fall enough
     // to clear the cheek, and a backward fall enough to clear the pack.
-    this.roll = this.impact?.seated ? facing : Math.abs(facing) > 2.2 ? Math.sign(facing) * (this.motion === "knees" ? 2.19 : this.running ? (headshot ? 2.02 : 2.49) : 2.83)
+    this.roll = this.impact?.seated ? facing : this.impact?.over
+      ? facing + .24
+      : Math.abs(facing) > 2.2 ? Math.sign(facing) * (this.motion === "knees" ? 2.19 : this.running ? (headshot ? 2.02 : 2.49) : 2.83)
       : facing > .38 || (facing >= -.38 && side > 0) ? clamp(1.42 + facing * .19, 1.38, 1.87)
       : clamp(-.87 + facing * .28, -1.55, -.82);
     const prone = Math.abs(this.roll) > 2;
@@ -125,55 +157,87 @@ export class RaiderFall {
     this.torso = new Joint(position(chest), prone ? (Math.abs(this.roll) < 2.25 ? .323 : .307) : this.roll > 0 ? .374 : .356, momentum.get(chest));
     this.chestRadius = this.torso.radius;
     this.skull = new Joint(head ? position(head) : this.torso.start.clone().addScaledVector(UP, .32), this.running && this.headshot ? .231 : .216, head ? momentum.get(head) : undefined);
+    const hipRoll = prone ? this.roll + Math.sign(this.roll) * .28 : this.roll * .69;
+    const turn = this.yaw + hipRoll - this.forwardYaw;
     this.segments = {
       hip: orientation(pelvis), spine: orientation(this.spine ?? pelvis), chest: orientation(chest),
+      upright: new Quaternion().setFromAxisAngle(UP, this.forwardYaw),
+      turn: Math.atan2(Math.sin(turn), Math.cos(turn)), shoulder: this.roll - hipRoll,
+      bend: chest.quaternion.clone(),
       pelvisLength: this.spine?.position.length() ?? 0, spineLength: chest.position.length(),
       neck: head?.position.clone() ?? new Vector3(0, .32, 0),
     };
-    this.release = (headshot ? 8 : this.motion === "knees" ? 18 : this.running ? 14 : 15) * STEP;
+    this.waistBend = this.segments.hip.clone().invert().multiply(this.segments.spine);
+    this.chestBend = this.segments.bend.clone();
+    this.neckFrame = this.segments.chest.clone();
+    this.release = (headshot ? 8 : this.motion === "knees" ? 18 : this.motion === "fold" ? 12 : this.running ? 14 : 15) * STEP;
     this.rifle = new RaiderRifleDrop(model, this.velocity, this.direction, this.ground, this.release);
     this.feet = [right, left].map((foot, i) => {
       const shin = foot.parent!, thigh = shin.parent!;
       const hip = position(thigh), knee = position(shin);
       const ankle = new Joint(position(foot), .115, momentum.get(foot));
       const socket = pelvis.worldToLocal(hip.clone());
-      return { sign: i === 0 ? 1 : -1, hip, knee, ankle, socket, upper: shin.position.length(),
-        lower: foot.position.length(), axis: ankle.start.clone().sub(hip).normalize(), pole: knee.clone().sub(hip), swivel: 0 };
+      // A boot still under the hip can take a longer catch step than
+      // one that has already reached out ahead of the runner.
+      const leadDistance = this.offset.subVectors(ankle.start, hip).dot(this.velocity) / Math.max(1, speed);
+      const catchTime = clamp((.64 - leadDistance) / Math.max(1, speed), .055, .16);
+      return { sign: i === 0 ? 1 : -1, hip, knee, ankle, socket, catchTime, resolvedFoot: ankle.start.clone(),
+        reach: shin.position.length() + foot.position.length() - .008 };
     });
-    for (const foot of this.feet) {
-      foot.pole.projectOnPlane(foot.axis).normalize();
-      foot.swivel = this.swivel(foot.axis, foot.pole, foot.sign);
-    }
     this.arms = [-1, 1].flatMap(sign => {
       const hand = model.getObjectByName(sign > 0 ? "Hand_R" : "Hand_L");
       return hand ? [new RaiderFallArm(chest, hand, sign, this.release - (sign < 0 ? 7 * STEP : 0),
         this.ground, momentum)] : [];
     });
     this.body = {
-      hips: this.hips.p, chest: this.torso.p, head: this.skull.p,
-      legs: this.feet.map(leg => ({ hip: leg.hip, knee: leg.knee, foot: leg.ankle.p })),
+      hips: this.hips.p, chest: new Vector3(), head: new Vector3(),
+      legs: this.feet.map(leg => ({ hip: leg.hip, knee: leg.knee, foot: leg.resolvedFoot })),
       arms: this.arms.map(arm => ({ shoulder: arm.shoulder, elbow: arm.forearm.p, hand: arm.wrist.p })),
     };
   }
 
-  private lean(out: Quaternion, initial: Quaternion, pitch: number, roll: number, blend: number): void {
+  private lean(out: Quaternion, pitch: number, roll: number, blend: number): void {
     this.rotation.setFromAxisAngle(UP, this.yaw + roll);
     this.rotation.premultiply(this.turn.setFromAxisAngle(this.lateral, pitch));
     this.rotation.premultiply(this.turn.setFromUnitVectors(UP, this.ground.normal));
-    out.copy(initial).slerp(this.rotation, blend);
+    out.slerp(this.rotation, blend);
+  }
+
+  // Unwind the live stance separately from rolling onto a shoulder. The
+  // whole trunk follows one signed turn, even with the rifle aimed across it.
+  private yieldPose(out: Quaternion, initial: Quaternion, pitch: number, yaw: number, give: number): void {
+    out.copy(initial).slerp(this.segments.upright, give);
+    out.premultiply(this.turn.setFromAxisAngle(UP, yaw));
+    out.premultiply(this.turn.setFromAxisAngle(this.lateral, pitch * give));
+    if (this.ground.normal.y < 1) {
+      out.premultiply(this.turn.setFromUnitVectors(UP, this.ground.normal).slerp(this.rotation.identity(), 1 - give));
+    }
   }
 
   // Joint spheres do not fully describe the vest, pack or the sole. Resolve
   // residual penetration at the visible pose, keeping the rifle independent.
   finishContact(recheck = false): boolean {
     const moved = this.support.fit(this.pelvis, this.origin, recheck);
-    if (moved > 0) this.rifle.update(this.frame * STEP);
+    if (moved && !this.overCover && !this.impact?.seated && !this.ground.hasSteps) {
+      const lift = this.pelvis.getWorldPosition(this.point).y - this.hips.p.y;
+      if (lift > 0) {
+        const load = smoothstep(this.frame * STEP, .42, .62);
+        if (load) for (const arm of this.arms) arm.settlePalm(lift * load);
+      }
+    }
+    // The held rifle follows the chest. Reapplying its pose here would
+    // feed a render-only correction into the next tick's release velocity.
+    if (moved > 0 && this.frame * STEP > this.release) this.rifle.update(this.frame * STEP);
     return moved > .008 * .008;
   }
 
   get blockedStride(): boolean { return this.running && !!this.impact; }
 
   get overCover(): boolean { return this.impact?.over ?? false; }
+
+  get cornered(): boolean { return !!this.impact?.corner; }
+
+  get wallSide(): number { return this.impact?.fullWall ? this.impact.tangent.dot(this.lateral) : 0; }
 
   wallLean(t: number): number {
     return this.impact?.seated ? this.impact.weight(t) : 0;
@@ -184,86 +248,178 @@ export class RaiderFall {
     const f = Math.min(clip.length - 1, t * 30);
     const a = clip[Math.floor(f)]!, b = clip[Math.ceil(f)]!;
     const key = (i: number) => a[i]! + (b[i]! - a[i]!) * (f % 1);
-    const blend = smoothstep(t, 0, this.headshot ? .115 : .19);
     const twist = smoothstep(t, .055, this.motion === "knees" ? .61 : .485);
     const impact = this.impact;
     const support = impact?.weight(t) ?? 0;
     const runningRoll = this.running && Math.abs(this.roll) > 2
       ? Math.sign(this.roll) * (this.headshot ? .64 : .41) * (1 - smoothstep(t, .29, .62)) : 0;
     const s = this.segments;
-    const hipRoll = Math.abs(this.roll) > 2 ? this.roll + Math.sign(this.roll) * .28 : this.roll * .69;
-    this.lean(this.hipRotation, s.hip, key(2), hipRoll, blend * .3 + twist * .7);
-    this.lean(this.spineRotation, s.spine, key(3), this.roll + runningRoll, blend * .4 + twist * .6);
-    const hit = Math.sin(Math.min(1, t / .16) * Math.PI);
-    this.lean(this.chestRotation, s.chest, key(4), this.roll + runningRoll, blend * .5 + twist * .5);
-    this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.shot, hit * (this.motion === "knees" ? .035 : this.headshot ? .05 : .11)));
-    this.chestRotation.premultiply(this.turn.setFromAxisAngle(UP, this.side * .16 * hit));
+    const yaw = s.turn * twist;
+    const shoulder = yaw + (s.shoulder + runningRoll) * twist;
+    const fold = this.motion === "fold";
+    const load = this.headshot ? (this.running ? .146 : .12) : this.motion === "knees" ? .263
+      : this.running ? .35 : fold ? .285 : .21;
+    this.yieldPose(this.hipRotation, s.hip, key(2), yaw, smoothstep(t, 0, load));
+    // A knee dropping under the vest leaves the upper body free to trail.
+    // Let the shoulder take the weight before pitching the hood through it.
+    const tuck = fold ? Math.sin(Math.PI * smoothstep(t, .19, .62)) : 0;
+    const sideLag = this.motion === "side" ? .16 * Math.sin(Math.PI * smoothstep(t, .07, .46)) : 0;
+    this.yieldPose(this.spineRotation, s.spine, key(3) - .25 * tuck - sideLag, shoulder, smoothstep(t, .028, load + .055));
+    this.yieldPose(this.chestRotation, s.chest, key(4) - .39 * tuck - sideLag, shoulder, smoothstep(t, .05, load + .095));
+    const hit = smoothstep(t, 0, .065) * (1 - smoothstep(t, .065, .22));
+    this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.shot, hit * (this.motion === "knees" ? .025 : this.headshot ? .035 : fold ? .155 : .12)));
+    this.chestRotation.premultiply(this.turn.setFromAxisAngle(UP, this.side * .07 * hit));
     // The struck shoulder recoils first. At a head hit, the upper body
     // loses tone over the failing leg instead of remaining on the sights.
-    const give = Math.sin(Math.PI * Math.min(t / .44, 1));
+    const give = Math.sin(Math.PI * smoothstep(t, .042, .435));
     this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.direction,
-      this.lead * give * (this.headshot ? .29 : this.motion === "knees" ? .21 : this.motion === "back" ? .245 : .085)));
+      this.lead * give * (this.headshot ? .19 : this.motion === "knees" ? .15 : this.motion === "back" || fold ? .16 : .075)));
+    // The weight on the firing shoulder pulls the sights down before the
+    // trunk has pitched over. Use the rig axes even on a lateral hit.
+    const forwardFall = fold || this.motion === "stumble";
+    const dip = smoothstep(t, .04, this.headshot ? .135 : .17) * (1 - smoothstep(t, .18, forwardFall ? .32 : .405));
+    this.chestRotation.multiply(this.turn.setFromAxisAngle(RIGHT, -dip * (forwardFall ? .16 : .21)));
+    this.chestRotation.multiply(this.turn.setFromAxisAngle(FORWARD, (this.headshot ? .09 : .14) * dip));
     const tip = this.running && this.headshot ? .28 * smoothstep(t, .24, .54) : 0;
-    this.neck = clamp(key(5) - key(4) - tip, -.36, .23);
+    const lag = smoothstep(t, this.headshot ? SNAP_PEAK : 0, .135);
+    this.neck += .19 * (lag * clamp(key(5) - key(4) - tip, -.32, .23) - this.neck);
     const carry = this.running ? .82 * (1 - Math.exp(-t / .82)) : .22 * (1 - Math.exp(-t / .22));
-    const p = this.hips.goal.copy(this.hips.start).addScaledVector(this.direction, key(0) + (this.headshot ? .056 * twist : 0))
+    const p = this.hips.goal.copy(this.hips.start).addScaledVector(this.direction, key(0) * this.travelScale + (this.headshot ? .056 * twist : 0))
       .addScaledVector(this.velocity, carry)
       .addScaledVector(this.lateral, (this.bias * .085 + this.lead * (this.headshot ? .09 : .055)) * twist);
-    // Load the leading knee before the shoulders land. A leg hit takes
-    // longer to buckle than a forward fold. Both keep their resting height.
+    // A loaded leg checks the initial descent. Let it give under gravity,
+    // then follow the clip into the landing. A head hit bypasses the catch.
+    let descent = 1.01 - key(1);
+    if (!this.headshot) {
+      const brace = this.running ? .064 : .035;
+      const fall = .5 * 9.81 * Math.max(0, t - brace) ** 2;
+      const catchWeight = this.motion === "knees" ? .55 : .87;
+      descent = MathUtils.lerp(descent, fall, catchWeight * (1 - smoothstep(t, .16, .34)));
+    }
+    if (fold) {
+      const buckle = Math.sin(Math.PI * smoothstep(t, .085, .57));
+      this.hipRotation.multiply(this.turn.setFromAxisAngle(FORWARD, -.18 * this.lead * buckle));
+      this.hipRotation.multiply(this.turn.setFromAxisAngle(UP, -.24 * this.lead * smoothstep(t, .44, .61)));
+      descent += .145 * buckle;
+    }
     if (this.motion === "knees") {
-      p.y -= .048 * Math.sin(Math.PI * Math.min(t / .80, 1));
       // Let the planted shin carry the torso through the sideways spill.
+      p.y -= .048 * Math.sin(Math.PI * smoothstep(t, 0, .80));
       p.y -= .058 * Math.sin(Math.PI * smoothstep(t, .35, .658));
     }
-    if (this.motion === "back") p.y -= .061 * Math.sin(Math.PI * Math.min(t / .43, 1));
-    if (this.motion === "fold") p.y -= .016 * Math.sin(Math.PI * Math.min(t / .40, 1));
-    p.y += key(1) - 1.01 + (this.ground.floor(p) - this.origin.y) * twist;
+    // The moving pelvis follows a continuous slope. A tread only takes
+    // weight at contact, never as a height jump in the driven pose.
+    p.y -= descent;
+    if (!this.ground.hasSteps) p.y += (this.ground.floor(p) - this.origin.y) * twist;
     if (impact) {
       impact.hips(p, this.hips.start, t);
       const drop = smoothstep(t, impact.time, impact.time + .39);
-      if (impact.seated) {
-        // Keep a little flex at the waist as the pack takes the load.
-        const slump = impact.tangent.dot(this.lateral) * (.07 + .27 * drop);
+      if (impact.fullWall) {
         const roll = this.forwardYaw - this.yaw;
-        this.lean(this.hipRotation, this.hipRotation, .15 + .37 * drop, roll, support);
-        this.lean(this.spineRotation, this.spineRotation, .19 - .10 * drop, roll, support);
-        this.lean(this.chestRotation, this.chestRotation, -.12 - .37 * drop, roll + slump, support);
+        const side = impact.tangent.dot(this.lateral);
+        const slip = smoothstep(t, impact.time, impact.time + .30);
+        this.lean(this.hipRotation, .18 + .69 * slip, roll, support);
+        this.hipRotation.multiply(this.turn.setFromAxisAngle(FORWARD, .20 * side * slip));
+        this.lean(this.spineRotation, .21, roll, support);
+        this.spineRotation.premultiply(this.turn.setFromAxisAngle(this.direction, -.26 * side * slip));
+        this.lean(this.chestRotation, .14 - .23 * slip, roll + .13 * side * slip, support);
+        this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.direction, (.21 - .36 * side) * slip));
+        this.neck = MathUtils.lerp(this.neck, -.33, support);
+      } else if (impact.seated) {
+        // Keep a little flex at the waist as the pack takes the load.
+        const side = impact.tangent.dot(this.lateral);
+        const slump = side * (.07 + (.28 + .18 * impact.carry) * drop);
+        const rock = impact.carry * (1 - drop);
+        const roll = this.forwardYaw - this.yaw;
+        this.lean(this.hipRotation, .15 + (impact.corner ? .93 : .73) * drop, roll, support);
+        this.hipRotation.multiply(this.turn.setFromAxisAngle(FORWARD, side * (.21 + .07 * impact.carry) * drop));
+        this.lean(this.spineRotation, .19 + .24 * rock, roll, support);
+        this.spineRotation.premultiply(this.turn.setFromAxisAngle(this.direction, -.46 * slump * support));
+        this.lean(this.chestRotation, -.12 - .37 * drop + .46 * rock, roll + slump, support);
         this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.direction, -slump * support));
-        this.neck = MathUtils.lerp(this.neck, -.43, support);
+        if (this.backstep && !impact.corner) {
+          const slip = this.backstep * smoothstep(t, impact.time + .13, impact.time + .42);
+          this.spineRotation.premultiply(this.turn.setFromAxisAngle(impact.face.inward, -side * .34 * slip));
+          this.chestRotation.premultiply(this.turn.setFromAxisAngle(impact.face.inward, -side * .55 * slip));
+        } else if (impact.corner) {
+          // The trapped shoulder slides farther than the pelvis. Rolling
+          // them equally props the seated body on one trouser leg.
+          this.hipRotation.premultiply(this.turn.setFromAxisAngle(impact.face.inward, -side * .22 * drop));
+          this.turn.setFromAxisAngle(impact.face.inward, -side * .48 * drop);
+          this.spineRotation.premultiply(this.turn);
+          this.chestRotation.premultiply(this.turn);
+        }
+        this.neck = MathUtils.lerp(this.neck, -.33 + .21 * rock, support);
       } else if (impact.over) {
-        const fold = smoothstep(t, impact.time + .015, impact.time + .43);
-        this.lean(this.hipRotation, this.hipRotation, 1.19 * fold, this.roll, support);
-        this.lean(this.spineRotation, this.spineRotation, 1.38 * fold, this.roll, support);
-        const sag = this.running ? .33 * smoothstep(t, .42, .76) : 0;
-        this.lean(this.chestRotation, this.chestRotation, 1.74 * fold + sag, this.roll, support);
-        this.neck = MathUtils.lerp(this.neck, this.running ? .40 : .24, fold);
+        const { carry, lip, drape } = impact;
+        const fold = smoothstep(t, impact.time - .035, impact.time + .34);
+        const pitch = .43 + .27 * lip + .35 * carry;
+        this.lean(this.hipRotation, (pitch - .53) * fold, this.roll, support);
+        const sink = smoothstep(t, impact.time + .18, impact.time + .61);
+        this.hipRotation.premultiply(this.turn.setFromAxisAngle(this.direction, this.lead * .32 * sink));
+        this.lean(this.spineRotation, pitch * fold, this.roll, support);
+        const turn = this.lead * (.84 - 1.26 * carry) * sink * drape;
+        this.lean(this.chestRotation, (pitch + .52) * fold, this.roll + turn, support);
+        this.neck = MathUtils.lerp(this.neck, .28 + .32 * sink * drape, fold);
       } else {
         // The nearer shoulder meets the wall first. Release into a turn
         // along the wall as the outside hip and elbow take the weight.
-        const strike = smoothstep(t, .02, impact.time) * (1 - smoothstep(t, impact.time, impact.time + .22));
+        const strike = smoothstep(t, .02, impact.time) * (1 - smoothstep(t, impact.time, impact.time + .22))
+          * (1 - .5 * smoothstep(impact.speed, 0, 2));
         this.axis.crossVectors(UP, impact.face.inward);
         this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.axis, .48 * strike));
         this.spineRotation.premultiply(this.turn.setFromAxisAngle(this.axis, .29 * strike));
       }
     }
-    this.torso.goal.copy(p)
+    this.projectTrunk(p, this.torso.goal, this.skull.goal);
+  }
+
+  private projectTrunk(hip: Vector3, chest: Vector3, head: Vector3): void {
+    const s = this.segments;
+    chest.copy(hip)
       .addScaledVector(this.axis.copy(UP).applyQuaternion(this.hipRotation), s.pelvisLength)
       .addScaledVector(this.axis.copy(UP).applyQuaternion(this.spineRotation), s.spineLength);
-    this.skull.goal.copy(s.neck).applyQuaternion(this.chestRotation).add(this.torso.goal);
+    head.copy(s.neck).applyQuaternion(this.chestRotation).add(chest);
   }
 
   private advance(t: number): void {
-    this.drive(t);
     const release = this.running ? .526 : this.motion === "knees" ? .666 : this.headshot ? .455 : .506;
-    const free = smoothstep(t, .16, release);
-    const drive = .39 * (1 - free) + (this.impact?.seated || this.impact?.over ? free * .102 : 0);
+    // A planted hand or knee interrupts the active fall. Ease out the
+    // remaining drive over several steps so the trunk carries through it.
+    const free = MathUtils.lerp(smoothstep(t, .16, release), 1, .58 * this.transfer);
+    const braced = this.impact?.seated || this.overCover;
+    const releaseCover = this.overCover ? .68 : .52;
+    const drive = .39 * (1 - free) + (braced ? free * .102 * (1 - smoothstep(t, releaseCover - .16, releaseCover)) : 0);
     const { hips, torso, skull } = this;
-    if (this.impact?.seated) hips.radius = .29 - .025 * smoothstep(t, .27, .55);
-    if (this.motion === "knees" && !this.impact) hips.radius = .326 + .034 * smoothstep(t, .5, .7);
-    hips.step(drive);
-    torso.step(drive);
-    skull.step(drive * .81);
+    // Once the last support gives way, transport the current rotations
+    // with the particles. There is no remaining pull toward a clip pose.
+    const guiding = braced ? drive > 0 : t <= actions[this.motion].length / 30;
+    if (guiding) this.drive(t);
+    else {
+      hips.goal.copy(hips.p);
+      torso.goal.copy(torso.p);
+      skull.goal.copy(skull.p);
+    }
+    if (this.impact?.fullWall) {
+      hips.radius = .246 - .014 * this.wallSide;
+    } else if (this.impact?.seated) {
+      const seated = this.impact.settle(t);
+      const tuck = this.impact.corner ? 0 : this.backstep;
+      hips.radius = .29 - .032 * smoothstep(t, .27, .55) - (.026 + .023 * tuck) * seated;
+      if (this.impact.corner) hips.radius += .033 * (1 - seated);
+    }
+    if (this.motion === "knees" && !this.impact) hips.radius = .326 - .023 * smoothstep(t, .65, .84);
+    // The support hand briefly checks the ribs while the pelvis travels
+    // past it. Yield at the elbow, leaving the head to follow the chest.
+    const brace = this.motion === "fold" ? this.palmLoad * (1 - smoothstep(t, .45, .565)) : 0;
+    if (brace > 0) {
+      torso.velocity.y -= Math.min(0, torso.velocity.y) * brace * .23;
+      skull.velocity.y -= Math.min(0, skull.velocity.y) * brace * .24;
+    }
+    hips.step(drive, this.supported);
+    const upperDrive = drive * (1 - .8 * brace);
+    torso.step(upperDrive, this.supported);
+    skull.step(upperDrive * .81, this.supported);
     // Clearance changes as the load rolls across the vest, shoulder
     // pouch and backpack. Project those points onto the support normal.
     this.axis.copy(this.ground.normal).applyQuaternion(this.inverse.copy(this.chestRotation).invert());
@@ -273,20 +429,53 @@ export class RaiderFall {
     // The head and chest can settle farther into a side roll after the
     // initial impact on the shoulder and gear.
     const settle = smoothstep(t, .52, .78);
-    const onSide = this.running && this.headshot && Math.abs(this.roll) > 2;
-    if (onSide) torso.radius = Math.max(this.chestRadius, torso.radius - .046 * settle);
-    skull.radius = .216 + (onSide ? .015 - .044 * settle : Math.abs(this.roll) > 2 ? 0 : -.012 * settle);
-    if (this.impact?.over) {
-      // Rest the middle of the vest on the edge instead of balancing
-      // upright on the soles after a forward or backward run.
-      torso.radius = this.roll > 0 ? .38 - .036 * settle : .314;
-      skull.radius = .205;
+    const prone = Math.abs(this.roll) > 2;
+    const onSide = this.running && this.headshot && prone;
+    const compression = this.motion === "stumble" ? .024 : this.motion === "fold" ? .011 : 0;
+    if (onSide) {
+      torso.radius = Math.max(this.chestRadius, torso.radius - .046 * settle);
+      // The lower shoulder compresses before the whole vest settles.
+      // Waiting for both holds the cheek above the floor during the skid.
+      const shoulder = 1 - smoothstep(torso.p.y - this.ground.support(torso.p, torso.radius), 0, .06);
+      skull.radius = .231 - .044 * Math.max(settle, .45 * shoulder);
+    } else skull.radius = .216 - (.012 + compression) * settle;
+    if (!braced && this.ground.hasSteps) {
+      // Do not project the full pack radius onto the next tread. Let
+      // each of the three contacts find its own supporting edge.
+      hips.radius = hips.startRadius - .03;
+      torso.radius = this.chestRadius + .013;
+      skull.radius = .216;
+    } else if (!braced) {
+      if (this.motion !== "knees") hips.radius = hips.startRadius - (prone ? .035 : .016) * settle;
+      torso.radius += (prone ? -.016 - compression : .008) * settle;
     }
+    if (this.impact?.over) {
+      hips.radius = .267;
+      torso.radius = .215;
+      // Catch the hood before the rigid skull reaches the top. Waiting for
+      // the mesh pass alone can jolt the hips up when the cheek lands.
+      const drape = smoothstep(t, .38, .76) * this.impact.drape;
+      skull.radius = .205 + .028 * (1 - smoothstep(t, .39, .59)) - drape * (.062 - .037 * this.impact.carry);
+    }
+    // An extended left thigh can take the runner's weight before the
+    // vest does. Let the hip roll off it as the shoulder comes down.
+    const leftDrop = -this.offset.copy(this.feet[1]!.socket).applyQuaternion(this.hipRotation).dot(this.ground.normal);
+    const thighLoad = this.running && prone && !this.impact ? smoothstep(leftDrop, .05, .09) : 0;
+    hips.radius += .018 * thighLoad;
     const length = this.segments.spineLength + this.segments.pelvisLength;
     for (let i = 0; i < 3; i++) {
       link(hips.p, torso.p, length, .25);
       link(torso.p, skull.p, this.segments.neck.length(), .18);
+      if (this.impact?.fullWall) {
+        const { inward, distance } = this.impact.face;
+        const depth = this.offset.subVectors(torso.p, this.origin).dot(inward) + .505 - distance;
+        if (depth > 0) torso.p.addScaledVector(inward, -depth);
+      }
       if (i < 2) {
+        for (const leg of this.feet) {
+          leg.hip.copy(leg.socket).applyQuaternion(this.hipRotation).add(hips.p);
+          this.onLegLoad?.(t, leg.sign, leg.hip, hips.p);
+        }
         this.ground.constrain(hips.p, hips.radius);
         this.ground.constrain(torso.p, torso.radius);
         this.ground.constrain(skull.p, skull.radius);
@@ -294,10 +483,26 @@ export class RaiderFall {
     }
     // A runner skids on the leading shoulder before the pack and hips
     // take up the remaining momentum. Friction rises as the slide slows.
-    const glide = this.running && !this.impact ? 1 - smoothstep(t, .59, .77) : 0;
+    const glide = this.running && !this.impact ? 1 - smoothstep(t, .66, .82) : Math.min(.6, 1.8 * brace);
     hips.finish(this.ground, .58 + .412 * glide);
     torso.finish(this.ground, .54 + .423 * glide);
     skull.finish(this.ground, .50 + .37 * glide);
+    if (braced) {
+      const load = this.overCover ? smoothstep(t, releaseCover - .17, releaseCover + .16)
+        : 1 - smoothstep(hips.p.y - hips.radius - this.ground.floor(hips.p), 0, .075);
+      const friction = 1 - .82 * load;
+      hips.velocity.multiplyScalar(friction);
+      // A pack resting on a tall face can still roll. The seat takes the
+      // load first, then the spine folds and the hood follows it.
+      const drag = this.impact?.fullWall ? .12 + .88 * smoothstep(t, .62, .89) : 1;
+      torso.velocity.multiplyScalar(1 - .82 * load * drag);
+      skull.velocity.multiplyScalar(1 - .82 * load * drag * drag);
+      // Once the pack or vest and legs share a stable load, the reaction
+      // force balances gravity. A still torso should not creep down a wall.
+      const speedSq = hips.velocity.lengthSq() + torso.velocity.lengthSq() + skull.velocity.lengthSq();
+      const balanced = load * (1 - smoothstep(speedSq, .002, .048)) * smoothstep(t, .82, 1.03);
+      this.supported += .15 * (balanced - this.supported);
+    }
     if (this.pack) {
       const tug = this.lastRise - torso.velocity.y;
       this.lastRise = torso.velocity.y;
@@ -305,43 +510,90 @@ export class RaiderFall {
       this.packLag = clamp(this.packLag + this.packSpeed * STEP, -.085, .085);
     }
     // Fit the two authored spine segments to the constrained trunk.
-    this.align(this.hipRotation, hips, torso);
+    if (!this.impact?.fullWall) this.align(this.hipRotation, hips, torso);
     this.align(this.spineRotation, hips, torso);
     this.align(this.chestRotation, torso, skull);
-    // A backpack contact should turn the shoulder, not fold the thorax.
-    const bend = this.chestRotation.angleTo(this.spineRotation);
-    const limit = .79 + (this.ground.hasSteps ? .16 : .035) * settle;
-    if (bend > limit) this.chestRotation.slerp(this.spineRotation, 1 - limit / bend);
+    // Limit motion relative to the lower back. On shoulder impact, the
+    // pelvis can keep rolling without snapping the rib cage over the pack.
+    if (!braced) {
+      if (guiding) this.spineRotation.slerp(this.chestRotation, .22 * settle);
+      else {
+        // The chest limit can leave the hood suspended after an impact.
+        // Share the remaining drop through the two vertebral joints.
+        this.projectTrunk(hips.p, this.body.chest, this.body.head);
+        const drop = this.offset.subVectors(this.body.head, skull.p).dot(this.ground.normal);
+        this.axis.crossVectors(this.ground.normal, this.offset.subVectors(this.body.head, hips.p)).normalize();
+        // On steps the vest may already be supported below the hood.
+        // Split the bend using both errors to keep that contact in place.
+        const bend = this.ground.hasSteps ? .5 * (this.body.chest.y - torso.p.y) + .12 * drop : .24 * drop;
+        this.spineRotation.premultiply(this.turn.setFromAxisAngle(this.axis, clamp(bend, -.03, .03)));
+        this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.axis, clamp(.24 * drop, -.03, .03)));
+        // Let the pack roll toward the loaded shoulder. The pelvis
+        // turns less as the legs take the remaining weight.
+        const load = 1 - smoothstep(torso.p.y - this.ground.support(torso.p, torso.radius), .01, .085);
+        const roll = Math.sign(this.roll) * Math.cos(this.roll) * STEP * load * (1 - smoothstep(t, .62, .91));
+        this.hipRotation.multiply(this.turn.setFromAxisAngle(UP, (.7 - 3.2 * thighLoad) * roll));
+        this.spineRotation.multiply(this.turn.setFromAxisAngle(UP, roll));
+        this.chestRotation.multiply(this.turn.setFromAxisAngle(UP, 1.25 * roll));
+      }
+    }
+    this.inverse.copy(this.hipRotation).invert().multiply(this.spineRotation);
+    this.rotation.identity().rotateTowards(this.inverse, .58);
+    this.waistBend.rotateTowards(this.rotation, 7 * STEP);
+    this.spineRotation.multiplyQuaternions(this.hipRotation, this.waistBend).normalize();
+    this.inverse.copy(this.spineRotation).invert().multiply(this.chestRotation);
+    const limit = .54 + (this.ground.hasSteps ? .39 : .04) * settle;
+    this.rotation.identity().rotateTowards(this.inverse, limit);
+    this.chestBend.rotateTowards(this.rotation, 8.5 * STEP);
+    this.chestRotation.multiplyQuaternions(this.spineRotation, this.chestBend).normalize();
+    // The neck trails the actual shoulder turn and yields toward the lower
+    // shoulder. Carry both through contact in physics time.
+    this.neckFrame.slerp(this.chestRotation, .19);
+    this.axis.copy(this.ground.normal).applyQuaternion(this.inverse.copy(this.chestRotation).invert());
+    this.neckRoll += .095 * (-this.axis.z - this.neckRoll);
+    // The hood tips under its own weight, then meets the lower shoulder.
+    // Integrate the lag here so drawing a frame twice cannot advance it.
+    const hanging = 1 - smoothstep(this.skull.p.y - this.ground.floor(this.skull.p), .22, .41);
+    const sag = this.motion === "back" && !this.impact ? (this.ground.hasSteps ? .59 : .29) : this.motion === "fold" ? .12 : 0;
+    const pitch = this.neck + sag * hanging;
+    this.neckSpeed += STEP * (365 * (pitch - this.nod) - (22 + 10 * hanging) * this.neckSpeed);
+    this.nod += this.neckSpeed * STEP;
+    // The shoulder sockets follow the corrected spine, which can bend
+    // away from the straight line through the collision particles.
+    this.projectTrunk(hips.p, this.body.chest, this.body.head);
+    let gap = Math.min(hips.p.y - this.ground.floor(hips.p) - hips.radius,
+      torso.p.y - this.ground.floor(torso.p) - torso.radius);
+    const openSide = this.impact?.corner ? Math.sign(this.impact.tangent.dot(this.lateral)) : 0;
     for (const leg of this.feet) {
       const { sign, ankle } = leg;
       const bent = sign === this.lead;
       const kneel = this.motion === "knees";
-      const prone = Math.abs(this.roll) > 2;
       const lane = prone ? -sign : sign;
       // The catch foot tries to finish its step. The other boot trails
       // behind with the lift and direction it had on the killing frame.
       // Release a trailing foot early as the pack arrests a backward run.
       // Otherwise the pelvis can fold right over the ankle at wall contact.
       const delay = this.impact?.seated && this.running ? .078
-        : this.running ? (bent ? .275 : .14) : kneel ? (bent ? .285 : .365)
+        : this.running ? (bent ? .275 : .14) : this.motion === "fold" ? (bent ? .19 : .135) : kneel ? (bent ? .285 : .365)
         : this.motion === "side" ? (bent ? .235 : .30) : (bent ? .25 : .17);
       const end = delay + (bent ? .33 : .28);
-      const length = this.running || this.motion === "fold" ? (bent ? .655 : .855)
+      const length = this.running ? (bent ? .655 : .855) : this.motion === "fold" ? (bent ? .62 : .65)
         : this.headshot ? (bent ? .49 : .675) : kneel ? (bent ? .725 : .58) : bent ? .61 : .805;
       const opening = this.motion === "side" ? .165 : this.headshot ? (bent ? .384 : .135)
         : kneel ? .29 : bent ? .28 : .20;
       ankle.goal.copy(hips.p).addScaledVector(this.direction, -length + sign * this.bias * .055)
         .addScaledVector(this.lateral, lane * opening);
       if (this.impact?.seated || this.impact?.over) {
-        const reach = this.impact.over ? (bent ? .26 : .43) : bent ? .53 : .794;
+        const free = sign === openSide;
+        const reach = this.impact.over ? (bent ? .31 : .565) : free ? .82 : bent ? .53 : .794;
         ankle.goal.copy(hips.p).addScaledVector(this.direction, -reach)
-          .addScaledVector(this.lateral, sign * (bent ? .34 : .218));
+          .addScaledVector(this.lateral, lane * (free ? .45 : bent ? .34 : .218));
       }
       ankle.goal.y = this.ground.floor(ankle.goal) + ankle.radius;
       const u = smoothstep(t, delay, end);
       ankle.goal.lerp(ankle.start, 1 - u);
       if (this.running && !this.impact) {
-        const catchStep = (bent ? .103 : .015) * (1 - Math.exp(-t / .075)) * (1 - u);
+        const catchStep = (bent ? leg.catchTime : .015) * (1 - Math.exp(-t / .075)) * (1 - u);
         ankle.goal.addScaledVector(this.velocity, catchStep);
       }
       ankle.step(.16 * (1 - smoothstep(t, delay + .12, end + .09)));
@@ -349,7 +601,7 @@ export class RaiderFall {
       // A sliding hip can otherwise leave a fully extended leg hanging
       // above its floor target. Drag the boot only once it is out of reach.
       this.offset.subVectors(ankle.p, leg.hip);
-      const reach = leg.upper + leg.lower - .008;
+      const reach = leg.reach;
       if (t > .46 && this.offset.lengthSq() > reach * reach) {
         const span = Math.sqrt(Math.max(.005, reach * reach - this.offset.y ** 2));
         this.offset.setY(0).clampLength(0, span);
@@ -358,22 +610,26 @@ export class RaiderFall {
         ankle.p.z += (leg.hip.z + this.offset.z - ankle.p.z) * drag;
       }
       ankle.finish(this.ground, .38);
-      this.axis.subVectors(ankle.p, leg.hip);
-      const d = clamp(this.axis.length(), .1, leg.upper + leg.lower - .001);
-      const along = (leg.upper ** 2 - leg.lower ** 2 + d*d) / (2*d);
-      this.axis.normalize();
-      this.offset.copy(leg.pole).applyQuaternion(this.turn.setFromUnitVectors(leg.axis, this.axis))
-        .applyAxisAngle(this.axis, leg.swivel * this.kneeRelease(t, sign));
-      const radius = Math.sqrt(Math.max(0, leg.upper ** 2 - along ** 2));
-      leg.knee.copy(leg.hip).addScaledVector(this.axis, along).addScaledVector(this.offset, radius);
-      this.kneeContact(leg.knee, leg.hip, this.offset.copy(ankle.p), leg.upper, leg.lower, sign);
-      this.onLegStep?.(t, sign, leg.hip, leg.knee, ankle.p);
+      // Rifle collisions follow the planted leg, including any heel slide.
+      this.onLegStep?.(t, sign, leg.hip, leg.knee, ankle.p, leg.resolvedFoot);
+      gap = Math.min(gap, leg.knee.y - this.ground.floor(leg.knee) - .124);
     }
+    const support = 1 - smoothstep(gap, .004, .055);
+    let palm = 0;
+    const box = this.impact?.over ? this.impact.face.box : undefined;
     for (const arm of this.arms) {
       const wide = arm.sign === this.lead;
-      const reach = (this.running || this.motion === "fold") && !wide && !this.headshot;
-      arm.step(t, torso.p, this.chestRotation, this.lateral, this.direction, Math.abs(this.roll) > 2,
-        wide, reach, this.headshot || this.motion === "side" || !wide, this.overCover, this.wallLean(t));
+      // A wall can turn a rear hit sideways. Reaching along the new
+      // tangent then drives the support wrist across the vest.
+      const forward = this.motion === "fold" && (!this.impact || prone);
+      const reach = (this.running || forward) && !wide && !this.headshot;
+      arm.step(t, this.body.chest, this.chestRotation, this.lateral, this.direction, Math.abs(this.roll) > 2,
+        wide, reach, this.motion, box, this.wallLean(t), this.body, arm.sign === openSide, !this.impact, this.wallSide);
+      palm = Math.max(palm, arm.support(box));
+    }
+    if (!this.impact) {
+      this.palmLoad += .24 * (palm - this.palmLoad);
+      this.transfer += .17 * Math.max(0, Math.max(palm, support) - this.transfer);
     }
     this.rifle.step(t, this.body);
   }
@@ -397,14 +653,23 @@ export class RaiderFall {
       if (this.spine) this.setRotation(this.spine, this.spineRotation);
       this.setRotation(this.chest, this.chestRotation);
     }
-    if (this.head) {
+    if (this.head && t > 0) {
+      const loose = smoothstep(t, this.headshot ? SNAP_PEAK : 0, .105);
+      this.inverse.copy(this.chestRotation).invert().multiply(this.neckFrame);
+      this.head.quaternion.premultiply(this.rotation.identity().rotateTowards(this.inverse, .20 * loose));
       this.head.getWorldQuaternion(this.inverse).invert();
-      const impulse = this.headshot ? HEADSHOT_HEAD_SNAP_RAD * (1 - smoothstep(t, .035, .18)) : 0;
+      const impulse = this.headshot ? HEADSHOT_HEAD_SNAP_RAD * smoothstep(t, 0, SNAP_PEAK) * (1 - smoothstep(t, SNAP_PEAK, .16)) : 0;
       this.head.rotateOnAxis(this.axis.copy(this.shot).applyQuaternion(this.inverse), impulse);
       const settle = smoothstep(t, .48, .80);
-      const sag = this.motion === "back" && !this.impact ? .29 : this.motion === "fold" ? .12 : 0;
-      this.head.rotateOnAxis(this.axis.copy(this.lateral).applyQuaternion(this.inverse), this.neck + settle * sag);
-      if (Math.abs(this.roll) > 2) {
+      this.head.rotateOnAxis(this.axis.copy(this.lateral).applyQuaternion(this.inverse), this.nod * loose);
+      // A supported back leaves the chin hanging. In a forward fall the
+      // cheek instead takes the weight, arresting the sideways roll.
+      const wall = this.wallLean(t);
+      const slump = smoothstep(t, this.headshot ? SNAP_PEAK : .065, this.headshot ? .16 : .215) * (1 - smoothstep(t, .33, .56));
+      const prone = Math.abs(this.roll) > 2;
+      this.head.rotateZ(-.25 * MathUtils.lerp(slump, .75 * smoothstep(t, .15, .66), wall));
+      this.head.rotateX(this.neckRoll * loose * (.31 - (prone ? .31 : .20) * settle + .33 * wall));
+      if (prone) {
         this.head.rotateY(Math.sign(this.roll) * (this.headshot ? .42 : .27) * smoothstep(t, .22, .49));
       }
     }
@@ -416,7 +681,12 @@ export class RaiderFall {
   update(t: number): void {
     const target = Math.round(Math.min(t, FALL_SETTLED_S) / STEP);
     if (target < this.frame) {
-      this.frame = this.neck = this.packSpeed = this.packLag = this.lastRise = 0;
+      this.frame = this.neck = this.packSpeed = this.packLag = this.lastRise = this.transfer = this.palmLoad = this.supported = 0;
+      this.waistBend.copy(this.segments.hip).invert().multiply(this.segments.spine);
+      this.nod = this.neckSpeed = 0;
+      this.chestBend.copy(this.segments.bend);
+      this.neckFrame.copy(this.segments.chest);
+      this.neckRoll = 0;
       for (const joint of [this.hips, this.torso, this.skull]) joint.reset();
       for (const foot of this.feet) foot.ankle.reset();
       for (const arm of this.arms) arm.reset();
@@ -433,20 +703,24 @@ export class RaiderFall {
   fingers(mesh: Object3D, elapsed: number): void {
     const { morphTargetDictionary: keys, morphTargetInfluences: weights } = mesh as Mesh;
     if (!keys || !weights) return;
-    if (keys.Release_L !== undefined) weights[keys.Release_L] = smoothstep(elapsed, this.release - .09, this.release + .02);
-    if (keys.Release_R !== undefined) weights[keys.Release_R] = smoothstep(elapsed, this.release - .025, this.release + .09);
+    const curl = smoothstep(elapsed, .43, .77);
+    const trigger = smoothstep(elapsed, .50, .84);
+    if (keys.Release_L !== undefined) weights[keys.Release_L] = smoothstep(elapsed, Math.max(0, this.release - .10), this.release + .045) * (1 - .12 * curl);
+    if (keys.Release_R !== undefined) weights[keys.Release_R] = smoothstep(elapsed, this.release - STEP, this.release + .135) * (1 - .18 * trigger);
   }
 
   /** Keep pressure under a supported boot until the body takes the load.
-   * For an upright slump the two shadows remain beneath the heels. */
+   * In a seated slump the tucked boot shares its shadow with the thigh. */
   shadow(mesh: Mesh, back: boolean, t: number, foot: Vector3, lift: number): number {
-    const upright = this.impact?.seated || this.overCover;
-    const transfer = upright ? 0 : smoothstep(t, back ? .29 : .23, back ? .5 : .435);
+    const seat = this.impact?.seated && (back ? 1 : -1) === this.lead;
+    const transfer = this.impact?.seated ? (seat ? this.impact.settle(t) : 0)
+      : this.overCover ? 0 : smoothstep(t, back ? .29 : .23, back ? .5 : .435);
     const opacity = (1 - transfer) * (1 - smoothstep(lift, 0, .12)) + .83 * transfer;
     mesh.visible = opacity > 0;
     if (!mesh.visible) return 0;
-    (back ? this.chest : this.pelvis).getWorldPosition(this.point);
-    this.point.addScaledVector(this.direction, back ? .14 : -.15).lerp(foot, 1 - transfer);
+    (back && !seat ? this.chest : this.pelvis).getWorldPosition(this.point);
+    if (seat) this.point.lerp(foot, 1 - .9 * transfer);
+    else this.point.addScaledVector(this.direction, back ? .14 : -.15).lerp(foot, 1 - transfer);
     this.point.y = this.ground.floor(this.point) + .006;
     this.ground.normalAt(this.point, this.surfaceNormal);
     mesh.position.copy(this.point.sub(this.origin).applyQuaternion(this.modelInverse));
@@ -454,25 +728,13 @@ export class RaiderFall {
     this.axis.copy(this.direction).applyQuaternion(this.inverse.copy(mesh.quaternion).invert());
     mesh.rotateZ(Math.atan2(this.axis.y, this.axis.x));
     mesh.quaternion.premultiply(this.modelInverse);
-    mesh.scale.set(1 + .98 * transfer, 1 + 1.5 * transfer, 1);
+    mesh.scale.set(1 + (seat ? .45 : .98) * transfer, 1 + (seat ? 1.2 : 1.5) * transfer, 1);
     return opacity;
-  }
-
-  // Compute one signed swivel for the whole fall. Re-evaluating the
-  // shortest arc each frame swaps branches as a knee passes behind the hip.
-  swivel(axis: Vector3, pole: Vector3, side: number): number {
-    const prone = Math.abs(this.roll) > 2;
-    const lane = (prone ? -1 : 1) * side;
-    const end = this.direction.clone().negate().addScaledVector(this.lateral, .17 * lane).setY(-.24).normalize();
-    const from = pole.clone().applyQuaternion(this.turn.setFromUnitVectors(axis, end));
-    const out = this.lateral.clone().multiplyScalar(lane);
-    const to = out.addScaledVector(UP, prone ? -.215 : this.headshot ? -.165 : .22).projectOnPlane(end).normalize();
-    return Math.atan2(this.axis.crossVectors(from, to).dot(end), from.dot(to));
   }
 
   kneeRelease(t: number, side: number): number {
     const first = side === this.lead;
-    if (this.impact?.seated) return .65 * smoothstep(t, .14, .58);
+    if (this.impact?.seated) return (this.impact.corner ? .90 : .65) * smoothstep(t, .14, .58);
     if (this.motion === "knees") return first ? smoothstep(t, .14, .565) : smoothstep(t, .126, .606);
     // A head hit loses the leg brace before the hips land. Finish the
     // swivel while the knee still has clearance on a crossing hit.
@@ -487,21 +749,45 @@ export class RaiderFall {
     if (this.running && this.impact?.seated) return smoothstep(t, .02, .21);
     if (this.motion === "side") return smoothstep(t, first ? .19 : .255, first ? .49 : .57);
     if (this.motion === "knees") return smoothstep(t, first ? .16 : .20, first ? .41 : .43);
-    if (this.running || this.motion === "fold") return smoothstep(t, first ? .20 : .065, first ? .44 : .31);
+    if (this.motion === "fold") return smoothstep(t, first ? .18 : .125, first ? .44 : .34);
+    if (this.running) return smoothstep(t, first ? .20 : .065, first ? .44 : .31);
     return smoothstep(t, first ? .16 : .095, .395);
   }
 
   lift(t: number, side: number): number {
     const first = side === this.lead;
-    if (this.impact?.over && this.running && !first) {
-      // Momentum lifts the trailing boot as the edge catches the vest.
-      return .23 * Math.sin(Math.PI * smoothstep(t, this.impact.time, this.impact.time + .57));
+    if (this.impact?.seated || this.impact?.over) {
+      const { seated, carry, time } = this.impact;
+      if (first && seated) return .078 * this.backstep * smoothstep(t, 0, .095) * (1 - smoothstep(t, .135, .235));
+      // Lift only as the leg actually shortens under the falling hips.
+      const drop = this.hips.start.y - this.hips.p.y;
+      // A pack impact frees one heel briefly. Land it before the hips
+      // reach the floor, while the other foot is still taking weight.
+      if (seated) {
+        const heel = (.035 + .012 * carry) * smoothstep(drop, .04, .18)
+          * (1 - smoothstep(t, time + .10, time + .32));
+        // Wait for the catch foot before the other leg opens out.
+        const swing = this.cornered ? heel * smoothstep(t, .19, .235)
+          : .065 * smoothstep(t, .21, .265) * (1 - smoothstep(t, .34, .437));
+        return MathUtils.lerp(heel, swing, this.backstep);
+      }
+      const height = first ? .019 : .16 * carry;
+      const unload = smoothstep(drop, first ? .2 : .04, first ? .31 : .18);
+      return height * unload * (1 - smoothstep(t, time + .24, time + .5));
     }
-    if (this.impact?.seated || this.impact?.over) return 0;
     // Leave a support point until a knee, hand or hip actually takes over.
+    if (this.motion === "fold") {
+      if (!first) return .028 * Math.sin(Math.PI * smoothstep(t, .14, .39));
+      const knee = this.feet[side > 0 ? 1 : 0]!.knee;
+      const transfer = 1 - smoothstep(knee.y - this.ground.floor(knee), .13, .29);
+      return .026 * transfer * Math.sin(Math.PI * smoothstep(t, .24, .485));
+    }
     if (first && !this.running) return 0;
-    const start = this.running && first ? .399 : this.motion === "knees" ? .255 : .18;
-    const duration = first ? .37 : this.motion === "knees" ? .41 : .33;
+    // A fast runner reaches the end of the catch stride sooner. Unload
+    // the toe before the hip pulls a fully extended leg across the floor.
+    const catchTime = .399 - (this.headshot ? .085 * smoothstep(this.velocity.length(), 3, 3.75) : 0);
+    const start = this.running && first ? catchTime : this.motion === "knees" ? .24 : .18;
+    const duration = first ? .37 : this.motion === "knees" ? .41 : this.running && this.headshot ? .385 : .33;
     const u = clamp((t - start) / duration, 0, 1);
     const height = this.running ? (first ? .067 : .118) : this.motion === "knees" ? .067
       : this.motion === "side" ? (first ? .06 : .13) : first ? .045 : .105;
@@ -520,7 +806,11 @@ export class RaiderFall {
         knee.copy(hip).add(ray);
         this.ground.constrainSolid(knee, .141);
       }
-      ray.subVectors(ankle, knee).setLength(lower);
+      ray.subVectors(ankle, knee);
+      if (this.overCover) {
+        const rise = clamp(ray.y, -.999 * lower, .999 * lower);
+        ray.setY(0).setLength(Math.sqrt(lower * lower - rise * rise)).y = rise;
+      } else ray.setLength(lower);
       ankle.copy(knee).add(ray);
       this.ground.constrainSolid(ankle, .118);
     }

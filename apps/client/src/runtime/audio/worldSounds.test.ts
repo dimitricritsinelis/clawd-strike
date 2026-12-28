@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Matrix4 } from "three";
 import { BUFF_TYPES } from "../buffs/BuffTypes";
-import { closestPass, footingAt, makeWorldSound, PICKUP_ACCENT, WORLD_SOUND_RATE } from "./worldSounds";
+import { closestPass, footingAt, makeWorldSound, PICKUP_ACCENT, WORLD_SOUND_RATE, type ImpactMaterial } from "./worldSounds";
 
 test("footfall texture follows the installed paving and stair treads", () => {
   const map = JSON.parse(readFileSync(new URL("../../../public/maps/bazaar-map/map_spec.json", import.meta.url), "utf8"));
@@ -25,16 +25,32 @@ test("a flyby needs to reach the listener and passes on the actual side of the r
 });
 
 test("generated transients are distinct, bounded and decay to silence", () => {
-  const peaks = new Set<number>();
-  for (const kind of ["limestone", "sandstone", "stairs", "pass", "metal", "stone", "water", "wood"] as const) {
+  const energies = new Set<number>();
+  const kinds = ["limestone", "sandstone", "stairs", "pass", "metal", "stone", "water", "wood",
+    "brass", "plaster", "ceramic", "glass", "soft"] as const;
+  for (const kind of kinds) {
     const data = makeWorldSound(kind);
     assert.ok(data.length <= WORLD_SOUND_RATE * .28);
     assert.equal(Math.abs(data[data.length - 1]!), 0);
     const peak = data.reduce((p, v) => Math.max(p, Math.abs(v)), 0);
     assert.ok(peak > .1 && peak <= 1);
-    peaks.add(data.reduce((sum, a) => sum + a * a, 0));
+    energies.add(data.reduce((sum, a) => sum + a * a, 0));
   }
-  assert.equal(peaks.size, 8);
+  assert.equal(energies.size, kinds.length);
+});
+
+test("hard impacts share the stone mix level, with distinct tails and much quieter cloth", () => {
+  const energy = (kind: ImpactMaterial, after = 0) =>
+    makeWorldSound(kind).subarray(after * WORLD_SOUND_RATE).reduce((sum, v) => sum + v * v, 0);
+  const stone = energy("stone");
+  for (const kind of ["metal", "wood", "brass", "ceramic", "glass", "plaster"] as const) {
+    const relative = energy(kind) / stone;
+    assert.ok(relative > .6 && relative < 1.5, kind);
+  }
+  assert.ok(energy("soft") < stone / 3);
+  assert.ok(energy("brass", .05) > 2 * energy("metal", .05), "hollow brass resonance");
+  assert.ok(energy("plaster", .05) > 2 * energy("stone", .05), "loose plaster falling away");
+  assert.ok(energy("glass", .1) > 5 * energy("ceramic", .1), "late glass fragments");
 });
 
 test("every pickup has one of four short family accents and keeps the shared electrical tail", () => {

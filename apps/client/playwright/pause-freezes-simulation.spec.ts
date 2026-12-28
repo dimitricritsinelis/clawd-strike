@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { BUFF_DEFINITIONS, BUFF_TYPES } from "../src/runtime/buffs/BuffTypes";
+import { DESKTOP_HUMAN_GAMEPLAY_TUNING } from "../src/runtime/tuning/gameplayTuning";
+import { createBuffDisplayCopy } from "../src/runtime/ui/BuffDisplayCopy";
 import {
   advanceRuntime,
   attachConsoleRecorder,
@@ -82,20 +85,33 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
   await expect(dialog).toBeVisible();
   await expect(dialog.locator("img")).toHaveCount(0);
   expect(icons.size).toBe(0);
-  await expect(dialog.locator("tbody th")).toHaveText([
-    "Adrenaline Rush", "Bloodlust", "Bottomless Mag", "Iron Skin", "Vampire", "One Tap", "God Mode",
-    "Chain Lightning", "Explosive Rounds", "Bullet Time", "Aimbot", "Berserker",
-  ]);
-  await expect(dialog.locator("thead th")).toHaveText(["Buff", "Effect", "Duration"]);
-  await expect(dialog.locator("tbody td:last-child")).toHaveText([
-    "10s", "10s", "10s", "Until depleted", "10s", "10s", "10s", "10s", "10s", "10s", "10s", "10s",
-  ]);
-  const lastBuff = dialog.getByRole("rowheader", { name: "Berserker" });
-  await lastBuff.scrollIntoViewIfNeeded();
-  await expect(lastBuff).toBeInViewport({ ratio: 1 });
-  await expect(dialog.getByText(/Rallying Cry/i)).toHaveCount(0);
+  await expect(dialog.getByText(/offensive orb/)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(guide).toBeFocused();
+
+  const buffs = page.getByRole("button", { name: "Buffs", exact: true });
+  await buffs.click();
+  const catalog = page.getByRole("dialog", { name: "Buffs", exact: true });
+  const cards = catalog.getByRole("listitem");
+  const copy = createBuffDisplayCopy(DESKTOP_HUMAN_GAMEPLAY_TUNING);
+  await expect(catalog.getByRole("button")).toHaveText(["Back"]);
+  await expect(catalog.getByRole("checkbox")).toHaveCount(0);
+  await expect(cards).toHaveCount(BUFF_TYPES.length);
+  await expect(cards.getByRole("heading")).toHaveText(BUFF_TYPES.map(type => BUFF_DEFINITIONS[type].name));
+  await expect(cards.locator("small")).toHaveText(BUFF_TYPES.map(type => copy.compactEffects[type]));
+  expect(await cards.evaluateAll(items => items.map(item => item.getAttribute("title")))).toEqual(
+    BUFF_TYPES.map(type => copy.detailedEffects[type]),
+  );
+  await expect(cards.locator("span")).toHaveText(BUFF_TYPES.map(type => copy.durationLabels[type]));
+  await expect(catalog.getByText(/Rallying Cry/i)).toHaveCount(0);
+  await expect(catalog.locator("img")).toHaveCount(0);
+  expect(icons.size).toBe(0);
+  await cards.last().scrollIntoViewIfNeeded();
+  await expect(cards.last()).toBeInViewport({ ratio: 1 });
+  await advanceRuntime(page, 2000);
+  expect(await readWaveClock(page)).toBe(pausedBefore);
+  await page.keyboard.press("Escape");
+  await expect(buffs).toBeFocused();
   await page.getByRole("button", { name: "Controls" }).click();
   await expect(page.getByText("Left click", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Back" }).click();

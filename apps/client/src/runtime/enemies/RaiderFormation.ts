@@ -40,6 +40,13 @@ export class RaiderFormation {
     this.previousStepS = 0;
   }
 
+  retire(id: string): void {
+    this.members.delete(id);
+    for (const member of this.members.values()) {
+      if (member.leader === id) member.leader = "";
+    }
+  }
+
   plan(orders: readonly Order[], world: WorldColliders, dt: number, spacing: number): void {
     if (dt <= 0) return;
     const elapsed = this.previousStepS || dt;

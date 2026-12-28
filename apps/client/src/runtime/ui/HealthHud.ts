@@ -1,6 +1,7 @@
 export type HealthHudSnapshot = {
-  health: number;    // 0–maxHealth
+  health: number;
   maxHealth?: number; // defaults to 100
+  overhealCap?: number;
   /** Iron Skin absorbs damage before HP. Show the actual charge separately. */
   overshield?: number;
 };
@@ -20,6 +21,7 @@ export class HealthHud {
   readonly cross = document.createElement("span");
   private readonly numericEl: HTMLDivElement;
   private readonly shield = document.createElement("span");
+  private readonly reserve = document.createElement("div");
   private readonly godModeEl: HTMLDivElement;
 
   private visible = true;
@@ -45,7 +47,10 @@ export class HealthHud {
     this.shield.hidden = true;
     row.append(this.cross, this.numericEl, this.shield);
 
-    this.root.append(this.godModeEl, row);
+    this.reserve.className = "hud-overheal";
+    this.reserve.hidden = true;
+    this.reserve.setAttribute("aria-hidden", "true");
+    this.root.append(this.godModeEl, row, this.reserve);
     mountEl.append(this.root);
   }
 
@@ -61,7 +66,8 @@ export class HealthHud {
 
   update(snapshot: HealthHudSnapshot, deltaSeconds: number): void {
     const maxHealth = snapshot.maxHealth ?? 100;
-    const targetHealth = Math.max(0, Math.min(maxHealth, snapshot.health));
+    const cap = Math.max(maxHealth, snapshot.overhealCap ?? maxHealth);
+    const targetHealth = Math.max(0, Math.min(cap, snapshot.health));
     const renderedShield = Math.max(0, Math.ceil(snapshot.overshield ?? 0));
 
     // Frame-rate independent lerp — snappy but not instant
@@ -70,17 +76,20 @@ export class HealthHud {
     this.displayHealth += (targetHealth - this.displayHealth) * blend;
 
     const renderedHealth = Math.round(this.displayHealth);
-    const key = `${renderedHealth}:${renderedShield}:${maxHealth}`;
+    const key = `${renderedHealth}:${renderedShield}:${maxHealth}:${cap}`;
     if (key === this.lastRenderedKey) return;
     this.lastRenderedKey = key;
 
     // Color thresholds follow real health; the shield never masks low HP.
     const pct = renderedHealth / maxHealth * 100;
-    const color = healthColor(pct);
+    const bonus = Math.max(0, renderedHealth - maxHealth);
+    this.reserve.hidden = bonus === 0;
+    if (bonus > 0) this.reserve.style.transform = `scaleX(${bonus / (cap - maxHealth)})`;
+    const color = bonus ? "#ff497e" : healthColor(pct);
 
     this.root.style.setProperty("--health", color);
     this.numericEl.textContent = String(renderedHealth);
-    this.numericEl.style.color = pct > 60 ? "" : "var(--health)";
+    this.numericEl.style.color = bonus ? "#ff94b3" : pct > 60 ? "" : "var(--health)";
     this.shield.hidden = !renderedShield;
     this.shield.textContent = renderedShield ? String(renderedShield) : "";
     this.shield.setAttribute("aria-label", `${renderedShield} shield`);

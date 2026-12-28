@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   SHARED_CHAMPION_RUN_TOKEN_TTL_MS,
+  SHARED_CHAMPION_SCORE_RULESET,
   areGameplayProfileIdentitiesEqual,
   createSharedChampionBoardIdentity,
   isSharedChampionControlMode,
@@ -382,15 +383,18 @@ export async function handleSharedChampionRunFinishRequest(
 
     const tokenIdentity = getSharedChampionRunTokenProfileIdentity(consumed.record);
     if (!tokenIdentity) {
+      const reason = consumed.record.ruleset !== null && consumed.record.ruleset !== SHARED_CHAMPION_SCORE_RULESET
+        ? "run-token-ruleset-mismatch"
+        : "run-token-profile-missing";
       await recordAuditEvent(store, {
         eventType: "run-finish",
         outcome: "rejected",
         runId: consumed.record.runId,
         ipFingerprint: writeCheck.clientIpFingerprint,
         userAgentFingerprint: writeCheck.userAgentFingerprint,
-        reason: "run-token-profile-missing",
+        reason,
       });
-      return buildRejectedFinishResponse(store, 409, "run-token-profile-missing", parsedBody);
+      return jsonResponse({ accepted: false, updated: false, champion: null, reason }, { status: 409 });
     }
 
     if (!areGameplayProfileIdentitiesEqual(tokenIdentity, parsedBody)) {
@@ -508,6 +512,7 @@ export async function handleSharedChampionRunFinishRequest(
         tuningRevision: tokenIdentity.tuningRevision,
         balanceSeason: tokenIdentity.balanceSeason,
         boardKey: tokenRecord.boardKey,
+        ruleset: tokenRecord.ruleset,
         elapsedMs: validation.elapsedMs,
         wallElapsedMs,
         score: validation.computedScore,

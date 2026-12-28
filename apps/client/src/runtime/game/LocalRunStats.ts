@@ -1,5 +1,5 @@
 import {
-  SHARED_CHAMPION_WAVE_ENEMY_COUNT,
+  getWavesCleared,
   computeAccuracyPercent,
   getWaveKillValue,
 } from "../../../../shared/highScore";
@@ -40,7 +40,7 @@ export class LocalRunStats {
       this.headshots++;
       this.wave.headshots++;
     }
-    const waveNumber = Math.ceil(this.kills / SHARED_CHAMPION_WAVE_ENEMY_COUNT);
+    const waveNumber = getWavesCleared(this.kills - 1) + 1;
     const points = getWaveKillValue(waveNumber) * (isHeadshot ? 2 : 1);
     this.score += points;
     this.wave.score += points;

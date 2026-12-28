@@ -2,6 +2,41 @@ import { expect, test } from "@playwright/test";
 import { advanceRuntime, readRuntimeState, waitForRuntimeReady } from "../scripts/lib/runtimePlaywright.mjs";
 import { BUFF_DEFINITIONS, BUFF_TYPES } from "../src/runtime/buffs/BuffTypes";
 
+test("Aimbot moves the player's view before firing and leaves the trigger to the player", async ({ page }) => {
+  await page.addInitScript(() => {
+    HTMLCanvasElement.prototype.requestPointerLock = () => Promise.reject(new DOMException("Denied"));
+  });
+  await page.goto("/?autostart=human&name=AimTest&buffTest=1&qa=1&floorRes=1k&debug=1&seed=7&audio=0");
+  await waitForRuntimeReady(page);
+  const picker = page.getByRole("dialog", { name: "Test buffs" });
+  await picker.getByRole("button", { name: /Aimbot/ }).click();
+  const canvas = page.getByTestId("game-canvas");
+  await canvas.click({ button: "right" });
+  await advanceRuntime(page, 50);
+  // Start below a live Raider's head. QA time advances only on request.
+  await page.evaluate(() => {
+    const enemy = JSON.parse(window.render_game_to_text!()).bots.enemies[0].position;
+    window.__debug_set_player_pose!({ ...enemy, z: enemy.z - 3, yawDeg: 180, pitchDeg: -18 });
+  });
+  await advanceRuntime(page, 200);
+  const lock = await readRuntimeState(page);
+  expect(lock.view.camera.pitchDeg).toBeGreaterThan(-5);
+  expect(lock.score.current).toBe(0);
+  expect(await page.evaluate(() => JSON.parse(window.agent_observe!()).ammo.mag)).toBe(30);
+  await page.mouse.down();
+  await advanceRuntime(page, 17);
+  await expect(page.locator(".hud-elimination").first()).toHaveAttribute("aria-label", /^Headshot,/);
+  expect(await page.evaluate(() => JSON.parse(window.agent_observe!()).ammo.mag)).toBe(29);
+  await advanceRuntime(page, 650);
+  expect(await page.evaluate(() => JSON.parse(window.agent_observe!()).ammo.mag)).toBe(29);
+  await page.mouse.up();
+  await advanceRuntime(page, 200);
+  expect(await page.evaluate(() => JSON.parse(window.agent_observe!()).ammo.mag)).toBe(29);
+  await canvas.click();
+  await advanceRuntime(page, 17);
+  expect(await page.evaluate(() => JSON.parse(window.agent_observe!()).ammo.mag)).toBe(28);
+});
+
 test("local buff testing starts paused, activates any single buff, stacks on request and clears", async ({ page }) => {
   // Also exercise the manual resume gesture when run with native pointer lock.
   const nativeLock = process.env.PW_POINTER_LOCK === "1";
@@ -49,8 +84,8 @@ test("local buff testing starts paused, activates any single buff, stacks on req
   await picker.getByRole("checkbox", { name: "Stack with active buffs" }).check();
   await picker.getByRole("button", { name: /Aimbot/ }).click();
   await expect(captions).toHaveCount(2);
-  await expect(captions.filter({ hasText: "Auto headshots" })).toBeVisible();
-  await expect(captions.filter({ hasText: "+2s to timers per kill" })).toBeVisible();
+  await expect(captions.filter({ hasText: "1 headshot per press" })).toBeVisible();
+  await expect(captions.filter({ hasText: "+2s/kill · Orb 0/3" })).toBeVisible();
   if (nativeLock) await page.evaluate(() => document.exitPointerLock());
   else await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Test buffs" }).click();

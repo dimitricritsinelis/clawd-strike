@@ -28,6 +28,7 @@ export class BuffOrb {
     position: { x: number; y: number; z: number },
     definition: BuffDefinition,
     lifetimeS = ORB_LIFETIME_S,
+    readonly berserkerBonus = false,
   ) {
     this.definition = definition;
     this.buffType = definition.type;

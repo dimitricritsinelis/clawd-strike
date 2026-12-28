@@ -182,8 +182,10 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
       let gap = Infinity;
       root.traverse((object: Object3D) => {
         const mesh = object as SkinnedMesh;
-        if (mesh.isSkinnedMesh || !mesh.geometry) return;
+        // The bolt's spark Points have positions but no triangle surface.
+        if (!mesh.isMesh || mesh.isSkinnedMesh) return;
         const position = mesh.geometry.getAttribute("position"), index = mesh.geometry.getIndex();
+        if ((index?.count ?? position.count) % 3 !== 0) throw new Error(`Incomplete triangles in ${mesh.name}`);
         const localPoint = mesh.worldToLocal(point.clone()), nearest = point.clone();
         const triangle = new Triangle();
         for (let i = 0; i < (index?.count ?? position.count); i += 3) {
@@ -474,7 +476,8 @@ test("AK viewmodel: ready grip, firing, and the magazine-only reload on the shar
   expect(result.readyGrip.palmHeight, "palm must support the underside of the wood").toBeLessThan(.039);
   expect(result.readyGrip.armSlope).toBeLessThan(1);
   expect(result.readyGrip.elbowBelowHand).toBe(true);
-  expect(result.foreEndFingerGaps.every((gap: number) => gap < .015), JSON.stringify(result.foreEndFingerGaps)).toBe(true);
+  expect(result.foreEndFingerGaps).toHaveLength(5);
+  expect(result.foreEndFingerGaps.every((gap: number) => Number.isFinite(gap) && gap < .015), JSON.stringify(result.foreEndFingerGaps)).toBe(true);
   // Firing.
   expect(result.fired.bolt).toBeLessThan(result.rest.bolt - .01);
   expect(result.fired.rise).toBeGreaterThan(.005);
@@ -1463,4 +1466,193 @@ test("reload cancel and restart play the hand home along the clip: no joint blen
     expect(restart.offTrack, label).toBeLessThan(.0001);
   }
   expect(errors).toEqual([]);
+});
+
+test("buff lighting follows the latest active color through turns, expiry and reset", async ({ page }) => {
+  await page.route("**/buff-light-test", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+  await page.goto("/buff-light-test");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const result = await page.evaluate(async () => {
+    const base = "/src/runtime/";
+    const { createAk47ViewModel } = await import(base + "weapons/Ak47AnimatedViewModel.ts");
+    const { createViewModelLighting } = await import(base + "weapons/viewModelLighting.ts");
+    const { BuffVignette } = await import(base + "ui/BuffVignette.ts");
+    const { BUFF_TYPES, BUFF_DEFINITIONS } = await import(base + "buffs/BuffTypes.ts") as typeof import("../src/runtime/buffs/BuffTypes");
+    const three = "/node_modules/.vite/deps/three.js";
+    const { WebGLRenderer } = await import(three) as typeof import("three");
+    const renderer = new WebGLRenderer({ antialias: false });
+    renderer.setSize(960, 540);
+    const vm = createAk47ViewModel();
+    await vm.load();
+    vm.setAspect(16 / 9);
+    const fx = new BuffVignette(document.body);
+    const camera = vm.viewModelCamera.clone(false);
+    const lighting = createViewModelLighting();
+    Object.assign(lighting, { sunVisible: true, hemiIntensity: .64, ambientIntensity: .2, sunIntensity: 1.6 });
+
+    // Read the installed rifle's pixels at a fixed idle pose. Brightening a light
+    // uniform alone cannot prove the cover, cuff and sleeve actually receive it.
+    const gl = renderer.getContext();
+    const pixels = new Uint8Array(320 * 240 * 4);
+    const patch = (x: number, y: number, width: number, height: number) => {
+      const sum = [0, 0, 0];
+      for (let row = y; row < y + height; row++) {
+        for (let col = x; col < x + width; col++) {
+          const i = ((539 - row) * 320 + col - 520) * 4;
+          for (let c = 0; c < 3; c++) sum[c] = sum[c]! + pixels[i + c]!;
+        }
+      }
+      return sum.map(v => Math.round(v / (width * height)));
+    };
+    const read = () => {
+      renderer.render(vm.viewModelScene, vm.viewModelCamera);
+      gl.readPixels(520, 0, 320, 240, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      if (gl.getError() !== gl.NO_ERROR) throw new Error("AK buff render failed");
+      return {
+        programs: renderer.info.programs!.length,
+        ridge: patch(743, 311, 27, 10), gap: patch(743, 326, 27, 8), lip: patch(743, 346, 27, 15),
+        glove: patch(634, 387, 28, 21), sleeve: patch(548, 497, 32, 22),
+        panel: patch(766, 419, 30, 22), magazine: patch(724, 472, 45, 53),
+      };
+    };
+    const draw = (seconds = 0) => {
+      fx.update(seconds);
+      vm.setBuffGlow(fx.dominantType, fx.glowPulse, seconds);
+      vm.setWorldLighting(lighting);
+      vm.updateFromMainCamera(camera, 0);
+      return read();
+    };
+    const neutral = draw();
+    const cycles = BUFF_TYPES.map(type => {
+      vm.onBuffEvent("clear");
+      fx.activate(type);
+      const peak = draw();
+      const middle = draw(.625);
+      const low = draw(.625);
+      const paused = draw();
+      const nextPeak = draw(1.25);
+      return { color: BUFF_DEFINITIONS[type].orbColor, peak, middle, low, paused, nextPeak };
+    });
+    fx.clear();
+    vm.onBuffEvent("clear");
+    fx.activate("health_boost");
+    const shield = draw();
+    vm.onBuffShot(true, true);
+    vm.onBuffEvent("kill");
+    const stacked = draw(.07);
+    vm.onBuffShot(true, true);
+    const replenishing = draw(.11);
+    const settled = draw(2.32);
+    vm.onBuffEvent("heal");
+    const healing = draw(.39);
+    draw(2.11);
+    fx.activate("rapid_fire");
+    vm.onBuffEvent("pickup");
+    const arrival = draw(.32);
+    const purple = draw(2.18);
+    camera.rotation.set(.35, Math.PI, -.02);
+    const reversed = draw();
+    camera.rotation.set(0, 0, 0);
+    fx.activate("health_boost");
+    const refreshed = draw(2.5);
+    fx.deactivate("health_boost");
+    const switching = draw(.11);
+    const restored = draw(2.39);
+    fx.deactivate("rapid_fire");
+    const fading = draw(.11);
+    const held = draw();
+    const expired = draw(.11);
+    fx.activate("rapid_fire");
+    vm.onBuffEvent("pickup");
+    vm.onBuffShot(true, true);
+    draw();
+    vm.reset();
+    const reset = read();
+    const anchor = (part: "thumb" | "wrist" | "muzzle") => {
+      const out = camera.position.clone();
+      return { visible: vm.projectBuffPoint(part, out), x: out.x, y: out.y };
+    };
+    // Follow the real magazine-hand exchange, including the moment when
+    // the hand drops out of view and an arrival needs the HUD fallback.
+    const reload = [0, .39, .68, 1].map(reloadT01 => {
+      vm.setAmmoState({ mag: 21, reserve: 90, reloading: true, reloadT01 });
+      draw();
+      return { thumb: anchor("thumb"), wrist: anchor("wrist"), muzzle: anchor("muzzle") };
+    });
+    vm.dispose();
+    renderer.dispose();
+    fx.dispose();
+    return {
+      cycles, neutral, shield, purple, reversed, refreshed, restored, expired, reset,
+      stacked, replenishing, settled, healing, arrival, switching, fading, held, reload,
+    };
+  });
+  const sum = (rgb: number[]) => rgb.reduce((a, b) => a + b, 0);
+  expect(new Set(result.cycles.map(({ peak }) => peak.ridge.join(","))).size).toBe(12);
+  for (const { color, peak, middle, low, paused, nextPeak } of result.cycles) {
+    expect(paused).toEqual(low);
+    expect(nextPeak).toEqual(peak);
+    expect(peak.programs).toBe(result.neutral.programs);
+    const rgb = [color >> 16, (color >> 8) & 255, color & 255];
+    const brightest = rgb.indexOf(Math.max(...rgb));
+    const darkest = rgb.indexOf(Math.min(...rgb));
+    for (const part of ["glove", "sleeve", "ridge", "lip", "panel"] as const) {
+      expect(sum(peak[part])).toBeGreaterThan(sum(middle[part]));
+      expect(sum(middle[part])).toBeGreaterThan(sum(low[part]));
+      expect(sum(low[part])).toBeGreaterThan(sum(result.neutral[part]));
+      const excess = peak[part].map((v, i) => v - result.neutral[part][i]!);
+      expect(excess[brightest]!).toBeGreaterThan(excess[darkest]!);
+    }
+    // Two distinct glints, with exposed steel between them at both extremes.
+    for (const pose of [peak, low]) {
+      expect(Math.min(sum(pose.ridge), sum(pose.lip))).toBeGreaterThan(sum(pose.gap) + 45);
+    }
+  }
+  for (const pose of [result.purple, result.reversed]) {
+    expect(pose.ridge[2]!).toBeGreaterThan(pose.ridge[0]! + 25);
+    expect(pose.ridge[0]!).toBeGreaterThan(pose.ridge[1]! + 20);
+    expect(pose.glove[2]!).toBeGreaterThan(pose.glove[1]! + 25);
+  }
+  expect(result.shield.glove[1]!).toBeGreaterThan(result.shield.glove[0]!);
+  // Secondary effects keep their own location and hue while the dominant
+  // buff stays green. The original green returns after the short reactions.
+  expect(result.stacked.glove[0]!).toBeGreaterThan(result.shield.glove[0]!);
+  expect(result.stacked.ridge[2]!).toBeGreaterThan(result.shield.ridge[2]!);
+  expect(result.stacked.ridge[1]!).toBeGreaterThan(result.stacked.ridge[0]!);
+  expect(result.replenishing.magazine[0]!).toBeGreaterThan(result.shield.magazine[0]! + 20);
+  expect(result.replenishing.programs).toBe(result.neutral.programs);
+  expect(result.settled).toEqual(result.shield);
+  expect(result.healing.sleeve[0]!).toBeGreaterThan(result.shield.sleeve[0]! + 20);
+  expect(sum(result.arrival.glove)).toBeGreaterThan(sum(result.purple.glove));
+  expect(result.refreshed).toEqual(result.shield);
+  expect(result.switching.glove[1]!).toBeGreaterThan(result.purple.glove[1]!);
+  expect(result.switching.glove[2]!).toBeGreaterThan(result.shield.glove[2]!);
+  expect(result.restored).toEqual(result.purple);
+  expect(result.held).toEqual(result.fading);
+  expect(sum(result.fading.glove)).toBeLessThan(sum(result.purple.glove));
+  expect(sum(result.fading.glove)).toBeGreaterThan(sum(result.neutral.glove));
+  expect(result.expired).toEqual(result.neutral);
+  expect(result.reset).toEqual(result.neutral);
+  const [ready, away, exchange, returned] = result.reload;
+  expect(ready!.thumb.visible && ready!.wrist.visible).toBe(true);
+  expect(away!.thumb.visible).toBe(false);
+  expect(exchange!.thumb.visible).toBe(true);
+  expect(exchange!.wrist.x).toBeLessThan(0);
+  expect(exchange!.muzzle.y).toBeGreaterThan(ready!.muzzle.y + .4);
+  expect(returned!.thumb.x).toBeCloseTo(ready!.thumb.x, 2);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const steady = await page.evaluate(async () => {
+    const ui = "/src/runtime/ui/BuffVignette.ts";
+    const { BuffVignette } = await import(ui);
+    const fx = new BuffVignette(document.body);
+    fx.activate("rapid_fire");
+    const samples = [0, .625, .625, 1.25].map(seconds => {
+      fx.update(seconds);
+      return fx.glowPulse;
+    });
+    fx.dispose();
+    return samples;
+  });
+  expect(steady).toEqual([.5, .5, .5, .5]);
 });

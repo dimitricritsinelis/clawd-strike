@@ -1,5 +1,5 @@
 import {
-  SHARED_CHAMPION_WAVE_ENEMY_COUNT,
+  getWavesCleared,
   calculateSharedChampionScore,
   computeAccuracyPercent,
   type SharedChampionRunDeathCause,
@@ -159,7 +159,7 @@ export class SharedChampionRunLifecycle<TSession> {
   recordKill(isHeadshot: boolean): void {
     const episode = this.getActiveTelemetryEpisode();
     if (!episode) return;
-    const waveIndex = Math.floor(episode.telemetry.kills / SHARED_CHAMPION_WAVE_ENEMY_COUNT);
+    const waveIndex = getWavesCleared(episode.telemetry.kills);
     while (episode.telemetry.headshotsPerWave.length <= waveIndex) {
       episode.telemetry.headshotsPerWave.push(0);
     }

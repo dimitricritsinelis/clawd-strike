@@ -2,8 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Color, InstancedBufferGeometry, Mesh, PerspectiveCamera, Scene } from "three";
 import { BuffOrb } from "./BuffOrb";
-import { BuffOrbRenderer } from "./BuffOrbRenderer";
-import { BUFF_DEFINITIONS, BUFF_TYPES } from "./BuffTypes";
+import { BuffOrbRenderer, orbCenterY } from "./BuffOrbRenderer";
+import { BUFF_DEFINITIONS, BUFF_TYPES, ORB_BOB_AMPLITUDE_M, ORB_BOB_FREQUENCY_HZ } from "./BuffTypes";
+
+test("pickup transfer starts on the rising, hovering or sinking core without changing the collision center", () => {
+  const orb = new BuffOrb({ x: 1, y: 2, z: 3 }, BUFF_DEFINITIONS.vampire, 3);
+  const start = orb.getPosition();
+  const bob = () => Math.sin(orb.getAge() * 2 * Math.PI * ORB_BOB_FREQUENCY_HZ + orb.bobPhase) * ORB_BOB_AMPLITUDE_M / 3;
+  assert.ok(Math.abs(orbCenterY(orb) - 2.14) < 1e-6);
+  orb.update(1);
+  assert.ok(Math.abs(orbCenterY(orb) - start.y - bob()) < 1e-6);
+  orb.update(1.825);
+  assert.ok(Math.abs(orbCenterY(orb) - start.y - bob() + .1) < 1e-6);
+  assert.deepEqual(orb.getPosition(), start);
+});
 
 test("all twelve powers share a depth pass, light and storm with distinct cores and matching HUD accents", () => {
   const scene = new Scene();
@@ -33,6 +45,7 @@ test("all twelve powers share a depth pass, light and storm with distinct cores 
       assert.equal(definition.orbColor, (r! << 16) | (g! << 8) | b!);
       assert.equal(new Color().fromBufferAttribute(bright, renderSlot).getHex(), definition.orbColor);
       assert.equal(new Color().fromBufferAttribute(deep, renderSlot).getHex(), definition.orbEmissive);
+      assert.equal(deep.getW(renderSlot), BUFF_TYPES.indexOf(definition.type));
     }
   }
   // Two 16-sided discs, ground light and fourteen pickup trails. The old frames used 1,172.
@@ -53,8 +66,10 @@ test("growth, pickup and reuse preserve the right color without adding draw call
   const layer = scene.children[0];
   assert.ok(layer instanceof Mesh && layer.geometry instanceof InstancedBufferGeometry);
   const color = (slot: number) => new Color().fromBufferAttribute(layer.geometry.getAttribute("iColor"), slot).getHex();
+  const current = (slot: number) => BUFF_TYPES[layer.geometry.getAttribute("iDeep").getW(slot)];
   const slot = first.renderSlot;
   assert.equal(color(slot), BUFF_DEFINITIONS.berserker.orbColor);
+  assert.equal(current(slot), "berserker");
   renderer.collect(first);
   assert.equal(first.renderSlot, -1);
   renderer.update(0.25);
@@ -64,7 +79,9 @@ test("growth, pickup and reuse preserve the right color without adding draw call
   renderer.spawn(next);
   assert.equal(next.renderSlot, slot);
   assert.equal(color(slot), BUFF_DEFINITIONS.rapid_fire.orbColor);
+  assert.equal(current(slot), "rapid_fire");
   assert.equal(color(second.renderSlot), BUFF_DEFINITIONS.vampire.orbColor);
+  assert.equal(current(second.renderSlot), "vampire");
   assert.equal(scene.children.filter(m => m.visible).length, 3);
   renderer.remove(second);
   renderer.collect(next);

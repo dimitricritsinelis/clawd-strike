@@ -152,3 +152,21 @@ test("a superseded unfinished episode and a failed start both abandon cleanly", 
   assert.ok(failedCompletion);
   assert.equal(await failedCompletion.sessionPromise, null);
 });
+
+test("a reinforced wave keeps its headshot bucket through the final kill", async () => {
+  const lifecycle = new SharedChampionRunLifecycle<string>();
+  lifecycle.begin(async () => "run");
+  await Promise.resolve();
+  await Promise.resolve();
+  lifecycle.beginActiveFrame(10);
+  for (let kill = 1; kill <= 59; kill++) {
+    lifecycle.recordShotFired();
+    lifecycle.recordShotHit(1);
+    lifecycle.recordKill([31, 32, 33, 44, 45, 57, 58, 59].includes(kill));
+  }
+  lifecycle.endActiveFrame();
+  const summary = createSharedChampionRunSummary(lifecycle.complete(), "enemy-fire");
+  assert.deepEqual(summary.headshotsPerWave, [0, 0, 2, 2, 3, 1]);
+  assert.equal(summary.finalScore, 651);
+  assert.equal(validateSharedChampionRunSummary(summary, 10_000).ok, true);
+});

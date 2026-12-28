@@ -45,7 +45,11 @@ export class AmmoHud {
     const reserve = Math.max(0, Math.floor(snapshot.reserve));
     if (mag !== this.lastMag || this.locked !== locked) {
       this.lastMag = mag;
-      this.locked = locked;
+      if (this.locked !== locked) {
+        this.locked = locked;
+        this.root.classList.toggle("infinite", locked);
+        this.root.setAttribute("aria-label", locked ? "Infinite ammunition" : "Ammunition");
+      }
       this.magEl.textContent = String(mag);
       this.root.style.setProperty("--ammo", locked ? "var(--hud-gold)"
         : mag === 0 ? "#ff6459" : mag <= 6 ? "#ffc154" : "currentColor");

@@ -49,7 +49,9 @@ test("both installed pools splash, the rim chips, bronze sparks and a blocker st
   assert.equal(sounds.at(-1), "default");
   assert.equal(holes.getDecalCount(), 1);
   shoot(25.18, .76, 43.5);
-  assert.equal(sounds.at(-1), "metal", JSON.stringify(holes.getLastDecalInfo()));
+  assert.equal(holes.getLastDecalInfo().surface, "metal");
+  assert.equal(sounds.at(-1), "brass", JSON.stringify(holes.getLastDecalInfo()));
+  assert.ok(particles.getActiveParticles("chip").some(p => p.r > 1 && p.trailS > .02));
   holes.clear();
   reducedMotion.matches = true;
   shoot(25.46, .342, 43.74);

@@ -9,6 +9,7 @@ import {
   type EnemyKillCallback,
   type EnemyManagerDebugSnapshot,
 } from "../enemies/EnemyManager";
+import type { OverlapsHud } from "../enemies/EnemyNameplate";
 import type { WeaponAudio } from "../audio/WeaponAudio";
 import { buildNow, buildInSlices, type BuildSteps } from "../map/world/sceneBuild";
 import { buildBlockoutSteps } from "../map/world/buildBlockout";
@@ -40,7 +41,7 @@ import type {
   RuntimeSpawnId,
   RuntimeWallMode,
 } from "../utils/UrlParams";
-import type { Ak47ShotEvent } from "../weapons/Ak47FireController";
+import { DEFAULT_FIRE_INTERVAL_S, type Ak47ShotEvent } from "../weapons/Ak47FireController";
 import { Ak47Weapon, type Ak47AmmoSnapshot } from "../weapons/Ak47Weapon";
 import { resetTickIntent, type AgentAction, type TickIntent } from "../input/AgentAction";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
@@ -269,6 +270,7 @@ type GameOptions = {
   onTogglePerfHud?: () => void;
   mountEl?: HTMLElement;
   onWeaponShot?: (shot: WeaponShotPayload) => void;
+  aimbot?: () => "sweep" | "snap" | "pickup" | null;
   unlimitedHealth?: boolean;
   playerRunSpeedMps?: number;
 };
@@ -314,8 +316,16 @@ export class Game {
   private readonly pressedKeys = new Set<string>();
   private readonly lookDirection = new Vector3();
   private readonly cameraForward = new Vector3();
+  private readonly aimbot: GameOptions["aimbot"];
+  private readonly aimTarget = new Vector3();
+  private manualLookS = 0;
+  private trackingHead = false;
+  private aimNeedsRelease = false;
   private readonly playerController: PlayerController;
   private weapon = new Ak47Weapon({ seed: 1 });
+  private adrenalineRush = false;
+  private rushRemainingS = 0;
+  private bloodlustRpm = 0;
   private readonly tickIntent: TickIntent = {
     moveX: 0,
     moveZ: 0,
@@ -395,6 +405,7 @@ export class Game {
   private enemyManager: EnemyManager | null = null;
   private readonly gameplayTuning: GameplayTuning;
   private playerHealth = 100;
+  private overhealDrainRemainder = 0;
   private secondsSincePlayerDamage = 0;
   private overshield = 0;
   private isDead = false;
@@ -403,7 +414,7 @@ export class Game {
   private hud: Hud | null = null;
   private debugHotkeysEnabled = false;
   private onTogglePerfHud: (() => void) | null = null;
-  private onWeaponShot: ((shot: WeaponShotPayload) => void) | null = null;
+  private readonly onWeaponShot: (shot: WeaponShotPayload) => void;
   private unlimitedHealth = false;
   private invulnerable = false;
   private bulletTime = false;
@@ -503,7 +514,14 @@ export class Game {
     this.spawn = options.spawn ?? "A";
     this.debugHotkeysEnabled = options.debug ?? false;
     this.onTogglePerfHud = options.onTogglePerfHud ?? null;
-    this.onWeaponShot = options.onWeaponShot ?? null;
+    this.onWeaponShot = shot => {
+      // A kill can change recoil before the next round in this very frame.
+      // A buffered shot can fire after its trigger was already released.
+      if (shot.aimLocked) this.aimNeedsRelease = this.tickIntent.fire;
+      else this.viewPunch.addShot(shot.isFirstShot, shot.recoilScale);
+      options.onWeaponShot?.(shot);
+    };
+    this.aimbot = options.aimbot;
     this.unlimitedHealth = options.unlimitedHealth ?? false;
     this.playerController = new PlayerController(options.playerRunSpeedMps);
 
@@ -581,6 +599,7 @@ export class Game {
   setFreezeInput(freeze: boolean): void {
     this.freezeInput = freeze;
     if (freeze) {
+      this.aimNeedsRelease = false;
       this.humanFireHeld = false;
       this.humanFirePressed = false;
       this.humanJumpQueued = false;
@@ -684,6 +703,13 @@ export class Game {
         this.weapon.queueReload();
       }
       this.playerController.step(deltaSeconds, this.frameInput, this.yaw);
+      if (this.rushRemainingS > 0) {
+        this.rushRemainingS -= deltaSeconds;
+        if (this.rushRemainingS < 1e-6) {
+          this.rushRemainingS = 0;
+          this.playerController.setSpeedMultiplier(this.gameplayTuning.buffs.speedMultiplier);
+        }
+      }
       const impactMps = this.playerController.getLandingSpeedMps();
       if (impactMps > 0) this.onLandingCallback?.(impactMps);
       if (this.lockedCameraPose) {
@@ -694,17 +720,22 @@ export class Game {
       this.desertSky?.update();
 
       this.camera.getWorldDirection(this.cameraForward);
+      this.trackingHead = false;
+      if (this.aimNeedsRelease && (!this.tickIntent.fire || !this.aimbot?.())) this.aimNeedsRelease = false;
+      this.manualLookS = Math.max(0, this.manualLookS - deltaSeconds);
       const fireResult = this.weapon.update(
         {
           deltaSeconds,
-          fireHeld: this.tickIntent.fire && this.canAcceptGameplayInput(),
+          fireHeld: this.tickIntent.fire && !this.aimNeedsRelease && this.canAcceptGameplayInput(),
           origin: this.camera.position,
           forward: this.cameraForward,
+          aimBeforeShot: this.aimBeforeShot,
           grounded: this.playerController.getGrounded(),
-          speedMps: this.playerController.getHorizontalSpeedMps(),
+          speedMps: this.adrenalineRush && this.playerController.getGrounded()
+            ? 0 : this.playerController.getHorizontalSpeedMps(),
           world: this.worldColliders,
         },
-        this.onWeaponShot ?? undefined,
+        this.onWeaponShot,
       );
 
       this.weaponShotsFiredLastFrame = fireResult.shotsFired;
@@ -714,7 +745,7 @@ export class Game {
       this.weaponLastShotRecoilPitchDeg = fireResult.lastShotRecoilPitchDeg;
       this.weaponLastShotRecoilYawDeg = fireResult.lastShotRecoilYawDeg;
 
-      if (fireResult.shotsFired > 0) {
+      if (fireResult.recoilShots > 0) {
         // Record only the kick that survived the pitch clamp so recovery can
         // never return more than the view actually moved.
         const yawBefore = this.yaw;
@@ -723,12 +754,6 @@ export class Game {
           this.setLookAngles(this.yaw + fireResult.recoilYawRad, this.pitch + fireResult.recoilPitchRad);
         }
         this.recoilRecovery.addShot(this.pitch - pitchBefore, this.yaw - yawBefore);
-        // shotIndex restarts at 0 when the spray resets, so the frame's first
-        // round is the spray's first exactly when this reaches 0.
-        const firstRoundIndex = fireResult.shotIndex - fireResult.shotsFired;
-        for (let round = 0; round < fireResult.shotsFired; round += 1) {
-          this.viewPunch.addShot(firstRoundIndex + round === 0);
-        }
       }
       if (!this.lockedCameraPose) {
         const recovery = this.recoilRecovery.step(deltaSeconds);
@@ -746,10 +771,11 @@ export class Game {
           this.playerController.getCurrentHeight(),
           this.playerController.getCurrentEyeHeight(),
           this.bulletTime,
+          this.invulnerable,
         );
-        const delta = this.invulnerable ? 0 : this.enemyManager.getPlayerHealthDelta();
+        const delta = this.enemyManager.getPlayerHealthDelta();
         if (this.unlimitedHealth) {
-          this.playerHealth = this.gameplayTuning.player.economy.maxHealth;
+          this.playerHealth = Math.max(this.playerHealth, this.gameplayTuning.player.economy.maxHealth);
         } else {
           let remaining = delta;
           if (this.overshield > 0 && remaining > 0) {
@@ -785,6 +811,10 @@ export class Game {
         }
       }
 
+      // Track the pose we are about to draw. On firing frames keep the last
+      // bullet centered until the next frame, even when it killed its target.
+      if (!fireResult.shotsFired) this.trackHead(deltaSeconds);
+
       // ── Shake spring update ───────────────────────────────────────────────
       // Explicit integration of this spring is only stable while
       // dt < ~2/SHAKE_DAMPING. At the loop's 100 ms dt clamp the step matrix has
@@ -808,7 +838,7 @@ export class Game {
       this.viewPunch.step(deltaSeconds);
       if (this.lockedCameraPose) {
         this.applyLockedCameraPose();
-      } else {
+      } else if (!this.trackingHead) {
         this.camera.position.x += this.shakeX;
         this.camera.position.y += this.shakeY;
         // Last camera-rotation write of the frame: the next frame's look update
@@ -954,14 +984,33 @@ export class Game {
     return this.overshield;
   }
 
-  restorePlayerHealth(amount: number): number {
+  restorePlayerHealth(amount: number, vampire = false): number {
     if (!Number.isFinite(amount) || amount <= 0 || this.isDead) return 0;
+    if (vampire) this.overhealDrainRemainder = 0;
     const before = this.playerHealth;
-    this.playerHealth = Math.min(
-      this.gameplayTuning.player.economy.maxHealth,
-      this.playerHealth + amount,
-    );
+    const limit = vampire ? this.gameplayTuning.buffs.vampireMaxHealth : this.gameplayTuning.player.economy.maxHealth;
+    this.playerHealth = Math.max(before, Math.min(limit, before + amount));
     return this.playerHealth - before;
+  }
+
+  /** Expired Vampire health fades without counting as enemy damage or draining Iron Skin. */
+  decayOverheal(dt: number): number {
+    const before = this.playerHealth;
+    const limit = this.gameplayTuning.player.economy.maxHealth;
+    if (dt > 0 && before > limit) {
+      // Keep damage and health integral. A fractional remainder in the HP
+      // pool can otherwise leave a living player whose readout rounds to 0.
+      const drain = this.overhealDrainRemainder + dt * this.gameplayTuning.buffs.overhealDecayPerS;
+      const points = Math.floor(drain + 1e-9);
+      this.overhealDrainRemainder = Math.max(0, drain - points);
+      this.playerHealth = Math.max(limit, before - points);
+    }
+    return before - this.playerHealth;
+  }
+
+  clearOverheal(): void {
+    this.overhealDrainRemainder = 0;
+    this.playerHealth = Math.min(this.playerHealth, this.gameplayTuning.player.economy.maxHealth);
   }
 
   grantWeaponReserveAmmo(amount: number): number {
@@ -976,20 +1025,59 @@ export class Game {
     this.overshield = Math.max(0, amount);
   }
 
-  setPlayerSpeedMultiplier(multiplier: number): void {
-    this.playerController.setSpeedMultiplier(multiplier);
+  getRushRemainingS(): number {
+    return this.rushRemainingS;
+  }
+
+  setAdrenalineRush(active: boolean): void {
+    this.adrenalineRush = active;
+    if (!active) this.rushRemainingS = 0;
+    const buffs = this.gameplayTuning.buffs;
+    this.playerController.setSpeedMultiplier(this.rushRemainingS > 0
+      ? buffs.rushKillMultiplier : active ? buffs.speedMultiplier : 1);
+  }
+
+  getBloodlustRpm(): number {
+    return this.bloodlustRpm;
+  }
+
+  getBloodlustIntensity(): number {
+    if (!this.bloodlustRpm) return 0;
+    const buffs = this.gameplayTuning.buffs;
+    const base = 60 / buffs.rapidFireIntervalS;
+    return .25 + .75 * (this.bloodlustRpm - base) / Math.max(1, buffs.rapidFireMaxRpm - base);
+  }
+
+  setBloodlust(active: boolean): void {
+    const buffs = this.gameplayTuning.buffs;
+    this.bloodlustRpm = active ? this.bloodlustRpm || 60 / buffs.rapidFireIntervalS : 0;
+    this.weapon.setFireIntervalS(active ? 60 / this.bloodlustRpm : DEFAULT_FIRE_INTERVAL_S,
+      1 - .6 * this.getBloodlustIntensity());
+    this.weapon.setReloadSpeedMultiplier(active ? buffs.rapidReloadSpeedMultiplier : 1);
+  }
+
+  onCombatBuffKill(): void {
+    const buffs = this.gameplayTuning.buffs;
+    if (this.adrenalineRush) {
+      this.rushRemainingS = buffs.rushKillDurationS;
+      this.playerController.setSpeedMultiplier(buffs.rushKillMultiplier);
+    }
+    if (this.bloodlustRpm && this.bloodlustRpm < buffs.rapidFireMaxRpm) {
+      this.bloodlustRpm = Math.min(buffs.rapidFireMaxRpm, this.bloodlustRpm + buffs.rapidFireRpmPerKill);
+      this.setBloodlust(true);
+    }
   }
 
   setWeaponFireInterval(intervalS: number): void {
     this.weapon.setFireIntervalS(intervalS);
   }
 
-  setWeaponReloadSpeed(multiplier: number): void {
-    this.weapon.setReloadSpeedMultiplier(multiplier);
+  setWeaponFreeReloads(enabled: boolean): void {
+    this.weapon.setFreeReloads(enabled, this.gameplayTuning.buffs.steadyFireS);
   }
 
-  setWeaponFreeReloads(enabled: boolean): void {
-    this.weapon.setFreeReloads(enabled);
+  getSteadyFireProgress(): number {
+    return this.weapon.getSteadyFireProgress();
   }
 
   private readonly sightScratch = createLineOfSightScratch();
@@ -1041,6 +1129,14 @@ export class Game {
     this.enemyManager?.setAudio(audio, this.camera);
   }
 
+  get enemyProjectiles() {
+    return this.enemyManager?.projectiles;
+  }
+
+  getTrackedHead(): Readonly<Vector3> | null {
+    return this.trackingHead ? this.aimTarget : null;
+  }
+
   setEnemyKillCallback(cb: EnemyKillCallback): void {
     this.enemyManager?.setKillCallback(cb);
   }
@@ -1061,14 +1157,15 @@ export class Game {
   setEnemyNewWaveCallback(cb: (wave: number) => void): void {
     this.enemyManager?.setNewWaveCallback((wave) => {
       if (this.gameplayTuning.player.economy.resetHealthEachWave) {
-        this.playerHealth = this.gameplayTuning.player.economy.waveStartHealth;
+        // Wave healing must never discard earned Vampire health.
+        this.playerHealth = Math.max(this.playerHealth, this.gameplayTuning.player.economy.waveStartHealth);
         this.secondsSincePlayerDamage = 0;
       }
       if (this.gameplayTuning.player.economy.resetOvershieldEachWave) {
         this.overshield = 0;
       }
       if (this.gameplayTuning.player.economy.resetAmmoEachWave) {
-        this.weapon.reset();
+        this.weapon.reset(this.gameplayTuning.buffs.waveCarry.activeBuffs);
       }
       cb(wave);
     });
@@ -1076,7 +1173,7 @@ export class Game {
 
   updateWaveTransition(deltaSeconds: number): boolean {
     // The simulation is frozen, but let the final victim hit the ground.
-    this.enemyManager?.finishFalls(deltaSeconds);
+    this.enemyManager?.finishFalls(deltaSeconds * (this.bulletTime ? this.gameplayTuning.buffs.enemyTimeScale : 1));
     return this.enemyManager?.updateWaveTransition(deltaSeconds) ?? false;
   }
 
@@ -1105,8 +1202,8 @@ export class Game {
     return this.enemyManager?.getDebugSnapshot() ?? null;
   }
 
-  layoutEnemyNameplates(viewportHeight: number): void {
-    this.enemyManager?.layoutNameplates(this.camera, viewportHeight);
+  layoutEnemyNameplates(viewportHeight: number, overlapsHud?: OverlapsHud): void {
+    this.enemyManager?.layoutNameplates(this.camera, viewportHeight, overlapsHud);
   }
 
   setEnemyNameplatesVisible(visible: boolean): void {
@@ -1144,6 +1241,10 @@ export class Game {
 
   hasFirstShotAccuracy(): boolean {
     return this.weapon.hasFirstShotAccuracy();
+  }
+
+  getRemainingEnemies(): number {
+    return this.enemyManager?.getRemainingCount() ?? 0;
   }
 
   getWaveNumber(): number {
@@ -1191,6 +1292,7 @@ export class Game {
       this.agentReloadQueued = true;
     }
     if (action.fire !== undefined) {
+      if (!action.fire) this.aimNeedsRelease = false;
       this.agentFireHeld = action.fire;
     }
     if (action.crouch !== undefined) {
@@ -1199,6 +1301,9 @@ export class Game {
   }
 
   restartRun(): void {
+    this.overhealDrainRemainder = 0;
+    this.manualLookS = 0;
+    this.trackingHead = false;
     this.playerHealth = this.gameplayTuning.player.economy.waveStartHealth;
     this.secondsSincePlayerDamage = 0;
     this.overshield = 0;
@@ -1207,6 +1312,8 @@ export class Game {
     this.shakeY = 0; this.shakeYVel = 0;
     this.resetInputState();
     this.weapon.reset();
+    this.setAdrenalineRush(false);
+    this.setBloodlust(false);
     this.resetWeaponDebugState();
     this.recoilRecovery.reset();
     this.viewPunch.reset();
@@ -1449,6 +1556,7 @@ export class Game {
       }
       // Down and up can both arrive between two frames. Sample that tap once
       // only if it can fire now. Held fire still owns reload and burst timing.
+      if (this.humanFirePressed) this.aimNeedsRelease = false;
       if (this.humanFirePressed && !this.tickIntent.fire && !this.tickIntent.reload && this.weapon.canFireTap()) {
         this.tickIntent.fire = true;
       }
@@ -1518,9 +1626,43 @@ export class Game {
     this.agentReloadQueued = false;
   }
 
+  private readonly aimBeforeShot = (forward: Vector3) => {
+    const aim = this.trackHead(0);
+    if (aim === "head") this.camera.getWorldDirection(forward);
+    return aim;
+  };
+
+  /** Zero here means a round is due. Only the weapon can request instant alignment. */
+  private trackHead(sweepSeconds: number): "head" | "pickup" | null {
+    this.trackingHead = false;
+    if (this.aimNeedsRelease || this.lockedCameraPose || !this.canAcceptGameplayInput()) return null;
+    const mode = this.aimbot?.();
+    if (!mode) return null;
+    if (mode === "pickup") return "pickup";
+    if (sweepSeconds > 0 && this.manualLookS > 0 && !this.tickIntent.fire) return null;
+    if (!this.enemyManager?.findAimbotTarget(this.camera, this.aimTarget)) return null;
+
+    const x = this.aimTarget.x - this.camera.position.x;
+    const y = this.aimTarget.y - this.camera.position.y;
+    const z = this.aimTarget.z - this.camera.position.z;
+    const yaw = Math.atan2(-x, -z) - this.yaw;
+    const yawDelta = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+    const pitchDelta = Math.atan2(y, Math.hypot(x, z)) - this.pitch;
+    const angle = Math.hypot(yawDelta, pitchDelta);
+    // Sweep large gaps quickly and finish small tracking corrections in one frame.
+    const step = (240 * DEG_TO_RAD + 10 * angle) * sweepSeconds;
+    const fraction = mode === "sweep" && step > 0 && angle > step ? step / angle : 1;
+    this.setLookAngles(this.yaw + yawDelta * fraction, this.pitch + pitchDelta * fraction);
+    this.recoilRecovery.reset();
+    this.viewPunch.reset();
+    this.trackingHead = true;
+    return "head";
+  }
+
   private applyLookIntent(): void {
     if (!this.canAcceptGameplayInput()) return;
     if (this.tickIntent.lookYawDelta === 0 && this.tickIntent.lookPitchDelta === 0) return;
+    this.manualLookS = .12;
 
     // Agent API uses degrees-per-tick: +yaw turns right, +pitch turns up.
     const nextYaw = this.yaw - this.tickIntent.lookYawDelta * DEG_TO_RAD;
@@ -1547,6 +1689,7 @@ export class Game {
 
   private resetInputState(): void {
     this.pressedKeys.clear();
+    this.aimNeedsRelease = false;
     this.humanJumpQueued = false;
     this.humanReloadQueued = false;
     this.humanFireHeld = false;

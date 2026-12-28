@@ -131,16 +131,21 @@ export class Ak47Weapon {
     return !this.reloading && !this.reloadQueued && this.mag > 0 && this.fireController.canFireTap();
   }
 
-  setFreeReloads(enabled: boolean): void {
+  setFreeReloads(enabled: boolean, steadyFireS = .5): void {
     this.bottomlessMag = enabled;
+    this.fireController.setSteadyFireDuration(enabled ? steadyFireS : 0);
     if (!enabled) return;
     this.reloadQueued = false;
     this.cancelReload(true);
     this.mag = this.magazineCapacity;
   }
 
-  setFireIntervalS(interval: number): void {
-    this.fireController.setFireIntervalS(interval);
+  getSteadyFireProgress(): number {
+    return this.fireController.steadyFireProgress();
+  }
+
+  setFireIntervalS(interval: number, recoilScale = 1): void {
+    this.fireController.setFireIntervalS(interval, recoilScale);
   }
 
   /** Takes effect at the next reload start; a reload in progress keeps its speed. */
@@ -160,7 +165,7 @@ export class Ak47Weapon {
     return this.reserve - before;
   }
 
-  reset(): void {
+  reset(carrySteadyFire = false): void {
     if (this.reloading) {
       this.cancelReload(true);
     }
@@ -169,9 +174,9 @@ export class Ak47Weapon {
     this.reloadQueued = false;
     this.dryFireCooldownS = 0;
     this.wasFireHeld = false;
-    this.bottomlessMag = false;
+    if (!carrySteadyFire) this.bottomlessMag = false;
     this.reloadSpeedMultiplier = 1.0;
-    this.fireController.reset();
+    this.fireController.reset(carrySteadyFire);
   }
 
   cancelTrigger(): void {
@@ -190,7 +195,8 @@ export class Ak47Weapon {
 
   hasFirstShotAccuracy(): boolean {
     return this.mag > 0 && (!this.reloading || this.reloadCommitted)
-      && this.fireController.hasFirstShotAccuracy(this.fireInput.grounded, this.fireInput.speedMps);
+      && (this.getSteadyFireProgress() === 1
+        || this.fireController.hasFirstShotAccuracy(this.fireInput.grounded, this.fireInput.speedMps));
   }
 
   update(input: Ak47FireUpdateInput, onShot?: (shot: Ak47ShotEvent) => void): Ak47FireUpdateResult {
@@ -313,6 +319,7 @@ export class Ak47Weapon {
     this.fireInput.shotBudget = shotBudget;
     this.fireInput.origin = input.origin;
     this.fireInput.forward = input.forward;
+    this.fireInput.aimBeforeShot = input.aimBeforeShot;
     this.fireInput.grounded = input.grounded;
     this.fireInput.speedMps = input.speedMps;
     this.fireInput.world = input.world;
