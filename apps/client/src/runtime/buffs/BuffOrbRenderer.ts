@@ -44,6 +44,18 @@ const BURST_S = 0.62;
 const WARN_S = 2.5;
 const EXPIRE_OUT_S = 0.35;
 const SPARK_COUNT = 14;
+const HOVER_TRAVEL = ORB_SPAWN_HEIGHT_OFFSET_M - .14;
+const HOVER_BOB = ORB_BOB_AMPLITUDE_M / 3;
+const SINK = .2;
+
+/** Match orbCenterAt for the one-shot transfer from a pickup to the hands. */
+export function orbCenterY(orb: BuffOrb): number {
+  const age = orb.getAge();
+  const rise = 1 - (1 - Math.min(1, age / SPAWN_S)) ** 3;
+  const bob = Math.sin(age * 2 * Math.PI * ORB_BOB_FREQUENCY_HZ + orb.bobPhase) * HOVER_BOB * rise;
+  const sink = 1 - Math.min(1, Math.max(0, (orb.getLifetime() - age) / EXPIRE_OUT_S));
+  return orb.spawnY - HOVER_TRAVEL * (1 - rise) + bob - sink * SINK;
+}
 
 function glslFloat(value: number): string {
   const text = String(value);
@@ -56,7 +68,7 @@ uniform float uOrbTime;
 uniform bool uReduced;
 attribute vec3 iOrigin;
 attribute vec3 iColor;
-attribute vec3 iDeep;
+attribute vec4 iDeep; // RGB storm color, W indexes the internal current
 attribute vec4 iTimes; // spawn, end, collect, phase
 
 const float ORB_TAU = 6.28318530718;
@@ -65,7 +77,7 @@ const float ORB_COLLECT_S = ${glslFloat(COLLECT_S)};
 const float ORB_BURST_S = ${glslFloat(BURST_S)};
 const float ORB_WARN_S = ${glslFloat(WARN_S)};
 const float ORB_EXPIRE_OUT_S = ${glslFloat(EXPIRE_OUT_S)};
-const float ORB_BOB_M = ${glslFloat(ORB_BOB_AMPLITUDE_M / 3)};
+const float ORB_BOB_M = ${glslFloat(HOVER_BOB)};
 const float ORB_BOB_HZ = ${glslFloat(ORB_BOB_FREQUENCY_HZ)};
 const float ORB_HOVER_M = ${glslFloat(ORB_SPAWN_HEIGHT_OFFSET_M)};
 
@@ -91,7 +103,7 @@ vec3 orbCenterAt(float t) {
   float rise = orbEaseOutCubic(clamp(age / ORB_SPAWN_S, 0.0, 1.0));
   float bob = uReduced ? 0.0 : sin(age * ORB_TAU * ORB_BOB_HZ + iTimes.w) * ORB_BOB_M * rise;
   float sink = 1.0 - clamp((iTimes.y - t) / ORB_EXPIRE_OUT_S, 0.0, 1.0);
-  return iOrigin + vec3(0.0, -(ORB_HOVER_M - 0.14) * (1.0 - rise) + bob - sink * 0.2, 0.0);
+  return iOrigin + vec3(0., -${glslFloat(HOVER_TRAVEL)} * (1. - rise) + bob - sink * ${glslFloat(SINK)}, 0.);
 }
 
 OrbState orbState() {
@@ -173,13 +185,15 @@ varying vec2 vPosition;
 varying vec3 vBright, vDeep;
 varying float vTime, vGlow;
 varying vec3 vKnots[6];
+flat varying float vPower;
 
 void main() {
   OrbState orb = orbState();
   vPosition = position.xy;
   vec4 mvPosition = projectStorm(orb, vPosition * .31);
   vBright = iColor;
-  vDeep = iDeep;
+  vDeep = iDeep.rgb;
+  vPower = iDeep.w;
   vTime = iTimes.w * 3.1 + (uReduced ? 0.0 : uOrbTime - iTimes.x + orb.collect * 0.33);
   vGlow = orb.glow;
   // The six transient bright points are shared by every pixel of this orb.
@@ -201,6 +215,7 @@ varying vec2 vPosition;
 varying vec3 vBright, vDeep;
 varying float vTime, vGlow;
 varying vec3 vKnots[6];
+flat varying float vPower;
 uniform sampler2D uArcs;
 uniform highp sampler3D uNoise;
 
@@ -228,6 +243,109 @@ vec3 rays(vec2 coord, float bias) {
   return texture2D(uArcs, coord * .25 + .5, bias).rgb * 1.28;
 }
 
+${BUFF_TYPES.map((type, i) => `const float POWER_${type} = ${i}.0;`).join("\n")}
+// Preserve the light in a filament smaller than a pixel at long range.
+float filament(float offset, float width, float pixel) {
+  float d = offset / max(width, .7 * pixel);
+  return min(1., width / pixel) * (exp(-d*d) + .16 * exp(-.05*d*d));
+}
+
+// One path per instance, behind the shared electric rim. The sphere's
+// gas and projected thickness bend the currents as they pass through it.
+float current(vec2 p, float z, float r, float t, float drift, float pixel) {
+  vec2 q = p + drift * vec2(.13, -.09);
+  float a = atan(q.y, q.x);
+  if (vPower == POWER_speed_boost) {
+    // Wind shears with accelerating tips.
+    vec2 s = rotate2(.72) * q;
+    float x = (s.x + .26*z + drift*.14) * 3.8;
+    float tail = fract(.65*s.y - 1.35*t + 2.4*sin(floor(x)+.5));
+    return filament(fract(x)-.5, .064, pixel*3.8) * (.08 + 1.25*tail*tail) * smoothstep(0., .12, 1.-tail);
+  }
+  if (vPower == POWER_rapid_fire) {
+    float spiral = 2.*a + 9.*r - t*3.8 + 2.4*drift;
+    float flare = .55 + .45*cos(t*6. - 5.*r);
+    return (.24 + .55*flare) * filament(sin(spiral), .19, pixel*10.) * smoothstep(.08,.43,r);
+  }
+  if (vPower == POWER_unlimited_ammo) {
+    // Fresh beads run up a double helix.
+    vec2 s = rotate2(-.45) * q;
+    float u = s.x*3.6 + 2.7*t + drift*.43;
+    float d = abs(s.y) - .24*abs(sin(u));
+    float bead = filament(cos(u), .25, 3.*pixel);
+    return filament(d, .022 + .035*bead, pixel) * (.22 + .6*bead);
+  }
+  if (vPower == POWER_health_boost) {
+    // Edges where the two most exposed faces of a tumbling crystal meet.
+    vec3 crystal = vec3(p,z);
+    crystal.xz = rotate2(.48*t)*crystal.xz;
+    crystal.yz = rotate2(.27*t)*crystal.yz;
+    vec3 face = abs(crystal);
+    float high = max(face.x,max(face.y,face.z));
+    float second = max(min(face.x,face.y),min(max(face.x,face.y),face.z));
+    return (.21 + .55*face.y) * filament(high-second, .031, pixel) + .066*face.x*face.x;
+  }
+  if (vPower == POWER_vampire) {
+    // Globules stretch into flowing wakes as they circulate.
+    float vein = length(q) - .53 - .095*sin(2.*a + 1.6*t) - .09*drift;
+    float u = 3.*(a - t*1.6);
+    float head = filament(sin(u*.5), .22, 3.*pixel);
+    float wake = pow(.5 + .5*cos(u+.82),3.);
+    return filament(vein, .018 + .025*wake + .068*head, pixel) * (.13 + .92*head + .47*wake);
+  }
+  if (vPower == POWER_one_tap) {
+    vec2 s = rotate2(.68+.08*sin(t)) * p;
+    float snap = .45 + .55*pow(.5+.5*cos(t*4.), 5.);
+    float lance = filament(s.x + .085*drift, .014, pixel);
+    return snap * (lance + .85*filament(length(s),.11,pixel) + .16*filament(s.y,.026,pixel)*z);
+  }
+  if (vPower == POWER_god_mode) {
+    // A drifting aurora with a bright horizon.
+    vec2 s = rotate2(-.35) * p;
+    float veil = s.y - .24*sin(s.x*4. + t) - drift*.2;
+    float rays = .5 + .5*cos(34.*s.x + 6.*drift + t*2.);
+    return .52*filament(veil,.027,pixel) + .3*rays*rays*exp(-abs(veil)*3.);
+  }
+  if (vPower == POWER_chain_lightning) {
+    // Pull the existing fork networks through the center in alternating bursts.
+    vec2 storm = rotate2(.36*t)*p + drift*.21;
+    vec3 flash = smoothstep(vec3(-.45),vec3(.82),sin(t*vec3(6.2,7.1,8.6)+vec3(0.,2.,4.)));
+    return .94*dot(rays(storm*.92+vec2(.89,0.),-.35) + rays(storm*.92-vec2(.89,0.),-.35), .22+flash);
+  }
+  if (vPower == POWER_explosive_rounds) {
+    // Sparks fly off an unstable center with staggered fuses.
+    float sector = a * (18. / PI2);
+    float spark = fract(sin(floor(sector)*31.) * 21.41);
+    float head = fract(1.07*t + spark);
+    float at = fract(sector) - mix(.28,.72,spark);
+    float burst = filament(at,.094, pixel*4.) * filament(r-head,.14,pixel);
+    return .52*burst + (.18 + .84*pow(.5+.5*sin(t*6.7),4.))*filament(r,.18,pixel);
+  }
+  if (vPower == POWER_bullet_time) {
+    // Suspended motes almost frozen inside the live rim.
+    vec2 field = rotate2(.053*t) * p * 5.2;
+    // Sample texel centers so neighboring motes do not line up. Keep each
+    // glow inside its cell to avoid hard edges in the suspended cloud.
+    vec3 seed = vec3(floor(field), 0.) * 3. + .5;
+    vec2 pos = vec2(noiseAt(seed), noiseAt(seed+7.));
+    float size = noiseAt(seed+13.);
+    float d = length(fract(field) - (.21+.58*pos));
+    float halo = 1. - smoothstep(.025, .21, d);
+    return halo * filament(d, .044 + .073*size, 5.2*pixel) * (.16 + size*size);
+  }
+  if (vPower == POWER_aimbot) {
+    vec2 focus = q - .17*vec2(sin(1.6*t),cos(1.2*t));
+    float dist = length(focus);
+    float line = sin(atan(focus.y,focus.x)*3.+dist+.4*t);
+    float lock = fract(dist + .91*t);
+    return filament(dist,.095,pixel) + .73*filament(line,.105,3.*pixel)*filament(lock-.48,.23,pixel);
+  }
+  // Berserker: a heartbeat pushes new tongues through the rising fire.
+  float beat = .5+.5*cos(t*5.8);
+  float fire = .26 + .37*beat - p.y - abs(q.x)*1.08 + drift*1.23;
+  float embers = filament(fire-.32, .052, pixel) + .8*filament(fire+.13, .046, pixel);
+  return (.18 + .36*beat) * embers + .18*beat*smoothstep(0.,.53,fire);
+}
 void main() {
   vec2 p = vPosition;
   float r = length(p);
@@ -242,10 +360,11 @@ void main() {
   if (r < 1.09) {
     float z = sqrt(max(0., 1. - r*r));
     vec3 sphere = vec3(p, z);
-    sphere.xz = rotate2(.43*t) * sphere.xz;
-    sphere.xy = rotate2(.44*sin(.6*t) + 1.75*z) * sphere.xy;
-    curl = turbulence(sphere * 2.2 + vec3(.18*t, .19*t, 0.));
-    float mist = turbulence(sphere * 3.15 + vec3(.35*t, 0., .31*t) + curl*3.8);
+    float flow = vPower == POWER_bullet_time ? .12*t : t;
+    sphere.xz = rotate2(.43*flow) * sphere.xz;
+    sphere.xy = rotate2(.44*sin(.6*flow) + 1.75*z) * sphere.xy;
+    curl = turbulence(sphere * 2.2 + vec3(.18*flow, .19*flow, 0.));
+    float mist = turbulence(sphere * 3.15 + vec3(.35*flow, 0., .31*flow) + curl*3.8);
     float f = mist + .5*curl;
     float veins = pow(max(0., 1. - abs(f-.88)*4.), 4.);
     float jet = pow(smoothstep(.5, .92, f), 3.) * (.65 + .35*mist);
@@ -253,6 +372,9 @@ void main() {
     float fresnel = pow(1. - z, 3.);
     core = vec3(.0012, .0006, .0025) + vDeep * (veil + .08*fresnel)
       + vBright * (.014*jet + .012*veins*jet);
+    float currentLight = max(0., current(p, z, r, t, mist + curl - .97, pixel))
+      * (1. - smoothstep(.72, .96, r));
+    core += vBright * currentLight * .62 + vec3(.38,.31,.26) * currentLight*currentLight;
   }
 
   // Broken, luminous rim and thin wisps beyond it.
@@ -339,7 +461,7 @@ void main() {
   vec3 world = vec3(orb.center.x + position.x * size, groundY, orb.center.z - position.y * size);
   vec4 mvPosition = viewMatrix * vec4(world, 1.0);
   vPool = position.xy * 2.0;
-  vColor = mix(iColor, iDeep, 0.31);
+  vColor = mix(iColor, iDeep.rgb, 0.31);
   float height = clamp((orb.center.y - groundY) / ORB_HOVER_M, 0.3, 1.6);
   vStrength = orb.glow * (1.0 - orb.collect) / height;
   gl_Position = projectionMatrix * mvPosition;
@@ -394,27 +516,20 @@ void main() {
   float t = iTimes.z - iTimes.x;
   float life = fract(h.x + t * (0.37 + 0.32 * h.y));
   float orbit = h.y * ORB_TAU + t * (0.78 + 0.55 * h.z);
-  float gather = smoothstep(0.0, ORB_COLLECT_S, age);
-  float pull = smoothstep(0.14 + 0.13 * h.y, ORB_BURST_S - 0.12 * h.z, age);
-  float angle = orbit + gather * 1.55;
-  float radius = (0.29 + 0.15 * h.z + 0.12 * life * life) * (1.0 - gather * 0.88);
-  vec3 offset = vec3(cos(angle) * radius, (life - 0.38) * (0.56 + 0.42 * h.z), sin(angle) * radius);
-  offset.y *= 1.0 - gather * 0.85;
-  vec3 world = orbCenterAt(min(uOrbTime, iTimes.z)) + offset;
-  vec4 mvPosition = viewMatrix * vec4(world, 1.0);
-  // The sparks first tighten around the collapsing core, then streak past
-  // either shoulder. Travel in camera space so no world geometry is moved.
-  float side = mod(aSpark, 2.0) * 2.0 - 1.0;
-  vec3 target = vec3(side * (0.12 + h.x * 0.30), -0.12 - 0.22 * h.z, -0.2);
-  vec2 direction = normalize((target.xy * -mvPosition.z - mvPosition.xy * 0.2) + 0.0001);
-  mvPosition.xyz = mix(mvPosition.xyz, target, pull);
-  float size = (0.038 + 0.036 * h.y) * (1.0 - pull);
-  size *= smoothstep(0.12, 0.55, -mvPosition.z);
-  vec2 stretch = vec2(direction.y, -direction.x) * position.x + direction * position.y * (1.0 + 6.0 * pull);
-  mvPosition.xy += mix(position.xy, stretch, step(0.01, pull)) * size;
+  // Gather into the core. The hand transfer owns the outward motion.
+  float gather = smoothstep(.05 * h.y, ORB_COLLECT_S + .08*h.z, age);
+  float angle = orbit + gather * 1.34;
+  vec2 dir = vec2(cos(angle), sin(angle));
+  float radius = (.34 + .12*h.z + .1*life*life) * (1. - .92*gather);
+  float fade = 1. - smoothstep(.10, ORB_BURST_S - .13*h.y, age);
+  float size = (.032 + .023*h.y) * fade;
+  vec2 offset = dir * (radius + position.y * size * (1. + 2.4*gather));
+  offset += vec2(dir.y, -dir.x) * size * position.x;
+  vec4 mvPosition = viewMatrix * vec4(orbCenterAt(iTimes.z), 1.);
+  mvPosition.xy += offset * clamp(-mvPosition.z / 1.25, 0., 1.);
   vUv = uv;
   vColor = mix(iColor, vec3(1.0), 0.18 * h.y);
-  vStrength = (0.8 + 0.9 * gather) * (1.0 - pull);
+  vStrength = (.62 + .34*h.x) * fade;
   gl_Position = projectionMatrix * mvPosition;
   #include <fog_vertex>
 }`,
@@ -484,7 +599,7 @@ function createSlotAttributes(capacity: number, previous?: SlotAttributes): Slot
   const attributes = {
     origin: make(3, previous?.origin),
     color: make(3, previous?.color),
-    deep: make(3, previous?.deep),
+    deep: make(4, previous?.deep),
     times: make(4, previous?.times),
   };
   const times = attributes.times.array as Float32Array;
@@ -498,7 +613,8 @@ function createSlotAttributes(capacity: number, previous?: SlotAttributes): Slot
 }
 
 // Convert the full drop pool to linear space once, before any orb spawns.
-const ORB_COLORS = new Map(BUFF_TYPES.map(type => [type, {
+const ORB_COLORS = new Map(BUFF_TYPES.map((type, index) => [type, {
+  index,
   bright: new Color(BUFF_DEFINITIONS[type].orbColor),
   deep: new Color(BUFF_DEFINITIONS[type].orbEmissive),
 }] as const));
@@ -582,7 +698,7 @@ export class BuffOrbRenderer {
     const end = now + orb.getLifetime() - orb.getAge();
     this.writeVec3(this.attributes.origin, slot, position.x, position.y, position.z);
     this.writeVec3(this.attributes.color, slot, colors.bright.r, colors.bright.g, colors.bright.b);
-    this.writeVec3(this.attributes.deep, slot, colors.deep.r, colors.deep.g, colors.deep.b);
+    this.writeCore(slot, colors);
     this.writeTimes(slot, now - orb.getAge(), end, NEVER, orb.bobPhase);
     this.slotOwner[slot] = orb;
     this.releaseAt[slot] = end;
@@ -655,7 +771,7 @@ export class BuffOrbRenderer {
         camera.position.z + forward.z * 4,
       );
       this.writeVec3(this.attributes.color, slot, colors.bright.r, colors.bright.g, colors.bright.b);
-      this.writeVec3(this.attributes.deep, slot, colors.deep.r, colors.deep.g, colors.deep.b);
+      this.writeCore(slot, colors);
       const now = this.timeUniform.value;
       this.writeTimes(slot, now - 1, now + NEVER, NEVER, 0);
       this.releaseAt[slot] = now + NEVER;
@@ -752,6 +868,11 @@ export class BuffOrbRenderer {
       geometry.setAttribute("iTimes", this.attributes.times);
       geometry.instanceCount = this.highWater;
     }
+  }
+
+  private writeCore(slot: number, { deep, index }: { deep: Color; index: number }): void {
+    this.attributes.deep.setXYZW(slot, deep.r, deep.g, deep.b, index);
+    this.markDirty(this.attributes.deep, slot);
   }
 
   private writeVec3(attribute: InstancedBufferAttribute, slot: number, x: number, y: number, z: number): void {

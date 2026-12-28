@@ -8,12 +8,14 @@ import {
   Matrix4,
   Mesh,
   SRGBColorSpace,
+  Vector2,
   Vector3,
   type Material,
   type Object3D,
   type Texture,
 } from "three";
 import { createBvhTriangleHit, GeometryBvh, type BvhTriangleHit } from "./decalSurfaceBvh";
+import type { ImpactSurface } from "./ImpactParticle";
 
 /**
  * Finds the rendered surface a bullet strikes so its hole sits exactly on the
@@ -33,66 +35,83 @@ type Vec3Like = { x: number; y: number; z: number };
 // reads as iron nor "textile" as tile. The first matching rule wins: zone
 // words ("rug", "textile") appear in facade names, so explicit material words
 // are checked before the softer ones.
-type SurfaceRule = { surface: DecalSurfaceClass | null; prefixes: readonly string[]; words?: readonly string[] };
+type SurfaceRule = { impact: ImpactSurface | null; prefixes: readonly string[]; words?: readonly string[] };
 
 const SURFACE_RULES: readonly SurfaceRule[] = [
   {
-    surface: null,
-    prefixes: ["frond", "leaf", "leaves", "foliage", "grass", "cable", "wire", "rope", "water", "bath", "contact", "stain", "damp", "accumulation", "shadow", "decal"],
+    impact: null,
+    prefixes: ["cable", "wire", "rope", "water", "bath", "contact", "stain", "damp", "accumulation", "shadow", "decal"],
+  },
+  {
+    impact: "foliage",
+    prefixes: ["frond", "leaf", "leaves", "foliage", "grass"],
     words: ["plant", "plants"],
   },
-  { surface: "glass", prefixes: ["glass", "lens"] },
+  { impact: "glass", prefixes: ["glass", "lens"] },
+  { impact: "brass", prefixes: ["brass", "bronze", "copper"] },
   {
-    surface: "metal",
-    prefixes: ["metal", "iron", "steel", "brass", "bronze", "copper", "tank", "pipe", "grille", "rebar", "appliance", "spout", "lantern", "chain", "hinge", "rust"],
+    impact: "metal",
+    prefixes: ["metal", "iron", "steel", "tank", "pipe", "grille", "rebar", "appliance", "spout", "lantern", "chain", "hinge", "rust"],
   },
   {
-    surface: "wood",
+    impact: "wood",
     prefixes: ["timber", "wood", "plank", "pine", "crate", "barrel", "door", "shutter", "worktop", "beam", "slat", "lattice", "stool", "bench", "trunk", "crown"],
   },
   {
-    surface: "masonry",
-    prefixes: ["plaster", "stone", "sand", "lime", "ochre", "earth", "brick", "paving", "flag", "tile", "concrete", "ceramic", "porcelain", "stoneware", "soil", "coping", "clay", "mud", "planter"],
-    words: ["red", "pot"],
+    impact: "ceramic",
+    prefixes: ["ceramic", "porcelain", "stoneware", "pottery", "terracotta", "glaze", "tile"],
+    words: ["pot", "pots"],
+  },
+  { impact: "plaster", prefixes: ["plaster", "limewash", "whitewash", "stucco"] },
+  {
+    impact: "default",
+    prefixes: ["stone", "sand", "lime", "ochre", "earth", "brick", "paving", "flag", "concrete", "soil", "coping", "clay", "mud", "planter"],
+    words: ["red"],
   },
   {
-    surface: "soft",
-    prefixes: ["cloth", "linen", "fabric", "rug", "carpet", "tarp", "awning", "canvas", "sack", "wicker", "basket", "cushion", "pillow", "grain", "stock", "woven"],
+    impact: "soft",
+    prefixes: ["cloth", "linen", "fabric", "rug", "carpet", "tarp", "awning", "canvas", "sack", "wicker", "basket", "cushion", "pillow", "grain", "stock", "woven", "hessian"],
   },
 ];
 
-/**
- * Surface class for a material label, or null for surfaces that should never
- * carry a hole: foliage, ropes and cables (too thin), water, and transparent
- * overlays such as contact shadows, stains and sand drifts.
- */
-export function classifyDecalSurfaceLabel(label: string): DecalSurfaceClass | null {
+function classifyImpact(label: string): ImpactSurface | null {
   const words = label.toLowerCase().split(/[^a-z]+/).filter(Boolean);
   for (const rule of SURFACE_RULES) {
     for (const word of words) {
       if (rule.words?.includes(word) || rule.prefixes.some((prefix) => word.startsWith(prefix))) {
-        return rule.surface;
+        return rule.impact;
       }
     }
   }
-  return "masonry";
+  return "default";
 }
 
-function materialLabel(material: Material, object: Object3D): string {
-  const data = material.userData as Record<string, unknown>;
-  const ids = [data.kitPbrMaterialId, data.wallDetailPbrMaterialId, data.propModelId]
-    .filter((value): value is string => typeof value === "string");
-  return [material.name, ...ids, object.name].join(" ");
+// Several impact responses can share one of the five permanent mark styles.
+function decalClass(impact: ImpactSurface | null): DecalSurfaceClass | null {
+  switch (impact) {
+    case null: case "foliage": case "water": return null;
+    case "brass": return "metal";
+    case "default": case "plaster": case "ceramic": return "masonry";
+    default: return impact;
+  }
 }
 
-type ImpactClass = DecalSurfaceClass | "water";
+export function classifyDecalSurfaceLabel(label: string): DecalSurfaceClass | null {
+  return decalClass(classifyImpact(label));
+}
 
-function classifyMaterial(material: Material, object: Mesh): ImpactClass | null {
+function classifyMaterial(material: Material, object: Mesh): ImpactSurface | null {
   if (!material.visible || material.colorWrite === false) return null;
   if (object.geometry.userData.fountainWater) return "water";
   if (object.userData.noBulletDecals === true || material.userData.noBulletDecals === true) return null;
   if (material.transparent && material.opacity < 0.6) return null;
-  return classifyDecalSurfaceLabel(materialLabel(material, object));
+  // Use the finish on this primitive. A whole-model ID such as bz04_rug_gate
+  // also covers the stone arch and is only useful on an unnamed material.
+  const data = material.userData;
+  const ids = [data.kitPbrMaterialId, data.wallDetailPbrMaterialId, data.materialId,
+    data.bz04SourceMaterial, data.bz07SourceMaterial, material.name || data.propModelId]
+    .filter((value): value is string => typeof value === "string");
+  return classifyImpact([...ids, object.name].join(" "));
 }
 
 type SurfaceEntry = {
@@ -100,7 +119,7 @@ type SurfaceEntry = {
   instanceId: number | null;
   geometry: BufferGeometry;
   materials: Material[];
-  classes: (ImpactClass | null)[];
+  impacts: (ImpactSurface | null)[];
   matrix: Matrix4;
   inverse: Matrix4;
   minX: number; minY: number; minZ: number;
@@ -114,7 +133,10 @@ export type DecalSurfaceHit = {
   normal: Vector3;
   /** Unit world direction of the surface texture's U axis (grain), or zero. */
   tangent: Vector3;
-  surface: ImpactClass;
+  surface: DecalSurfaceClass | "water";
+  impact: ImpactSurface;
+  /** The struck triangle has shader-driven breeze displacement. */
+  moving: boolean;
   basin: { x: number; z: number; radius: number } | null;
   /** Linear-space albedo of the struck surface at the hit point. */
   color: Color;
@@ -128,6 +150,8 @@ export function createDecalSurfaceHit(): DecalSurfaceHit {
     normal: new Vector3(0, 0, 1),
     tangent: new Vector3(),
     surface: "masonry",
+    impact: "default",
+    moving: false,
     basin: null,
     color: new Color(1, 1, 1),
     objectName: "",
@@ -145,6 +169,7 @@ const _instanceMatrix = new Matrix4();
 const _instanceColor = new Color();
 const _texel = new Color();
 const _uv = new Vector3();
+const _leafUv = new Vector2();
 const _triHit: BvhTriangleHit = createBvhTriangleHit();
 const _bestHit: BvhTriangleHit = createBvhTriangleHit();
 const _candidates: { near: number; entry: SurfaceEntry }[] = [];
@@ -162,6 +187,8 @@ function isVisibleInHierarchy(object: Object3D): boolean {
 export class BulletDecalSurfaces {
   readonly roots: readonly Object3D[];
   private readonly entries: SurfaceEntry[] = [];
+  private readonly foliageEntries: SurfaceEntry[] = [];
+  private readonly supportEntries: SurfaceEntry[] = [];
   private readonly bvhs = new Map<BufferGeometry, GeometryBvh | null>();
   private readonly pendingGeometries: BufferGeometry[] = [];
   private readonly textureSamples = new Map<Texture, SampledTexture>();
@@ -178,7 +205,7 @@ export class BulletDecalSurfaces {
       });
     }
     const seen = new Set<BufferGeometry>();
-    for (const entry of this.entries) {
+    for (const entry of [...this.entries, ...this.foliageEntries]) {
       if (seen.has(entry.geometry)) continue;
       seen.add(entry.geometry);
       this.pendingGeometries.push(entry.geometry);
@@ -198,8 +225,8 @@ export class BulletDecalSurfaces {
 
   private addMesh(mesh: Mesh): void {
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    const classes = materials.map((material) => (material ? classifyMaterial(material, mesh) : null));
-    if (classes.every((surface) => surface === null)) return;
+    const impacts = materials.map((material) => (material ? classifyMaterial(material, mesh) : null));
+    if (impacts.every((impact) => impact === null)) return;
     const geometry = mesh.geometry;
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     if (!geometry.boundingBox || geometry.boundingBox.isEmpty()) return;
@@ -207,11 +234,11 @@ export class BulletDecalSurfaces {
     if (mesh instanceof InstancedMesh) {
       for (let i = 0; i < mesh.count; i++) {
         mesh.getMatrixAt(i, _instanceMatrix);
-        this.pushEntry(mesh, i, geometry, materials, classes, new Matrix4().multiplyMatrices(mesh.matrixWorld, _instanceMatrix));
+        this.pushEntry(mesh, i, geometry, materials, impacts, new Matrix4().multiplyMatrices(mesh.matrixWorld, _instanceMatrix));
       }
       return;
     }
-    this.pushEntry(mesh, null, geometry, materials, classes, mesh.matrixWorld.clone());
+    this.pushEntry(mesh, null, geometry, materials, impacts, mesh.matrixWorld.clone());
   }
 
   private pushEntry(
@@ -219,23 +246,27 @@ export class BulletDecalSurfaces {
     instanceId: number | null,
     geometry: BufferGeometry,
     materials: Material[],
-    classes: (ImpactClass | null)[],
+    impacts: (ImpactSurface | null)[],
     matrix: Matrix4,
   ): void {
     // Zero-scale instances are hidden slots; they cannot be struck.
     if (Math.abs(matrix.determinant()) < 1e-12) return;
     _box.copy(geometry.boundingBox!).applyMatrix4(matrix);
-    this.entries.push({
+    const entry = {
       object,
       instanceId,
       geometry,
       materials,
-      classes,
+      impacts,
       matrix,
       inverse: matrix.clone().invert(),
       minX: _box.min.x, minY: _box.min.y, minZ: _box.min.z,
       maxX: _box.max.x, maxY: _box.max.y, maxZ: _box.max.z,
-    });
+    };
+    // A mixed-material mesh can participate in both queries using one BVH.
+    // Keep leaves out of the support probes run around every solid mark.
+    if (impacts.includes("foliage")) this.foliageEntries.push(entry);
+    if (impacts.some(impact => impact !== null && impact !== "foliage")) this.entries.push(entry);
   }
 
   private bvhFor(geometry: BufferGeometry): GeometryBvh | null {
@@ -273,6 +304,21 @@ export class BulletDecalSurfaces {
     out: DecalSurfaceHit,
     resolveAppearance = true,
   ): boolean {
+    return this.cast(origin, direction, near, far, out, resolveAppearance ? "surface" : "probe");
+  }
+
+  /** Nearest leaf along the open part of a shot. Set far to its solid contact. */
+  raycastFoliage(origin: Vec3Like, direction: Vec3Like, near: number, far: number, out: DecalSurfaceHit): boolean {
+    if (this.foliageEntries.length === 0 || far < near) return false;
+    return this.cast(origin, direction, near, far, out, "foliage");
+  }
+
+  private cast(
+    origin: Vec3Like, direction: Vec3Like, near: number, far: number,
+    out: DecalSurfaceHit, mode: "surface" | "probe" | "foliage",
+    entries = mode === "foliage" ? this.foliageEntries : this.entries,
+  ): boolean {
+    const foliage = mode === "foliage";
     const ox = origin.x, oy = origin.y, oz = origin.z;
     const dx = direction.x, dy = direction.y, dz = direction.z;
     const invX = 1 / (dx === 0 ? 1e-12 : dx);
@@ -280,7 +326,7 @@ export class BulletDecalSurfaces {
     const invZ = 1 / (dz === 0 ? 1e-12 : dz);
 
     _candidates.length = 0;
-    for (const entry of this.entries) {
+    for (const entry of entries) {
       let t0 = (entry.minX - ox) * invX;
       let t1 = (entry.maxX - ox) * invX;
       let tNear = Math.min(t0, t1);
@@ -303,7 +349,7 @@ export class BulletDecalSurfaces {
     for (const candidate of _candidates) {
       if (candidate.near > best) break;
       const entry = candidate.entry;
-      if (this.raycastEntry(entry, ox, oy, oz, dx, dy, dz, near, best)) {
+      if (this.raycastEntry(entry, ox, oy, oz, dx, dy, dz, near, best, foliage)) {
         best = _triHit.t;
         bestEntry = entry;
         _bestHit.t = _triHit.t;
@@ -315,7 +361,7 @@ export class BulletDecalSurfaces {
     }
     _candidates.length = 0;
     if (!bestEntry) return false;
-    this.resolveHit(bestEntry, _bestHit, ox, oy, oz, dx, dy, dz, out, resolveAppearance);
+    this.resolveHit(bestEntry, _bestHit, ox, oy, oz, dx, dy, dz, out, mode !== "probe");
     return true;
   }
 
@@ -323,7 +369,7 @@ export class BulletDecalSurfaces {
     entry: SurfaceEntry,
     ox: number, oy: number, oz: number,
     dx: number, dy: number, dz: number,
-    near: number, far: number,
+    near: number, far: number, foliage: boolean,
   ): boolean {
     const bvh = this.bvhFor(entry.geometry);
     if (!bvh) return false;
@@ -341,17 +387,19 @@ export class BulletDecalSurfaces {
       if (!bvh.raycast(lox, loy, loz, ldx, ldy, ldz, tMin, far, _triHit)) return false;
       const materialIndex = this.materialIndexFor(entry, _triHit.triangle);
       const material = entry.materials[materialIndex];
-      const surface = entry.classes[materialIndex] ?? null;
+      const impact = entry.impacts[materialIndex] ?? null;
       const side = material?.side;
       const culled = side === DoubleSide ? false : side === BackSide ? _triHit.frontFacing : !_triHit.frontFacing;
-      if (surface === "water") {
+      if (foliage) {
+        if (impact === "foliage" && !culled && material && this.leafVisible(entry.geometry, material, bvh, _triHit)) return true;
+      } else if (impact === "water") {
         // Both pools share a mesh with the curved jets and trickles. Only
         // the flat, upward faces of the actual basins can take a splash.
         const i = _triHit.triangle * 3;
         const y = bvh.positions[bvh.triangleVertices[i]! * 3 + 1];
         if (ldy < 0 && !culled && y === bvh.positions[bvh.triangleVertices[i + 1]! * 3 + 1]
           && y === bvh.positions[bvh.triangleVertices[i + 2]! * 3 + 1]) return true;
-      } else if (surface !== null && !culled) return true;
+      } else if (impact !== null && impact !== "foliage" && !culled) return true;
       tMin = _triHit.t + SKIP_EPSILON_M;
     }
     return false;
@@ -367,6 +415,33 @@ export class BulletDecalSurfaces {
       }
     }
     return 0;
+  }
+
+  /** The garden uses cutout cards. A shot through their transparent corners
+   * should reach the next leaf, just as a shot through a gap between fronds. */
+  private leafVisible(geometry: BufferGeometry, material: Material, bvh: GeometryBvh, hit: BvhTriangleHit): boolean {
+    const map = (material as Material & { map?: Texture }).map;
+    if (!map || !material.alphaTest) return true;
+    const uv = geometry.getAttribute("uv");
+    if (!uv) return true;
+    const image = map.image as { data?: Uint8Array; width: number; height: number } | null;
+    // Garden leaves have an RGBA DataTexture. Palm fronds reuse the cached
+    // low-resolution image lookup used to tint marks on textured surfaces.
+    const pixels = image?.data instanceof Uint8Array && image.data.length === image.width * image.height * 4
+      ? image
+      : this.texturePixels(map);
+    if (!pixels?.data) return true;
+    const i = hit.triangle * 3;
+    const a = bvh.triangleVertices[i]!, b = bvh.triangleVertices[i + 1]!, c = bvh.triangleVertices[i + 2]!;
+    const w = 1 - hit.u - hit.v;
+    _leafUv.set(
+      uv.getX(a) * w + uv.getX(b) * hit.u + uv.getX(c) * hit.v,
+      uv.getY(a) * w + uv.getY(b) * hit.u + uv.getY(c) * hit.v,
+    );
+    map.transformUv(_leafUv);
+    const x = Math.min(pixels.width - 1, Math.floor(_leafUv.x * pixels.width));
+    const y = Math.min(pixels.height - 1, Math.floor(_leafUv.y * pixels.height));
+    return pixels.data[4 * (y * pixels.width + x) + 3]! >= 255 * material.alphaTest;
   }
 
   private resolveHit(
@@ -401,7 +476,9 @@ export class BulletDecalSurfaces {
     out.distance = hit.t;
     out.point.set(ox + dx * hit.t, oy + dy * hit.t, oz + dz * hit.t);
     const materialIndex = this.materialIndexFor(entry, tri);
-    out.surface = entry.classes[materialIndex] ?? "masonry";
+    out.impact = entry.impacts[materialIndex] ?? "default";
+    out.surface = out.impact === "water" ? "water" : decalClass(out.impact) ?? "soft";
+    out.moving = false;
     out.objectName = entry.object.name;
     out.basin = null;
     if (!resolveAppearance) return;
@@ -416,6 +493,13 @@ export class BulletDecalSurfaces {
       return;
     }
 
+    // Batches combine moving cloth and lanterns with pinned supports. Only
+    // xyz controls travel. The fourth component stores phase, even on pins.
+    const breeze = entry.geometry.getAttribute("breeze");
+    if (breeze) {
+      const moves = (i: number) => breeze.getX(i) !== 0 || breeze.getY(i) !== 0 || breeze.getZ(i) !== 0;
+      out.moving = moves(a) || moves(b) || moves(c);
+    }
     this.resolveTangent(entry, a, b, c, e1x, e1y, e1z, e2x, e2y, e2z, out);
     this.sampleColor(entry, entry.materials[materialIndex], a, b, c, hit.u, hit.v, out.color);
   }
@@ -496,12 +580,17 @@ export class BulletDecalSurfaces {
     }
   }
 
-  private sampleTexture(texture: Texture, u: number, v: number, out: Color): boolean {
+  private texturePixels(texture: Texture): SampledTexture {
     let sampled = this.textureSamples.get(texture);
     if (sampled === undefined) {
       sampled = this.downsampleTexture(texture);
       this.textureSamples.set(texture, sampled);
     }
+    return sampled;
+  }
+
+  private sampleTexture(texture: Texture, u: number, v: number, out: Color): boolean {
+    const sampled = this.texturePixels(texture);
     if (!sampled) return false;
 
     _uv.set(u, v, 1).applyMatrix3(texture.matrix);
@@ -572,6 +661,18 @@ export class BulletDecalSurfaces {
   ringIsSupported(center: Vector3, normal: Vector3, tangent: Vector3, bitangent: Vector3, radius: number, probes: number): boolean {
     const lift = 0.15;
     const recessTolerance = 0.02;
+    // All eight short rays occupy the same small neighbourhood. Filter
+    // the world once for the whole ellipse, including stretched grooves.
+    const reach = lift + radius * Math.max(tangent.length(), bitangent.length());
+    const local = this.supportEntries;
+    local.length = 0;
+    for (const entry of this.entries) {
+      if (entry.minX > center.x + reach || entry.maxX < center.x - reach
+        || entry.minZ > center.z + reach || entry.maxZ < center.z - reach
+        || entry.minY > center.y + reach || entry.maxY < center.y - reach) continue;
+      local.push(entry);
+    }
+    const direction = { x: -normal.x, y: -normal.y, z: -normal.z };
     for (let i = 0; i < probes; i++) {
       const angle = (i / probes) * Math.PI * 2;
       const cos = Math.cos(angle) * radius;
@@ -581,8 +682,7 @@ export class BulletDecalSurfaces {
         y: center.y + tangent.y * cos + bitangent.y * sin + normal.y * lift,
         z: center.z + tangent.z * cos + bitangent.z * sin + normal.z * lift,
       };
-      const direction = { x: -normal.x, y: -normal.y, z: -normal.z };
-      if (!this.raycast(origin, direction, 0, lift + recessTolerance, _probeHit, false)) return false;
+      if (!this.cast(origin, direction, 0, lift + recessTolerance, _probeHit, "probe", local)) return false;
       if (_probeHit.surface === "water") return false;
       const flush = _probeHit.distance > lift - recessTolerance;
       // A flush hit that is steeply turned away is a bevel or curve edge.

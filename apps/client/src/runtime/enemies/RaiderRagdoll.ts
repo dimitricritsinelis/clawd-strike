@@ -90,25 +90,28 @@ export class FallGround {
 /** Position-based particle. The authored pose drives it until support
  * gives way. Ground impulses and friction then dissipate the remaining motion. */
 export class Joint {
+  readonly startRadius: number;
   readonly p = new Vector3();
   readonly goal = new Vector3();
   readonly velocity = new Vector3();
   private readonly previous = new Vector3();
 
   constructor(readonly start: Vector3, public radius: number, private readonly initialVelocity?: Vector3) {
+    this.startRadius = radius;
     this.reset();
   }
 
   reset(): void {
+    this.radius = this.startRadius;
     this.p.copy(this.start);
     if (this.initialVelocity) this.velocity.copy(this.initialVelocity);
     else this.velocity.setScalar(0);
   }
 
-  step(drive: number): void {
+  step(drive: number, support = 0): void {
     this.previous.copy(this.p);
     this.velocity.multiplyScalar(.96);
-    this.velocity.y -= 9.81 * STEP;
+    this.velocity.y -= 9.81 * STEP * (1 - support);
     this.p.addScaledVector(this.velocity, STEP).lerp(this.goal, drive);
   }
 

@@ -4,14 +4,19 @@ import { DeterministicRng, hashString32 } from "../utils/Rng";
 
 type Point = { x: number; y: number; z: number };
 export type Footing = "limestone" | "sandstone" | "stairs";
-export type ImpactMaterial = "stone" | "metal" | "wood" | "water";
+const IMPACT_LENGTH_S = {
+  stone: .12, metal: .28, wood: .12, water: .12, brass: .28,
+  plaster: .16, ceramic: .18, glass: .21, soft: .1,
+};
+export type ImpactMaterial = keyof typeof IMPACT_LENGTH_S;
+export const IMPACT_MATERIALS = Object.keys(IMPACT_LENGTH_S) as ImpactMaterial[];
 const BUFF_LENGTH_S = {
   ignition: .32, ward: .5, current: .36, pulse: .78,
   shock: .32, siphon: .59, shield: .23, break: .36, god: .26, oneTap: .26, extend: .12, blast: .46,
 };
 const LENGTH_S = {
   limestone: .12, sandstone: .12, stairs: .12, pass: .15,
-  stone: .12, metal: .28, wood: .12, water: .12, ...BUFF_LENGTH_S,
+  ...IMPACT_LENGTH_S, ...BUFF_LENGTH_S,
 };
 type PickupAccent = "ignition" | "ward" | "current" | "pulse";
 export const PICKUP_ACCENT: Record<BuffType, PickupAccent> = {
@@ -138,11 +143,13 @@ export function makeWorldSound(kind: WorldSound, rate = WORLD_SOUND_RATE): Float
       }
       break;
     case "god":
-      grain(0, .033, .74, .79);
-      ring(0, 1670, .048, .21, -1200);
-      ring(.004, 830, .061, .22, -380);
-      ring(.009, 1270, .033, .12, 380);
-      for (let i = 0; i < 6; i++) grain(rng.range(.03, .11), .012, .26, .83);
+      // The field absorbs the hit in place. A short electrical crackle folds
+      // into a low pressure thump and a decaying, downward-bending resonance.
+      thump(.001, 106, .041, .67);
+      ring(.002, 535, .046, .25, -850);
+      ring(.005, 316, .064, .16, -310);
+      grain(0, .013, .51, .67);
+      for (let i = 0; i < 5; i++) grain(.008 + i * .009, .004, .73, .32 - i * .05);
       break;
     case "oneTap":
       thump(.019, 94, .05, .66);
@@ -187,10 +194,49 @@ export function makeWorldSound(kind: WorldSound, rate = WORLD_SOUND_RATE): Float
       ring(0, 4100, .024, .17);
       ring(.003, 1360, .031, .13);
       break;
+    case "brass":
+      // Hollow fittings hang on to a lower resonance after the strike.
+      grain(0, .007, .72, .85);
+      ring(0, 965, .058, .148, -194);
+      ring(.001, 2150, .034, .14, -330);
+      ring(.002, 3420, .02, .13);
+      ring(.006, 1018, .041, .092);
+      grain(.014, .009, .24, .59);
+      break;
     case "stone":
       grain(0, .011, .87, .77);
       ring(0, 1120, .008, .24);
       for (let i = 0; i < 7; i++) grain(rng.range(.015, .085), .003, .29, .8);
+      break;
+    case "plaster":
+      // A dry snap followed by grains coming free in a soft cascade.
+      grain(0, .006, .72, .7);
+      grain(.004, .037, .71, .31, .046);
+      for (let i = 0; i < 9; i++) grain(rng.range(.018, .114), .005, .26, .65);
+      break;
+    case "ceramic":
+      grain(0, .007, .77, .83);
+      ring(0, 1570, .013, .255, -940);
+      ring(0, 680, .009, .185);
+      ring(.001, 3260, .012, .17);
+      for (const at of [.023, .049, .085]) {
+        grain(at, .004, .34, .78);
+        ring(at, rng.range(1850, 3450), .009, .13);
+      }
+      break;
+    case "glass":
+      // One pierced pane with fine falling fragments, no sustained crash.
+      grain(0, .006, .76, .96);
+      ring(0, 3740, .014, .22);
+      for (const at of [.009, .016, .035, .052, .081, .119]) {
+        grain(at, .002, .23, .94);
+        ring(at, rng.range(2700, 5460), .012, .12);
+      }
+      break;
+    case "soft":
+      grain(0, .014, .59, .32, .045);
+      grain(.007, .006, .32, .76);
+      grain(.017, .014, .28, .44);
       break;
     case "water":
       grain(0, .032, .79, .58);
@@ -201,6 +247,7 @@ export function makeWorldSound(kind: WorldSound, rate = WORLD_SOUND_RATE): Float
       ring(0, 385, .014, .46);
       ring(0, 860, .009, .18);
       grain(.015, .008, .52, .63);
+      for (const at of [.031, .039, .067]) grain(at, .003, .24, .72);
       break;
   }
   for (let i = 0; i < data.length; i++) {

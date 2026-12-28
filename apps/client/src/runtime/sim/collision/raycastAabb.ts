@@ -85,17 +85,15 @@ function rayVsAabb(entry: WorldColliderEntry, origin: Vector3, dir: Vector3, max
     const invDir = 1 / axisDir;
     let nearT = (axisMin - axisOrigin) * invDir;
     let farT = (axisMax - axisOrigin) * invDir;
-    let nearSign: -1 | 1 = axisDir > 0 ? -1 : 1;
-    let farSign: -1 | 1 = axisDir > 0 ? 1 : -1;
+    // The entry face always opposes the ray. Sorting distances for a
+    // negative direction must not flip the already oriented normals.
+    const nearSign = axisDir > 0 ? -1 : 1;
+    const farSign = axisDir > 0 ? 1 : -1;
 
     if (nearT > farT) {
       const swapT = nearT;
       nearT = farT;
       farT = swapT;
-
-      const swapSign = nearSign;
-      nearSign = farSign;
-      farSign = swapSign;
     }
 
     if (nearT > tMin) {

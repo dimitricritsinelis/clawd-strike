@@ -90,10 +90,10 @@ test("a late Agent record cannot replace the desktop champion after Back", async
   expect(requests).toEqual(["desktop-human", "desktop-agent"]);
 });
 
-test("a champion earned on an earlier revision still sets the lobby target", async ({ page }) => {
+test("a champion from an earlier tuning revision of the same scoring rules still sets the lobby target", async ({ page }) => {
   const identity = getGameplayProfileIdentity("desktop-human");
   const incumbent = createSharedChampion({
-    identity: { ...identity, tuningRevision: "desktop-human-baseline-ae7e6e5c23ae-r8" },
+    identity: { ...identity, tuningRevision: "desktop-human-baseline-000000000001-r12" },
     controlMode: "human", holderName: "bosy", score: 1020, updatedAt: "2026-12-24T05:44:43.873Z",
   });
   await page.route("**/api/high-score*", route => route.fulfill({ json: { champion: incumbent } }));

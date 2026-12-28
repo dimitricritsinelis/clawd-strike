@@ -29,7 +29,7 @@ const ENEMY_STUCK_THRESHOLD_S = 0.45;
 const STUCK_ESCAPE_DURATION_S = 0.6;
 const STUCK_ESCAPE_FORWARD_BLEND = 0.35;
 const STUCK_ESCAPE_SIDE_BLEND = 0.9;
-const ENEMY_MIN_PROGRESS_M = 0.005;
+const ENEMY_MOVING_SPEED_MPS = 0.3;
 const ENEMY_EXPECTED_PROGRESS_RATIO = 0.2;
 /** Horizontal velocity ramp so starts, stops and strafe reversals do not snap. */
 const ENEMY_ACCEL_MPS2 = 14;
@@ -228,12 +228,7 @@ export function hasInsufficientEnemyMotion(
   deltaSeconds: number,
 ): boolean {
   if (desiredSpeedMps <= 0 || deltaSeconds <= 0) return false;
-  const expectedDistanceM = desiredSpeedMps * deltaSeconds;
-  const requiredProgressM = Math.max(
-    ENEMY_MIN_PROGRESS_M,
-    expectedDistanceM * ENEMY_EXPECTED_PROGRESS_RATIO,
-  );
-  return movedDistanceM < requiredProgressM;
+  return movedDistanceM < desiredSpeedMps * deltaSeconds * ENEMY_EXPECTED_PROGRESS_RATIO;
 }
 
 export function isTargetInsideEnemyVisionCone(
@@ -354,6 +349,7 @@ export type EnemyDirective = {
   targetNodeId: string | null;
   movePoint: { x: number; z: number } | null;
   approachingDoor?: boolean;
+  hesitating?: boolean;
   holdPoint: { x: number; z: number } | null;
   focusPoint: { x: number; y: number; z: number } | null;
   peekOffsetM: number;
@@ -447,6 +443,7 @@ function normalizeAngleRad(angle: number): number {
 
 /** Bullet that struck an enemy: travel direction and entry point (world). */
 export type EnemyShotImpact = Readonly<{
+  oneTap?: boolean;
   dirX: number;
   dirY: number;
   dirZ: number;
@@ -531,7 +528,8 @@ export class EnemyController {
 
   private readonly losScratch = createLineOfSightScratch();
   private readonly shotDir = new Vector3();
-  private missRangeM = 0;
+  private shotRangeM = 0;
+  private shotHitPlayer = false;
   private readonly shotHit: RaycastAabbHit = {
     distance: 0,
     point: new Vector3(),
@@ -655,7 +653,7 @@ export class EnemyController {
     targets: readonly EnemyTarget[],
     worldColliders: WorldColliders,
     enemyAabbs: readonly EnemyAabb[],
-    onEnemyShot: EnemyShotCallback,
+    onEnemyShot: EnemyShotCallback | null,
     onPerception?: (event: EnemyPerceptionEvent) => void,
     steering?: Steering,
   ): void {
@@ -886,7 +884,9 @@ export class EnemyController {
     const movementSettleS = this.gameplayTuning.enemy.combat.postMovementSettleSByTier[
       clampEnemyTier(directive.tier)
     ]!;
-    this.movingForSpread = desiredSpeedMps > 0.3 && movedDistanceM > ENEMY_MIN_PROGRESS_M;
+    // Bullet Time and high refresh rates can put a full strafe below 5 mm per frame.
+    this.movingForSpread = desiredSpeedMps > ENEMY_MOVING_SPEED_MPS
+      && movedDistanceM > Math.min(.005, ENEMY_MOVING_SPEED_MPS * clampedDt);
     if (this.movingForSpread) {
       this.movementSpreadTimerS = movementSettleS;
     } else {
@@ -1015,9 +1015,12 @@ export class EnemyController {
   getYaw(): number { return this.yaw; }
   isFiring(): boolean { return this.firingThisFrame; }
   // Borrow the finished ray only for this frame, before the next sight check.
+  firedShot() {
+    if (!this.firingThisFrame) return null;
+    return { origin: this.losScratch.origin, direction: this.shotDir, rangeM: this.shotRangeM };
+  }
   missedShot() {
-    if (!this.firingThisFrame || !this.missRangeM) return null;
-    return { origin: this.losScratch.origin, direction: this.shotDir, rangeM: this.missRangeM };
+    return this.shotHitPlayer ? null : this.firedShot();
   }
   getState(): EnemyState { return this.state; }
   consumeCompletedBurst(): boolean {
@@ -1167,6 +1170,7 @@ export class EnemyController {
         break;
       case "FALLBACK":
       case "RELOAD":
+        if (effectiveState === "FALLBACK" && directive.hesitating && !this.reloading && !lowAmmoNeedsCover) break;
         this.moveTowardPoint(directive.movePoint ?? directive.holdPoint, ENEMY_FALLBACK_SPEED_MPS);
         if (effectiveState === "RELOAD") {
           const holdPoint = directive.holdPoint ?? directive.movePoint;
@@ -1310,7 +1314,7 @@ export class EnemyController {
     world: WorldColliders,
     enemyAabbs: readonly EnemyAabb[],
     targets: readonly EnemyTarget[],
-    onEnemyShot: EnemyShotCallback,
+    onEnemyShot: EnemyShotCallback | null,
   ): void {
     if (!directive.allowFire) return;
     if (this.reloading) return;
@@ -1432,7 +1436,7 @@ export class EnemyController {
     world: WorldColliders,
     enemyAabbs: readonly EnemyAabb[],
     targets: readonly EnemyTarget[],
-    onEnemyShot: EnemyShotCallback,
+    onEnemyShot: EnemyShotCallback | null,
     spreadDeg: number,
   ): boolean {
     if (this.reloading) return false;
@@ -1515,13 +1519,16 @@ export class EnemyController {
     if (worldHit && this.shotHit.distance < bestDist) {
       bestHitId = null;
     }
-    this.missRangeM = bestHitId !== null ? 0 : worldHit ? this.shotHit.distance : maxRange;
+    // Static cover stays fixed. A slow round must be able to continue past
+    // the point where a stationary player would have been hit.
+    this.shotRangeM = worldHit ? this.shotHit.distance : maxRange;
+    this.shotHitPlayer = bestHitId === "player";
 
     this.mag -= 1;
     if (this.mag <= 0) this.startReload();
 
     if (bestHitId !== null) {
-      onEnemyShot(bestHitId, this.gameplayTuning.enemy.combat.damagePerHit, eyeX, eyeZ);
+      onEnemyShot?.(bestHitId, this.gameplayTuning.enemy.combat.damagePerHit, eyeX, eyeZ);
     }
 
     return true;

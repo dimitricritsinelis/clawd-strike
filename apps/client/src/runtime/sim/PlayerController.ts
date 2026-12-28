@@ -179,6 +179,12 @@ export class PlayerController {
     }
 
     for (let i = 0; i < stepCount; i += 1) {
+      // Adrenaline Rush snaps to the requested ground velocity. Keep normal
+      // air control and the same collision substeps at both speed tiers.
+      if (this.grounded && this.speedMultiplier > 1) {
+        this.velocityX = targetX;
+        this.velocityZ = targetZ;
+      }
       // Integrate the exponential over the substep so distance, as well as
       // end velocity, agrees between slow and fast displays.
       const errorX = targetX - this.velocityX;

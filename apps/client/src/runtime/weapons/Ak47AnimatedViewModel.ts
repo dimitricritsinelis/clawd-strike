@@ -1,4 +1,5 @@
 import { AK47_MODEL_URL } from "../assetManifests";
+import type { BuffType } from "../buffs/BuffTypes";
 import { loadSceneModel } from "../render/sceneDelivery";
 import {
   AdditiveBlending, AmbientLight, AnimationMixer, CanvasTexture, Color,
@@ -9,6 +10,7 @@ import {
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DeterministicRng } from "../utils/Rng";
+import { createAk47BuffGlow, type BuffWeaponEvent } from "./Ak47BuffGlow";
 import { applyFirstPersonFinish } from "./Ak47Finish";
 import { Ak47Motion, type Ak47MotionShot } from "./Ak47Motion";
 import type { Ak47AmmoSnapshot } from "./Ak47Weapon";
@@ -32,12 +34,16 @@ export type WeaponViewModel = {
   getAlignmentSnapshot: () => WeaponAlignmentSnapshot;
   dispose: () => void;
   /** Shot facts from the fire controller. */
-  triggerShotFx: (event?: Ak47MotionShot) => void;
+  triggerShotFx: (event?: Ak47MotionShot, bloodlust?: number) => void;
   /** PlayerGait reports the expected interval in seconds at each footfall. */
   onFootstep?: (intervalS: number) => void;
   onLanding?: (impactMps: number) => void;
   setAmmoState?: (ammo: Ak47AmmoSnapshot) => void;
-  setBloodlust?: (active: boolean) => void;
+  setBuffGlow?: (type: BuffType | null, pulse: number, simDt?: number) => void;
+  onBuffEvent?: (event: BuffWeaponEvent) => void;
+  onBuffShot?: (bloodlust: boolean, bottomless: boolean) => void;
+  /** Project an animated weapon anchor into NDC. False if hidden or outside the viewport. */
+  projectBuffPoint?: (anchor: "wrist" | "thumb" | "muzzle", out: Vector3) => boolean;
   setEnvironment?: (environment: Texture | null) => void;
   /** World light at the eye; null keeps the neutral studio rig (flat preset). */
   setWorldLighting?: (lighting: ViewModelLighting | null) => void;
@@ -245,11 +251,11 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   }));
   // Only the faint surrounding light adds to the scene.
   private readonly glowMap = effectTexture(64, (data, i, _x, _y, r) => {
-    data[i] = 255; data[i + 1] = 168; data[i + 2] = 63;
+    data[i] = data[i + 1] = data[i + 2] = 255;
     data[i + 3] = 255 * Math.exp(-5 * r * r);
   });
   private readonly flashGlowMaterial = new SpriteMaterial({
-    map: this.glowMap, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false,
+    map: this.glowMap, color: 0xffa83f, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false,
   });
   private readonly flashGlow = new Sprite(this.flashGlowMaterial);
   private readonly flash = new Group();
@@ -268,7 +274,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private readonly key = new DirectionalLight(0xffeedc, 1.8);
   private readonly fill = new DirectionalLight(0xfff1dc, .35);
   private readonly edge = new DirectionalLight(0xe3eeff, 0);
-  private bloodlust = false;
+  private buffGlow: ReturnType<typeof createAk47BuffGlow> | null = null;
   private readonly bounce = new Color(0xfff1de);
   private readonly skylight = new Color(0xdbeaff);
   private readonly hemi = new HemisphereLight(0xf2eee6, 0x554d43, .7);
@@ -414,7 +420,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
           }
         }
       });
-      applyFirstPersonFinish(gltf.scene);
+      const finish = applyFirstPersonFinish(gltf.scene);
+      this.buffGlow = createAk47BuffGlow(gltf.scene, this.viewModelCamera, this.glowMap, this.caseMaterial, finish);
       this.muzzle.add(this.flash, this.flashLight);
       this.mixer = new AnimationMixer(gltf.scene);
       this.idleAction = this.mixer.clipAction(idle);
@@ -456,9 +463,6 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
       this.hemi.groundColor.set(0x554d43);
       this.hemi.intensity = .7;
       this.ambient.intensity = 0;
-      this.fill.intensity = .35;
-      this.fill.color.set(0xfff1dc);
-      this.edge.intensity = 0;
       this.viewModelScene.environmentIntensity = .25;
       return;
     }
@@ -581,7 +585,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.motion.onLanding(impactMps);
   }
 
-  triggerShotFx(event?: Ak47MotionShot): void {
+  triggerShotFx(event?: Ak47MotionShot, bloodlust = 0): void {
     if (!this.alignment.loaded) return;
     this.motion.shot(event);
     this.fireAction?.reset().play();
@@ -600,9 +604,12 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     const casing = this.cases[this.caseIndex++ % this.cases.length]!;
     this.ejection!.getWorldPosition(casing.mesh.position);
     // Ejection: right, up and slightly back relative to the view, then world physics.
-    casing.velocity.set(this.rng.range(1.1, 1.55), this.rng.range(.55, .9), this.rng.range(.05, .35))
+    // Open up the fan at higher rates while ejecting one case per actual round.
+    const spray = this.reducedMotion && this.reducedMotion.matches ? 0 : bloodlust;
+    casing.velocity.set(this.rng.range(1.1 - .3 * spray, 1.55 + .45 * spray),
+      this.rng.range(.55 + .2 * spray, .9 + 1.35 * spray), this.rng.range(.05 - .46 * spray, .35))
       .applyQuaternion(this.viewModelCamera.quaternion);
-    casing.spin.set(this.rng.range(-8, 8), this.rng.range(14, 26), this.rng.range(18, 32));
+    casing.spin.set(this.rng.range(-8, 8), this.rng.range(14, 26), this.rng.range(18, 32)).multiplyScalar(1 + .65 * spray);
     casing.age = 0;
     casing.mesh.quaternion.copy(this.viewModelCamera.quaternion);
     casing.mesh.rotateZ(Math.PI / 2 + this.rng.range(-.25, .25));
@@ -695,6 +702,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
       smoke.sprite.material.color.setScalar(.56 + .44 * this.sunVisibility);
     }
     this.viewModelCamera.updateMatrixWorld(true);
+    this.buffGlow?.update();
     mainCamera.getWorldDirection(this.cameraForward);
     this.modelRoot.getWorldQuaternion(this.worldQuaternion);
     this.barrelForward.set(1, 0, 0).applyQuaternion(this.worldQuaternion);
@@ -702,15 +710,34 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.alignment.angleDeg = Math.acos(this.alignment.dot) * RAD_TO_DEG;
   }
 
-  setBloodlust(active: boolean): void {
-    if (this.bloodlust === active) return;
-    this.bloodlust = active;
-    // Reuse the grazing light so the metal catches violet without another pass.
-    this.edge.color.setHex(active ? 0xbb55ff : 0xe3eeff);
+  setBuffGlow(type: BuffType | null, pulse: number, simDt = 0): void {
+    this.buffGlow?.set(type, pulse, simDt, !!this.reducedMotion && this.reducedMotion.matches);
+  }
+
+  onBuffEvent(event: BuffWeaponEvent): void {
+    this.buffGlow?.event(event);
+  }
+
+  onBuffShot(bloodlust: boolean, bottomless: boolean): void {
+    this.buffGlow?.shot(bloodlust, bottomless);
+  }
+
+  projectBuffPoint(anchor: "wrist" | "thumb" | "muzzle", out: Vector3): boolean {
+    if (!this.buffGlow || !this.muzzle) return false;
+    if (anchor === "muzzle") out.setFromMatrixPosition(this.muzzle.matrixWorld).applyMatrix4(this.viewModelCamera.matrixWorldInverse);
+    else this.buffGlow.handPoint(anchor, out);
+    if (out.z >= -this.viewModelCamera.near) return false;
+    out.applyMatrix4(this.viewModelCamera.projectionMatrix);
+    return Math.abs(out.x) <= 1 && Math.abs(out.y) <= 1;
   }
 
   private updateLighting(dt: number): void {
-    if (!this.worldLit) return;
+    if (!this.worldLit) {
+      this.fill.color.set(0xfff1dc);
+      this.fill.intensity = .35;
+      this.edge.intensity = 0;
+      return;
+    }
     // Ease between sun and shade so crossing a shadow edge does not pop.
     const target = this.lighting.sunVisible ? 1 : 0;
     this.sunVisibility += (target - this.sunVisibility) * (1 - Math.exp(-dt * 7));
@@ -725,7 +752,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     // in shade so the silhouette survives a dark wall.
     this.fill.color.copy(this.bounce).lerp(this.hemi.groundColor, .24);
     this.fill.intensity = .55 + .55 * lit;
-    this.edge.intensity = this.bloodlust ? 3.1 + 1.5 * lit : .44 + .22 * lit;
+    this.edge.intensity = .44 + .22 * lit;
     this.key.position.copy(this.lighting.sunDirection).multiplyScalar(2);
     this.key.target.position.set(0, 0, 0);
     this.key.target.updateMatrixWorld();
@@ -734,6 +761,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   getAlignmentSnapshot(): WeaponAlignmentSnapshot { return this.alignment; }
 
   reset(): void {
+    this.onBuffEvent("clear");
     this.motion.reset();
     this.speed = this.rightMps = this.forwardMps = this.verticalMps = 0;
     this.grounded = true;
@@ -767,6 +795,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   }
 
   private disposeModel(): void {
+    this.buffGlow?.dispose();
+    this.buffGlow = null;
     this.flash.removeFromParent();
     this.flashLight.removeFromParent();
     const textures = new Set<Texture>();

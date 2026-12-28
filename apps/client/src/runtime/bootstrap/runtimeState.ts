@@ -121,6 +121,7 @@ export type RuntimeTextState = {
     waveElapsedS: number;
     tier: number;
     aliveCount: number;
+    remainingCount: number;
     graphNodeCount: number;
     searchPhase: "caution" | "probe" | "sweep" | "collapse" | "pinch";
     topSearchZones: Array<{

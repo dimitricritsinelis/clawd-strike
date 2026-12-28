@@ -2,7 +2,7 @@ import { BazaarAmbience, overlapWind, softenMarketCalls } from "./BazaarAmbience
 import type { RuntimeBlockoutSpec } from "../map/spec/types";
 import type { BuffType } from "../buffs/BuffTypes";
 import { squadTake, squadVoice, type SquadCue } from "./squadTakes";
-import { makeWorldSound, PASS_RADIUS_M, PICKUP_ACCENT, WORLD_SOUND_RATE, type Footing, type ImpactMaterial, type WorldSound } from "./worldSounds";
+import { IMPACT_MATERIALS, makeWorldSound, PASS_RADIUS_M, PICKUP_ACCENT, WORLD_SOUND_RATE, type Footing, type ImpactMaterial, type WorldSound } from "./worldSounds";
 import type { Camera } from "three";
 import { clamp, clamp01, lerp } from "../utils/math";
 import {
@@ -32,7 +32,7 @@ const KILL_GAIN = 10 ** (-12 / 20);
 const EMPTY_GAIN = 10 ** (-6 / 20);
 
 // Leave the attack of the rifle and the kill ding clear. A shield break can
-// always play, even if another shot just triggered a regular deflection.
+// always play, even if another shot just triggered a shield hit.
 const BUFF_IMPACTS = {
   shock:  { gap: .16, level: .17, delay: .008 },
   siphon: { gap: .2,  level: .17, delay: 0 },
@@ -388,7 +388,15 @@ export class WeaponAudio {
     if (!ctx || !this.compressor || this.combatFeedbackWarmed) return;
 
     this.combatFeedbackWarmed = true;
-    void this.loadBuffPickup(ctx);
+    void this.loadBuffPickup(ctx).then(async () => {
+      // Keep procedural generation off the first shot and out of the
+      // time-sensitive pickup path. Yield between each small buffer.
+      for (const material of IMPACT_MATERIALS) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (this.audioContext !== ctx) return;
+        this.worldSoundBuffer(ctx, material);
+      }
+    });
     if (!this.hitThudNoisePool) {
       this.hitThudNoisePool = this.buildNoisePool(ctx, 0.04);
     }
@@ -407,7 +415,7 @@ export class WeaponAudio {
     highShelf.disconnect();
   }
 
-  playAk47Shot(eventTimeS?: number, enclosure = 0): void {
+  playAk47Shot(eventTimeS?: number, enclosure = 0, bloodlust = 0): void {
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.masterGain || !this.compressor || !this.playerGunGain) return;
 
@@ -446,10 +454,11 @@ export class WeaponAudio {
     const variant = variants[index]!;
     const burst = this.playerBurst;
     const sustained = !!burst.close && at - burst.close.startTime < AK47_AUDIO_TUNING.shot.burstGapS;
-    // No attack fade, drive or presence cut: the rebuilt layers already carry
-    // the crack, body, thump and mechanism at their final balance.
+    // Tighten the crack and mechanism as Bloodlust climbs. Leave the room
+    // response and both calibrated gains alone.
+    const attackRate = variant.playbackRate * (1 + .14 * clamp01(bloodlust));
     this.startShotVoice(burst, "close", variant.close, at,
-      variant.playbackRate * (sustained ? this.randRange(0.987, 1.013) : this.randRange(.996, 1.004)),
+      attackRate * (sustained ? this.randRange(0.987, 1.013) : this.randRange(.996, 1.004)),
       variant.closeGain * this.randRange(0.93, 1), this.playerGunGain);
     // The arcade returns a closer, shorter reflection with a low-mid resonance.
     // Only the reflected layer changes as the player crosses a threshold.
@@ -736,14 +745,21 @@ export class WeaponAudio {
     source.start(at);
   }
 
-  playBuffImpact(kind: BuffImpact): void {
+  playBuffImpact(kind: BuffImpact, streak = 0): void {
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.compressor || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const { gap, level, delay } = BUFF_IMPACTS[kind];
     if (now - (this.lastBuffImpact.get(kind) ?? -Infinity) < gap) return;
     this.lastBuffImpact.set(kind, now);
-    this.playDetail(ctx, kind, this.compressor, now + delay, level);
+    if (kind === "extend" && streak > 0) {
+      // A simultaneous multi-kill produces one stronger cue. Leave the gun bus alone.
+      const rage = Math.min(1, streak / 5);
+      this.playDetail(ctx, "pulse", this.compressor, now, .07 + .08 * rage, .90 + .38 * rage);
+      this.playDetail(ctx, kind, this.compressor, now + delay, level, .91 + .47 * rage);
+    } else {
+      this.playDetail(ctx, kind, this.compressor, now + delay, level);
+    }
   }
 
   /** Only run the wind while the player is moving. Pausing or stopping
@@ -1820,8 +1836,10 @@ export class WeaponAudio {
     if (blast) this.lastBlastS = ctx.currentTime;
     else this.lastImpactS = ctx.currentTime;
     const bus = ctx.createGain();
+    // Keep the short return audible through the rifle tail across a street.
+    // A soft material has a much quieter transient in the source itself.
     this.placeEnemyCue(ctx, bus, { sourceId: material, distanceM, ...computeListenerSpatial(matrix, x, y, z) },
-      blast ? .24 * Math.exp(-distanceM / 29) : .058 * Math.exp(-distanceM / 17));
+      blast ? .24 * Math.exp(-distanceM / 29) : .09 * Math.exp(-distanceM / 22));
     this.playDetail(ctx, material, bus, ctx.currentTime + .016 + distanceM / 343, 1);
   }
 
@@ -1834,12 +1852,12 @@ export class WeaponAudio {
     return buffer;
   }
 
-  private playDetail(ctx: AudioContext, kind: WorldSound, output: AudioNode, at: number, level: number): void {
+  private playDetail(ctx: AudioContext, kind: WorldSound, output: AudioNode, at: number, level: number, rate?: number): void {
     const source = ctx.createBufferSource();
     source.buffer = this.worldSoundBuffer(ctx, kind);
     // Keep the heartbeat aligned with the blood transfer. Time dilation
     // follows hostile passing rounds, never the player's weapon.
-    source.playbackRate.value = kind === "siphon" ? 1 : this.randRange(.88, 1.12) * (kind === "pass" ? this.enemyShotRate : 1);
+    source.playbackRate.value = rate ?? (kind === "siphon" ? 1 : this.randRange(.88, 1.12) * (kind === "pass" ? this.enemyShotRate : 1));
     const gain = ctx.createGain();
     gain.gain.value = level;
     source.connect(gain).connect(output);

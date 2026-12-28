@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { Box3, Mesh, Texture, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { WorldColliders } from "../sim/collision/WorldColliders";
@@ -100,7 +100,7 @@ test("the barrel dips around the trigger hand and a grounded boot deflects the r
   assert.ok(Math.abs(deflected.min.y) < .02 && deflected.max.y < .12);
 });
 
-test("the sprinting headshot drops the stock below the hood before the shoulder lands", async t => {
+async function animatedRaider(t: TestContext) {
   const context = { createRadialGradient: () => ({ addColorStop() {} }), fillRect() {} };
   const original = Object.getOwnPropertyDescriptor(globalThis, "document");
   t.after(() => {
@@ -111,6 +111,11 @@ test("the sprinting headshot drops the stock below the hood before the shoulder 
   const { scene, animations } = await loadRaider();
   const animation = new RaiderAnimation(scene, animations);
   t.after(() => animation.dispose());
+  return { scene, animation };
+}
+
+test("the sprinting headshot drops the stock below the hood before the shoulder lands", async t => {
+  const { scene, animation } = await animatedRaider(t);
   for (let frame = -48; frame <= 0; frame++) {
     scene.position.z = -3 * frame / 60;
     animation.update(scene.position, 0, 1 / 60, true, undefined, 3,
@@ -127,4 +132,45 @@ test("the sprinting headshot drops the stock below the hood before the shoulder 
     assert.ok(box.max.y < head.getWorldPosition(new Vector3()).y - .08, "stock clears the falling head");
     assert.ok(box.min.y > 0, "the loose rifle falls freely before its first contact");
   }
+});
+
+test("a glancing corner impact slides the rifle past the bent knee without kicking the stock back through the body", async t => {
+  const { scene, animation } = await animatedRaider(t);
+  const world = new WorldColliders([
+    { id: "back", kind: "wall", min: { x: -1.4, y: 0, z: .58 }, max: { x: 1.6, y: 2.15, z: .83 } },
+    { id: "side", kind: "wall", min: { x: .58, y: 0, z: -2.17 }, max: { x: .83, y: 2.15, z: .83 } },
+  ], { x: -4, y: -4, w: 8, h: 8 });
+  for (let frame = -48; frame <= 0; frame++) {
+    scene.position.set(frame / 30, 0, frame / 30);
+    animation.update(scene.position, 0, 1 / 60, true, world.traversalSurfaces, 3,
+      { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+  }
+  animation.die(1, 0, false, 1, 1.22, world);
+  const gun = scene.getObjectByName("Raider_Rifle") as Mesh;
+  const muzzle = scene.getObjectByName("MuzzleSocket")!;
+  const shin = scene.getObjectByName("Shin_R")!;
+  const position = gun.geometry.getAttribute("position");
+  const knee = new Vector3(), vertex = new Vector3(), last = new Vector3(), tip = new Vector3();
+  const bounds = new Box3();
+  let clearance = Infinity;
+  for (let tick = 14; tick <= 120; tick++) {
+    animation.updateFall(tick / 120);
+    scene.updateMatrixWorld(true);
+    muzzle.getWorldPosition(tip);
+    if (tick > 14) assert.ok(tip.distanceTo(last) < .09, `muzzle jumped at tick ${tick}`);
+    last.copy(tip);
+    shin.getWorldPosition(knee);
+    bounds.makeEmpty();
+    for (let i = 0; i < position.count; i++) {
+      vertex.fromBufferAttribute(position, i).applyMatrix4(gun.matrixWorld);
+      clearance = Math.min(clearance, vertex.distanceTo(knee));
+      bounds.expandByPoint(vertex);
+    }
+    assert.ok(bounds.max.x <= .58 && bounds.max.z <= .58 && bounds.min.y > -.01, `solid contact at tick ${tick}`);
+  }
+  assert.ok(clearance > .14, `knee clearance ${clearance}`);
+  assert.ok(bounds.min.x > knee.x && bounds.max.z < 0 && bounds.max.y < .12, "settles beside the boot");
+  animation.updateFall(0);
+  animation.updateFall(1);
+  assert.ok(muzzle.getWorldPosition(tip).distanceTo(last) < 1e-5, "same landing when skipping the release");
 });

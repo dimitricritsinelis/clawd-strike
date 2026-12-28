@@ -1,3 +1,4 @@
+import { OPENING_DROP, type BuffType } from "../buffs/BuffTypes";
 import { deepFreeze, type DeepReadonly } from "../utils/deepFreeze";
 import {
   GAMEPLAY_PROFILE_IDENTITIES,
@@ -18,7 +19,7 @@ export type GameplayTuning = DeepReadonly<{
   displayName: string;
   validationStatus: GameplayValidationStatus;
   waves: {
-    enemiesPerWave: number;
+    maxLiveEnemies: number;
     tierProgression: {
       waveBands: readonly {
         minWave: number;
@@ -74,6 +75,7 @@ export type GameplayTuning = DeepReadonly<{
       strafeSpeedMpsByTier: TierTuple<number>;
       /** Mean seconds between strafe direction flips; jittered +-25% per flip. */
       strafeFlipIntervalSByTier: TierTuple<number>;
+      defensiveHesitationSByTier: TierTuple<number>;
     };
     perception: {
       visionConeDeg: number;
@@ -116,6 +118,7 @@ export type GameplayTuning = DeepReadonly<{
   };
   buffs: {
     dropChancePerKill: number;
+    openingDrop: { byKill: number; types: readonly BuffType[] };
     pity: {
       enabled: boolean;
       maxConsecutiveMisses: number | null;
@@ -131,18 +134,29 @@ export type GameplayTuning = DeepReadonly<{
       droppedOrbs: boolean;
     };
     standardDurationS: number;
+    waveStartMinimumS: number;
     orbLifetimeS: number;
     speedMultiplier: number;
+    rushKillMultiplier: number;
+    rushKillDurationS: number;
     rapidFireIntervalS: number;
+    rapidFireRpmPerKill: number;
+    rapidFireMaxRpm: number;
+    steadyFireS: number;
     rapidReloadSpeedMultiplier: number;
     /** Bottomless Mag fills the magazine and suspends ammunition use. */
     freeReloads: boolean;
     vampireKillHeal: number;
+    vampireMaxHealth: number;
+    overhealDecayPerS: number;
+    shockDamage: number;
     chainRadiusM: number;
     chainDamage: number;
     splashRadiusM: number;
     splashDamage: number;
     enemyTimeScale: number;
+    slowBulletSpeedMps: number;
+    berserkerBonusKills: number;
     killExtensionS: number;
     shieldHealth: number;
     /** Iron Skin: the shield stays until damage breaks it instead of expiring on a timer. */
@@ -234,9 +248,9 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
   if (!GAMEPLAY_PROFILE_IDS.includes(tuning.identity.profileId)) errors.push("identity.profileId is unknown");
   if (tuning.identity.tuningRevision.trim().length === 0) errors.push("identity.tuningRevision is empty");
   if (tuning.identity.balanceSeason.trim().length === 0) errors.push("identity.balanceSeason is empty");
-  if (!Number.isInteger(waves.enemiesPerWave) || waves.enemiesPerWave < 1) errors.push("waves.enemiesPerWave must be a positive integer");
-  if (waves.enemiesPerWave !== SHARED_CHAMPION_WAVE_ENEMY_COUNT) {
-    errors.push(`waves.enemiesPerWave is structural and must remain ${SHARED_CHAMPION_WAVE_ENEMY_COUNT}`);
+  if (!Number.isInteger(waves.maxLiveEnemies) || waves.maxLiveEnemies < 1) errors.push("waves.maxLiveEnemies must be a positive integer");
+  if (waves.maxLiveEnemies !== SHARED_CHAMPION_WAVE_ENEMY_COUNT) {
+    errors.push(`waves.maxLiveEnemies is structural and must remain ${SHARED_CHAMPION_WAVE_ENEMY_COUNT}`);
   }
 
   validateWaveBands(errors, "waves.tierProgression.waveBands", waves.tierProgression.waveBands);
@@ -264,8 +278,8 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
     }
   }
   validateTierNumbers(errors, "waves.simultaneousAttackerLimitByTier", waves.simultaneousAttackerLimitByTier, 1);
-  if (waves.simultaneousAttackerLimitByTier.some((limit) => !Number.isInteger(limit) || limit > waves.enemiesPerWave)) {
-    errors.push("waves.simultaneousAttackerLimitByTier must contain integer limits no greater than enemiesPerWave");
+  if (waves.simultaneousAttackerLimitByTier.some((limit) => !Number.isInteger(limit) || limit > waves.maxLiveEnemies)) {
+    errors.push("waves.simultaneousAttackerLimitByTier must contain integer limits no greater than maxLiveEnemies");
   }
   validateTierNumbers(errors, "waves.burstStartStaggerMsByTier", waves.burstStartStaggerMsByTier, 0);
 
@@ -318,6 +332,7 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
   validateTierNumbers(errors, "enemy.movement.strafeAmplitudeMByTier", movement.strafeAmplitudeMByTier, 0);
   validateTierNumbers(errors, "enemy.movement.strafeSpeedMpsByTier", movement.strafeSpeedMpsByTier, 0, false);
   validateTierNumbers(errors, "enemy.movement.strafeFlipIntervalSByTier", movement.strafeFlipIntervalSByTier, 0, false);
+  validateTierNumbers(errors, "enemy.movement.defensiveHesitationSByTier", movement.defensiveHesitationSByTier, 0);
 
   const economy = player.economy;
   for (const [field, value] of Object.entries(economy)) {
@@ -342,7 +357,18 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
   if (economy.regeneration.cap <= 0 || economy.regeneration.cap > economy.maxHealth) errors.push("player.economy.regeneration.cap must be within player health bounds");
 
   if (!isFiniteNumber(buffs.dropChancePerKill) || buffs.dropChancePerKill < 0 || buffs.dropChancePerKill > 1) errors.push("buffs.dropChancePerKill must be in [0, 1]");
+  if (!Number.isInteger(buffs.openingDrop.byKill) || buffs.openingDrop.byKill < 1 || buffs.openingDrop.byKill > waves.maxLiveEnemies) {
+    errors.push("buffs.openingDrop.byKill must fall within the first wave");
+  }
+  if (!buffs.openingDrop.types.length || buffs.openingDrop.types.some(type => !OPENING_DROP.types.some(allowed => allowed === type))) {
+    errors.push("buffs.openingDrop must offer offensive buffs");
+  }
+  if (buffs.vampireMaxHealth <= economy.maxHealth) errors.push("Vampire must allow overhealing");
+  if (buffs.rapidFireMaxRpm < 60 / buffs.rapidFireIntervalS) errors.push("Bloodlust's cap is below its starting rate");
+  if (buffs.rushKillMultiplier < buffs.speedMultiplier) errors.push("Adrenaline kill speed is below its base speed");
+  if (!Number.isInteger(buffs.berserkerBonusKills)) errors.push("Berserker bonus requires a whole number of kills");
   if (buffs.enemyTimeScale >= 1) errors.push("buffs.enemyTimeScale must be less than 1");
+  if (buffs.waveStartMinimumS > buffs.standardDurationS) errors.push("buffs.waveStartMinimumS cannot exceed standardDurationS");
   if (buffs.pity.enabled) {
     if (!Number.isInteger(buffs.pity.maxConsecutiveMisses) || (buffs.pity.maxConsecutiveMisses ?? 0) < 1) {
       errors.push("enabled buffs.pity must define a positive maxConsecutiveMisses");
@@ -391,7 +417,7 @@ function defineGameplayTuning(tuning: GameplayTuning): GameplayTuning {
  */
 export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
   waves: {
-    enemiesPerWave: 10,
+    maxLiveEnemies: SHARED_CHAMPION_WAVE_ENEMY_COUNT,
     tierProgression: {
       waveBands: [
         { minWave: 1, maxWaveInclusive: 1, tier: 0 },
@@ -452,9 +478,10 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
     },
     movement: {
       formationSpacingM: 1.45,
-      strafeAmplitudeMByTier: [0.5, 0.65, 0.8, 0.95, 1.1, 1.25],
-      strafeSpeedMpsByTier: [1.2, 1.5, 1.9, 2.3, 2.7, 3.0],
+      strafeAmplitudeMByTier: [0.375, 0.4875, 0.8, 0.95, 1.1, 1.25],
+      strafeSpeedMpsByTier: [0.9, 1.125, 1.9, 2.3, 2.7, 3.0],
       strafeFlipIntervalSByTier: [1.8, 1.5, 1.2, 1.0, 0.85, 0.7],
+      defensiveHesitationSByTier: [0.4, 0.4, 0, 0, 0, 0],
     },
     perception: {
       visionConeDeg: 120,
@@ -488,7 +515,7 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
     },
   },
   buffs: {
-    // ~2.2 drops per 10-kill wave; pity guarantees one inside every wave.
+    openingDrop: OPENING_DROP,
     dropChancePerKill: 0.15,
     pity: {
       enabled: true,
@@ -504,25 +531,36 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
       activeBuffs: true,
       droppedOrbs: true,
     },
-    standardDurationS: 10,
+    standardDurationS: 12,
+    waveStartMinimumS: 6,
     orbLifetimeS: 15,
     speedMultiplier: 1.2,
-    rapidFireIntervalS: 0.08,
+    rushKillMultiplier: 2,
+    rushKillDurationS: 1.5,
+    rapidFireIntervalS: 60 / 900,
+    rapidFireRpmPerKill: 100,
+    rapidFireMaxRpm: 1200,
+    steadyFireS: .5,
     rapidReloadSpeedMultiplier: 1.35,
     freeReloads: true,
     vampireKillHeal: 30,
-    chainRadiusM: 8,
+    vampireMaxHealth: 150,
+    overhealDecayPerS: 10,
+    shockDamage: 25,
+    chainRadiusM: 14,
     chainDamage: 60,
     splashRadiusM: 4,
     splashDamage: 40,
-    enemyTimeScale: 0.4,
+    enemyTimeScale: .25,
+    slowBulletSpeedMps: 10,
+    berserkerBonusKills: 3,
     killExtensionS: 2,
     shieldHealth: 30,
     shieldPersistsUntilBroken: true,
   },
   flow: {
-    intermissionDurationS: 5,
-    skipAvailableAfterS: 2,
+    intermissionDurationS: 3,
+    skipAvailableAfterS: 1,
     autoAdvance: true,
     showRoundSummary: true,
     freezeSimulationDuringIntermission: true,

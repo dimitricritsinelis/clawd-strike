@@ -1,264 +1,204 @@
+import { Vector3, type PerspectiveCamera } from "three";
 import { SANS_FONT } from "../../shared/uiFonts";
-import { clamp01 } from "../utils/math";
-/**
- * DamageNumbers — floating damage numbers that appear at enemy hit positions
- * and drift upward before fading out.
- *
- * Numbers are 2D overlays positioned via CSS `left`/`top` (screen %).
- * Colors: white = body, gold = headshot.
- * Size scales with damage amount, capped at 2.0 rem. Each number punches from
- * 1.25x to 1.0x over 80 ms when it spawns.
- */
+import { clamp, clamp01 } from "../utils/math";
 
-import { PerspectiveCamera, Vector3 } from "three";
+type Point = Readonly<{ x: number; y: number; z: number }>;
+
+export type DamageNumberHit = {
+  worldPos: Point;
+  waist?: Point | undefined;
+  enemyId: string;
+  damage: number;
+  isHeadshot: boolean;
+  rapidFire?: boolean;
+  pierceIndex?: number;
+};
 
 type DamageEntry = {
   el: HTMLDivElement;
-  timerS: number;
-  velY: number; // pixels per second, upward
-  currentY: number;
-  startX: number; // percentage of viewport width
-  total: number;
-  isHeadshot: boolean;
-  punchElapsedS: number;
-  freshPunch: boolean;
+  enemyId: string;
+  headshot: boolean;
+  burstDamage: number;
+  pierceLane: number;
+  size: number;
+  originX: number;
+  originY: number;
+  age: number;
+  fresh: boolean;
+  side: number;
+  fanStart: number | null;
+  digits: number;
+  drop?: number;
+  x: number;
+  y: number;
+  halfWidth: number;
+  halfHeight: number;
 };
 
-export const DAMAGE_NUMBER_TUNING = Object.freeze({
-  fadeS: 0.75,
-  risePxPerS: 38,
-  punchStartScale: 1.25,
-  punchS: 0.08,
-  baseRem: 1.0,
-  remPerDamage: 1 / 120,
-  maxRem: 2.0,
-  bodyColor: "#ffffff",
-  headshotColor: "#ffd040",
-});
+const LIFETIME_S = 1.2;
+const FADE_S = .46;
+const PUNCH_S = .16;
+const MAX_NUMBERS = 48;
+const FONT_PX = 72;
 
-// Kept for readability of the update loop.
-const FADE_DURATION_S = DAMAGE_NUMBER_TUNING.fadeS;
-const RISE_SPEED_PX = DAMAGE_NUMBER_TUNING.risePxPerS;
-
-/** Font size for a displayed total: 25 -> ~1.21 rem, 100 -> ~1.83 rem, capped at 2.0 rem. */
-export function damageNumberFontRem(total: number): number {
-  const { baseRem, remPerDamage, maxRem } = DAMAGE_NUMBER_TUNING;
-  return Math.min(maxRem, baseRem + Math.max(0, total) * remPerDamage);
+export function damageNumberPunchScale(age: number, headshot: boolean): number {
+  const t = clamp01(age / PUNCH_S);
+  return 1 + (headshot ? .55 : .35) * (1 - t) ** 3;
 }
 
-/** Punch scale `elapsedS` after a spawn: ease-out 1.25 -> 1.0 over 80 ms. */
-export function damageNumberPunchScale(elapsedS: number): number {
-  const { punchStartScale, punchS } = DAMAGE_NUMBER_TUNING;
-  const t = clamp01(elapsedS / punchS);
-  const inv = 1 - t;
-  return punchStartScale + (1 - punchStartScale) * (1 - inv * inv);
+export function damageNumberOpacity(age: number): number {
+  const t = clamp01((LIFETIME_S - age) / FADE_S);
+  return t * t * (3 - 2 * t);
 }
 
-/** Opacity with `remainingS` left on the fade timer (power 1.4 ease-out). */
-export function damageNumberOpacity(remainingS: number): number {
-  return Math.pow(clamp01(remainingS / FADE_DURATION_S), 1.4);
-}
-
-export type DamageNumberSnapshot = Readonly<{
-  total: number;
-  isHeadshot: boolean;
-  timerS: number;
-  scale: number;
-  fontRem: number;
-  color: string;
-}>;
-
-function colorFor(entry: Pick<DamageEntry, "isHeadshot">): string {
-  return entry.isHeadshot ? DAMAGE_NUMBER_TUNING.headshotColor : DAMAGE_NUMBER_TUNING.bodyColor;
-}
-
-function shadowFor(entry: Pick<DamageEntry, "isHeadshot">): string {
-  return entry.isHeadshot
-    ? "0 0 12px rgba(255,200,60,0.6), 0 1px 6px rgba(0,0,0,0.9)"
-    : "0 1px 5px rgba(0,0,0,0.75)";
+export function damageNumberSize(damage: number, headshot: boolean): number {
+  return 19 + 8 * clamp01(damage / 100) + (headshot ? 5 : 0);
 }
 
 export class DamageNumbers {
-  private readonly root: HTMLDivElement;
+  private readonly root = document.createElement("div");
   private readonly entries: DamageEntry[] = [];
   private readonly freeEls: HTMLDivElement[] = [];
-  private readonly scratch = new Vector3();
+  private readonly projected = new Vector3();
 
   constructor(mountEl: HTMLElement) {
-    this.root = document.createElement("div");
-    Object.assign(this.root.style, {
-      position: "absolute",
-      inset: "0",
-      pointerEvents: "none",
-      zIndex: "25",
-      overflow: "hidden",
-    });
+    this.root.className = "hud-damage";
+    this.root.style.fontFamily = SANS_FONT;
+    this.root.style.fontSize = FONT_PX + "px";
+    this.root.setAttribute("aria-hidden", "true");
     mountEl.append(this.root);
   }
 
   prewarm(count = 1): void {
-    const targetCount = Math.max(0, Math.ceil(count));
-    while (this.freeEls.length < targetCount) {
+    while (this.freeEls.length < Math.min(count, MAX_NUMBERS)) {
       this.freeEls.push(document.createElement("div"));
     }
   }
 
-  /**
-   * Spawn a floating damage number at a 3D world position.
-   * @param worldPos  3D position (enemy hit point)
-   * @param camera    Main perspective camera (for projection)
-   * @param damage    Damage value to display
-   * @param isHeadshot True → gold colour + larger text; false → white
-   */
-  spawn(
-    worldPos: { x: number; y: number; z: number },
-    camera: PerspectiveCamera,
-    damage: number,
-    isHeadshot: boolean,
-  ): void {
-    // Project 3D position to NDC
-    const v = this.scratch.set(worldPos.x, worldPos.y, worldPos.z);
-    v.project(camera);
-
-    // NDC to screen percent
-    const screenX = (v.x * 0.5 + 0.5) * 100;
-    const screenY = (-v.y * 0.5 + 0.5) * 100;
-
-    // Cull if behind camera or out of view
-    if (v.z > 1 || screenX < -5 || screenX > 105 || screenY < -5 || screenY > 105) return;
-
-    // Keep the hit marker and the struck surface clear. Spread a burst
-    // across both sides of the reticle before opening another row.
-    const height = window.innerHeight;
-    const width = window.innerWidth;
-    const gap = Math.min(width * .23, Math.max(58, height * .11));
-    const centered = Math.abs(screenX - 50) * width / 100 < gap;
-    const side = gap * 100 / width;
-    let startX = centered ? 50 + side : screenX;
-    let startY = screenY * height / 100;
-    const occupied = (x: number) => this.entries.some(entry =>
-      entry.timerS > .14 && Math.abs(entry.startX - x) * width / 100 < 48
-      && Math.abs(entry.currentY - startY) < (isHeadshot || entry.isHeadshot ? 32 : 23));
-    // Fill downward on center hits to keep head-level labels legible.
-    const step = screenY > 65 ? -28 : 28;
-    while (startY > 38 && startY < height - 38 && occupied(startX)) {
-      if (centered && !occupied(50 - side)) {
-        startX = 50 - side;
-        break;
-      }
-      startY += step;
+  spawn(hit: DamageNumberHit, camera: PerspectiveCamera): void {
+    // Project once. Store viewport fractions so only the float animation
+    // and a viewport resize can move a number after the shot.
+    camera.updateMatrixWorld();
+    const p = this.projected.copy(hit.waist ?? hit.worldPos).project(camera);
+    if (hit.waist && p.y < -1 && Math.abs(p.z) <= 1) {
+      // At point-blank range only the upper body may be visible.
+      p.copy(hit.worldPos).project(camera);
+      if (Math.abs(p.y) <= 1) p.y = -1;
     }
+    if (!(Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)) <= 1)) return;
 
+    // At 1,200 RPM a full column of separate hits can obscure the next
+    // target. Pool only consecutive Bloodlust body hits on the same Raider.
+    let damage = hit.damage;
+    const burst = hit.rapidFire && !hit.isHeadshot;
+    const index = burst ? this.entries.findIndex(e => e.enemyId === hit.enemyId && e.age < .16) : -1;
+    const prior = this.entries[index];
+    if (prior?.burstDamage) {
+      this.entries.splice(index, 1);
+      damage += prior.burstDamage;
+      this.freeEls.push(prior.el);
+    }
+    if (this.entries.length === MAX_NUMBERS) this.recycleOldest();
     const el = this.freeEls.pop() ?? document.createElement("div");
-
-    Object.assign(el.style, {
-      position: "absolute",
-      left: `${startX.toFixed(1)}%`,
-      top: `${startY}px`,
-      fontFamily: SANS_FONT,
-      pointerEvents: "none",
-      userSelect: "none",
-      opacity: "1",
-      letterSpacing: "0.02em",
-      willChange: "transform, opacity",
-    });
-
+    el.className = hit.isHeadshot ? "headshot" : "";
+    const value = String(damage);
+    el.textContent = value;
+    el.hidden = true;
     this.root.append(el);
 
-    const entry: DamageEntry = {
-      el,
-      timerS: FADE_DURATION_S,
-      velY: RISE_SPEED_PX,
-      currentY: startY,
-      startX,
-      total: damage,
-      isHeadshot,
-      punchElapsedS: 0,
-      freshPunch: true,
-    };
-    this.entries.push(entry);
-    this.applyContent(entry);
+    const previous = this.entries.find(entry => entry.enemyId === hit.enemyId && entry.age < .32);
+    if (previous) previous.fanStart ??= previous.age;
+    const pierce = hit.pierceIndex ?? 0;
+    this.entries.unshift({
+      el, enemyId: hit.enemyId, headshot: hit.isHeadshot, size: damageNumberSize(damage, hit.isHeadshot),
+      burstDamage: burst ? damage : 0,
+      // Targets on a piercing ray project onto the same silhouette.
+      // Keep the first hit centered and alternate followers on either side.
+      pierceLane: pierce % 3 === 0 ? 0 : pierce % 3 === 1 ? -1 : 1,
+      originX: (1 + p.x) / 2, originY: (1 - p.y) / 2,
+      age: 0, fresh: true, digits: value.length,
+      side: previous ? -previous.side : -1, fanStart: previous ? 0 : null,
+      x: 0, y: 0, halfWidth: 0, halfHeight: 0,
+    });
   }
 
-  /** Called every frame from bootstrap step(). */
-  update(deltaSeconds: number): void {
-    const dt = Math.max(0, deltaSeconds);
-    for (let i = this.entries.length - 1; i >= 0; i--) {
-      const entry = this.entries[i]!;
-      entry.timerS -= dt;
-
-      if (entry.timerS <= 0) {
-        entry.el.remove();
-        this.freeEls.push(entry.el);
-        const lastIndex = this.entries.length - 1;
-        if (i !== lastIndex) {
-          this.entries[i] = this.entries[lastIndex]!;
-        }
-        this.entries.pop();
-        continue;
-      }
-
-      // Rise
-      entry.currentY -= entry.velY * dt;
-
-      // The frame that spawned shows the full punch.
-      if (entry.freshPunch) {
-        entry.freshPunch = false;
-      } else if (entry.punchElapsedS < DAMAGE_NUMBER_TUNING.punchS) {
-        entry.punchElapsedS += dt;
-      }
-
-      entry.el.style.top = `${((entry.currentY / window.innerHeight) * 100).toFixed(1)}%`;
-      entry.el.style.opacity = damageNumberOpacity(entry.timerS).toFixed(3);
-      entry.el.style.transform = this.transformFor(entry);
+  update(dt: number): void {
+    for (const entry of this.entries) {
+      // The feedback queue drains before update. Show the full impact first.
+      if (!entry.fresh) entry.age += Math.max(0, dt);
+      entry.fresh = false;
+    }
+    while (this.entries.length && this.entries[this.entries.length - 1]!.age >= LIFETIME_S) {
+      this.recycleOldest();
     }
   }
 
-  /** Live numbers, for tests and debug readouts. */
-  getSnapshot(): DamageNumberSnapshot[] {
-    return this.entries.map((entry) => ({
-      total: entry.total,
-      isHeadshot: entry.isHeadshot,
-      timerS: entry.timerS,
-      scale: damageNumberPunchScale(entry.punchElapsedS),
-      fontRem: damageNumberFontRem(entry.total),
-      color: colorFor(entry),
-    }));
+  readonly overlaps = (x: number, y: number, halfWidth: number, halfHeight: number): boolean => {
+    for (const entry of this.entries) {
+      if (entry.el.hidden || entry.age > LIFETIME_S - .12) continue;
+      if (Math.abs(entry.x - x) < entry.halfWidth + halfWidth
+        && Math.abs(entry.y - y) < entry.halfHeight + halfHeight) return true;
+    }
+    return false;
+  };
+
+  render(width: number, height: number, reducedMotion: boolean): void {
+    if (!this.entries.length) return;
+    const uiScale = clamp(Math.min(width / 1100, height / 840), .66, 1.2);
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i]!;
+      const { age, el, headshot } = entry;
+      const ink = entry.size * uiScale * (reducedMotion ? 1 : damageNumberPunchScale(age, headshot));
+      entry.halfWidth = ink * .36 * entry.digits;
+      entry.halfHeight = ink * .4;
+      const waistX = entry.originX * width;
+      const waistY = entry.originY * height;
+      const t = reducedMotion ? 0 : age / LIFETIME_S;
+      const spread = reducedMotion || headshot || entry.fanStart === null
+        ? 0 : 1 - (1 - clamp01((age - entry.fanStart) / PUNCH_S)) ** 2;
+      // A gentle arc keeps isolated hits close. Only a burst opens the fan.
+      // Open a wider gap for a fast burst before older rows spill below the target.
+      const sway = entry.pierceLane * 100 + entry.side * (spread * 21 + 6 * Math.sin(Math.PI * t));
+      entry.x = clamp(waistX + sway * uiScale, entry.halfWidth, width - entry.halfWidth);
+      if (entry.drop === undefined) {
+        el.hidden = false;
+        const marker = headshot ? 20 : 12;
+        const clearance = marker + entry.halfHeight;
+        const nearMarker = Math.abs(waistX - width / 2) < entry.halfWidth + marker
+          && Math.abs(waistY - height / 2) < clearance;
+        entry.drop = nearMarker ? (height / 2 + clearance - waistY) / uiScale : 0;
+      }
+      const drift = 24 * t * (2 - t);
+      entry.y = Math.min(height - entry.halfHeight - 3, waistY + (entry.drop + drift) * uiScale);
+
+      // The new hit owns the waist. Push older hits toward the feet.
+      for (let j = 0; j < i; j++) {
+        const newer = this.entries[j]!;
+        if (newer.el.hidden || Math.abs(entry.x - newer.x) >= entry.halfWidth + newer.halfWidth) continue;
+        const row = entry.halfHeight + newer.halfHeight + 2;
+        if (Math.abs(entry.y - newer.y) < row) {
+          entry.drop += (newer.y - entry.y + row) / uiScale;
+          entry.y = newer.y + row;
+        }
+      }
+      el.style.transform = `translate3d(${entry.x}px,${entry.y}px,0) translate(-50%,-50%) scale(${ink / FONT_PX})`;
+      el.style.opacity = String(damageNumberOpacity(age));
+    }
+  }
+
+  private recycleOldest(): void {
+    const { el } = this.entries.pop()!;
+    el.remove();
+    this.freeEls.push(el);
   }
 
   clear(): void {
-    while (this.entries.length > 0) {
-      const entry = this.entries.pop()!;
-      entry.el.remove();
-      this.freeEls.push(entry.el);
-    }
+    while (this.entries.length) this.recycleOldest();
   }
 
   dispose(): void {
-    for (const entry of this.entries) {
-      entry.el.remove();
-    }
-    this.entries.length = 0;
-    for (const el of this.freeEls) {
-      el.remove();
-    }
+    this.clear();
     this.freeEls.length = 0;
     this.root.remove();
-  }
-
-  private applyContent(entry: DamageEntry): void {
-    Object.assign(entry.el.style, {
-      fontSize: `${damageNumberFontRem(entry.total).toFixed(2)}rem`,
-      fontWeight: entry.isHeadshot ? "800" : "700",
-      color: colorFor(entry),
-      textShadow: shadowFor(entry),
-      opacity: "1",
-      transform: this.transformFor(entry),
-    });
-    entry.el.textContent = String(entry.total);
-  }
-
-  private transformFor(entry: DamageEntry): string {
-    return `translate(-50%, -50%) scale(${damageNumberPunchScale(entry.punchElapsedS).toFixed(3)})`;
   }
 }

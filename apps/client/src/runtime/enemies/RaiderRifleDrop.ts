@@ -2,7 +2,7 @@ import { MathUtils, Matrix4, Quaternion, Vector3, type Object3D } from "three";
 import { type FallGround, STEP, link } from "./RaiderRagdoll";
 
 const GRAVITY = 9.81;
-const EDGE_RADIUS = .082;
+const EDGE_RADIUS = .086;
 const SIDE_RADIUS = .036;
 const RECEIVER = new Vector3(-.52, -.05, .008);
 const GRIP_TICKS = 7;
@@ -47,6 +47,7 @@ export class RaiderRifleDrop {
   private readonly trigger = new Vector3(-.771, -.125, .045);
   private readonly dip = new Quaternion();
   private readonly recoil: number;
+  private readonly grip = new Vector3();
   private readonly probe = new Vector3();
   private readonly axis = new Vector3();
   private readonly delta = new Vector3();
@@ -160,11 +161,17 @@ export class RaiderRifleDrop {
     // shoulder. Carry that last swing through release, clear of the hood.
     const swing = MathUtils.smoothstep(this.velocity.dot(barrel), 1.6, 2.8);
     drift.addScaledVector(this.velocity, .19 * swing);
-    drift.y -= 1.7 * swing;
+    // Even from a standstill a forward collapse sweeps the grip down.
+    // The stock otherwise rides above the falling shoulder until impact.
+    const forward = MathUtils.smoothstep(barrel.dot(this.fallDirection), .3, .75);
+    // The grip loses support when a standing knee buckles. The rifle
+    // carries on past the curling elbow instead of riding along the sleeve.
+    const pitch = forward * (1 - MathUtils.smoothstep(this.velocity.length(), .5, 2.15));
+    drift.addScaledVector(this.fallDirection, pitch * 1.05);
+    drift.y -= 1.7 * Math.max(swing, .8 * forward);
     // A forward fall across the stock sweeps the barrel across the body.
     // Preserve the original lateral impulse on a pass parallel to the bore.
-    const sweep = MathUtils.smoothstep(barrel.dot(this.fallDirection), .3, .75)
-      * MathUtils.smoothstep(-right.dot(this.fallDirection), .05, .45);
+    const sweep = forward * MathUtils.smoothstep(-right.dot(this.fallDirection), .05, .45);
     // Set angular momentum toward a first contact on the sight. The final
     // roll and skid depend on the measured spin and the actual surface.
     const height = Math.max(.3, center.y - this.ground.floor(center));
@@ -188,7 +195,7 @@ export class RaiderRifleDrop {
 
   /** Project one anatomical sphere out of the stock-to-sight capsule.
    * Move all contacts together to prevent adding a false angular impulse. */
-  private avoid(center: Vector3, radius: number): void {
+  private avoid(center: Vector3, radius: number, grip?: Vector3): void {
     const [stock, sight, magazine] = this.points;
     const local = this.y.subVectors(center, this.travel);
     this.axis.subVectors(sight!.p, stock!.p);
@@ -197,6 +204,10 @@ export class RaiderRifleDrop {
     this.delta.copy(stock!.p).addScaledVector(this.axis, t).sub(local);
     this.axis.subVectors(magazine!.p, local);
     if (this.axis.lengthSq() < this.delta.lengthSq()) this.delta.copy(this.axis);
+    if (grip) {
+      this.axis.subVectors(grip, local);
+      if (this.axis.lengthSq() < this.delta.lengthSq()) this.delta.copy(this.axis);
+    }
     const combined = radius + .083;
     if (this.delta.lengthSq() >= combined * combined) return;
     // Opposing normals can trap the rifle between the boots. Bias grounded
@@ -224,9 +235,12 @@ export class RaiderRifleDrop {
       this.avoid(this.probe.lerpVectors(shoulder, elbow, .5), .125);
       this.avoid(this.probe.lerpVectors(elbow, hand, .5), .082);
     }
+    // A bent knee can catch the pistol grip below the receiver, in the
+    // gap between the stock and magazine contacts.
+    const grip = this.grip.lerpVectors(this.points[0]!.p, this.points[2]!.p, .6);
     for (const { hip, knee, foot } of body.legs) {
       this.avoid(this.probe.lerpVectors(hip, knee, .5), .135);
-      this.avoid(knee, .13);
+      this.avoid(knee, .13, grip);
       this.avoid(this.probe.lerpVectors(knee, foot, .5), .123);
       this.avoid(foot, .26);
     }
@@ -237,6 +251,26 @@ export class RaiderRifleDrop {
     for (const { p, prev } of this.points) {
       p.add(this.travel);
       prev.addScaledVector(this.travel, .985);
+    }
+  }
+
+  private slideAlongWall(hit: Vector3, normal: Vector3, depth: number, velocity: Vector3, incoming: number): void {
+    const [stock, sight] = this.points;
+    const barrel = this.axis.subVectors(sight!.p, stock!.p);
+    if (Math.abs(normal.y) >= .1 || Math.abs(barrel.dot(normal)) >= .4) return;
+    // A glancing muzzle strike arrests the turn into the wall. Scale the
+    // correction by distance from the sight so the rifle can still roll.
+    const deflect = hit === sight!.p && incoming < -.008;
+    const yaw = this.delta.subVectors(sight!.prev, stock!.prev).sub(barrel).dot(normal);
+    const along = barrel.setY(0).addScaledVector(normal, -barrel.dot(normal)).normalize();
+    const slide = deflect ? MathUtils.clamp(-velocity.dot(along) - .75 * incoming, 0, -incoming) : 0;
+    // Redirect the part of the body's push that the wall just cancelled.
+    // Move both samples equally so a pinned knee cannot keep adding speed.
+    const blocked = MathUtils.clamp(-this.travel.dot(normal), 0, depth);
+    for (const point of this.points) {
+      if (deflect) point.prev.addScaledVector(normal, (CONTACTS[1].x - point.local.x) * yaw * 1.3);
+      point.p.addScaledVector(along, blocked);
+      point.prev.addScaledVector(along, blocked - slide);
     }
   }
 
@@ -275,6 +309,7 @@ export class RaiderRifleDrop {
             if (point.p !== p) point.p.addScaledVector(this.y, depth);
             point.prev.addScaledVector(this.y, depth + 1.1 * incoming);
           }
+          if (body) this.slideAlongWall(p, this.y, depth, this.x, incoming);
           continue;
         }
         if (incoming < -.01) impact = true;

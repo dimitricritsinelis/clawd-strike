@@ -57,6 +57,7 @@ class Spring {
  */
 export type Ak47MotionShot = {
   isFirstShot?: boolean;
+  recoilScale?: number;
   /** 0-based index within the held burst. */
   burstIndex?: number;
   /** Shots fired in this frame; each one's impulse is divided by this. */
@@ -95,6 +96,7 @@ export class Ak47Motion {
   private clockS = 0;
   private sinceShotS = Number.POSITIVE_INFINITY;
   private burst = 0;
+  private recoilScale = 1;
 
   constructor(private readonly tuning: Ak47MotionTuning = ak47FeelTuning.motion) {}
 
@@ -103,7 +105,9 @@ export class Ak47Motion {
     const first = event.isFirstShot ?? this.sinceShotS >= t.firstShotResetS;
     this.burst = event.burstIndex !== undefined ? event.burstIndex + 1 : first ? 1 : this.burst + 1;
     this.sinceShotS = 0;
+    this.recoilScale = event.recoilScale ?? 1;
     const k = (first ? t.firstShotScale : t.followShotScale)
+      * this.recoilScale
       * this.rng.range(1 - t.scaleJitter, 1 + t.scaleJitter)
       / Math.max(1, event.shotsThisFrame ?? 1);
     this.back.value = Math.min(t.backValueCap, this.back.value + t.backValue * k);
@@ -162,7 +166,7 @@ export class Ak47Motion {
     this.roll.step(0, kick.rollSpring.frequency, kick.rollSpring.damping, dt);
     this.side.step(0, kick.sideSpring.frequency, kick.sideSpring.damping, dt);
 
-    const held = this.sinceShotS < sustain.holdS ? Math.min(1, this.burst / sustain.rampShots) : 0;
+    const held = this.sinceShotS < sustain.holdS ? this.recoilScale * Math.min(1, this.burst / sustain.rampShots) : 0;
     const wander = Math.PI * 2 * this.clockS;
     this.sustainBack.step(sustain.back * held, sustain.digSpring.frequency, sustain.digSpring.damping, dt);
     this.sustainPitch.step(sustain.pitch * held, sustain.digSpring.frequency, sustain.digSpring.damping, dt);
@@ -228,6 +232,7 @@ export class Ak47Motion {
     this.rng.reset();
     this.breathPhase = this.stepPhase = this.stepCorrection = this.footstepIntervalS = this.clockS = this.burst = 0;
     this.sinceShotS = Number.POSITIVE_INFINITY;
+    this.recoilScale = 1;
     Object.assign(this.pose, { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 });
   }
 }

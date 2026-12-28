@@ -2,7 +2,11 @@ import { BUFF_DEFINITIONS, BUFF_TYPES, type BuffType } from "../buffs/BuffTypes"
 import type { ActiveBuffSnapshot } from "../buffs/BuffManager";
 import type { BuffOrb } from "../buffs/BuffOrb";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
+import { clamp01 } from "../utils/math";
 import { createBuffDisplayCopy } from "./BuffDisplayCopy";
+
+// Match the typical width in pixels. Avoid writing subpixel changes at 60+ Hz.
+const BAR_STEPS = 160;
 
 export function getDisplayedBuffTypes(buffs: readonly ActiveBuffSnapshot[]): BuffType[] {
   return BUFF_TYPES.filter(type => buffs.some(buff => buff.type === type));
@@ -16,6 +20,24 @@ export function shieldLabel(remaining: number, capacity: number): string {
   return `${Math.max(0, Math.ceil(remaining))} / ${capacity} shield`;
 }
 
+function createEntry(type: BuffType, effect: string) {
+  const definition = BUFF_DEFINITIONS[type];
+  const el = document.createElement("div");
+  const notice = document.createElement("div");
+  notice.style.color = el.style.color = `rgb(${definition.vignetteColor})`;
+  notice.textContent = `${definition.name} Activated`;
+  el.style.order = String(BUFF_TYPES.indexOf(type));
+  const timer = document.createElement("span");
+  const detail = document.createElement("small");
+  const bar = document.createElement("i");
+  bar.setAttribute("aria-hidden", "true");
+  detail.textContent = effect;
+  el.append(definition.name, " ", timer, " ", detail, bar);
+  return { el, timer, detail, effect, bar, notice, durationS: 0, fill: -1, shine: 0 };
+}
+
+type CombatState = { rpm: number; rushS: number; steady: number; berserkerKills: number };
+
 export class BuffTextHud {
   private readonly root = document.createElement("div");
   private readonly announcements = document.createElement("div");
@@ -25,14 +47,13 @@ export class BuffTextHud {
   private focusS = 0;
   private gainS = 0;
   private readonly notices = new Map<BuffType, { el: HTMLDivElement; remainingS: number }>();
-  private readonly effects: Readonly<Record<BuffType, string>>;
   private readonly shieldCapacity: number;
-  private readonly entries = new Map<BuffType, {
-    el: HTMLDivElement; timer: HTMLSpanElement; detail: HTMLElement;
-  }>();
+  private readonly entries = new Map<BuffType, ReturnType<typeof createEntry>>();
+  private visibleTypes: BuffType[] = [];
 
-  constructor(private readonly mountEl: HTMLElement, tuning: GameplayTuning) {
-    this.effects = createBuffDisplayCopy(tuning).compactEffects;
+  constructor(private readonly mountEl: HTMLElement, private readonly tuning: GameplayTuning) {
+    const effects = createBuffDisplayCopy(tuning).compactEffects;
+    for (const type of BUFF_TYPES) this.entries.set(type, createEntry(type, effects[type]));
     this.shieldCapacity = tuning.buffs.shieldHealth;
     this.root.className = "hud-buff-captions";
     this.announcements.className = "combat-hud hud-buff-notices";
@@ -61,14 +82,17 @@ export class BuffTextHud {
     this.target.style.top = Math.min(82, Math.max(57, topPct)).toFixed(1) + "%";
   }
 
-  announce(type: BuffType): void {
+  announce(type: BuffType, bonus = false): void {
     // Two quick pickups stay legible together. Keep the sight line clear on larger stacks.
     this.removeNotice(type);
     if (this.notices.size >= 2) this.removeNotice(this.notices.keys().next().value!);
-    const el = document.createElement("div");
-    const definition = BUFF_DEFINITIONS[type];
-    el.style.color = `rgb(${definition.vignetteColor})`;
-    el.textContent = `${definition.name} Activated`;
+    const entry = this.entries.get(type)!;
+    entry.durationS = 0;
+    entry.shine = 0;
+    entry.bar.classList.remove("refill");
+    const el = entry.notice;
+    el.textContent = bonus ? `Bonus · ${BUFF_DEFINITIONS[type].name}` : `${BUFF_DEFINITIONS[type].name} Activated`;
+    el.style.opacity = "";
     this.announcements.append(el);
     this.notices.set(type, { el, remainingS: 1.65 });
   }
@@ -78,7 +102,31 @@ export class BuffTextHud {
     this.notices.delete(type);
   }
 
-  update(buffs: readonly ActiveBuffSnapshot[], shield: number, dt: number, extension = 0): void {
+  private syncCaptions(buffs: readonly ActiveBuffSnapshot[]): void {
+    if (buffs.length === this.visibleTypes.length && buffs.every(buff => this.visibleTypes.includes(buff.type))) return;
+    const types = getDisplayedBuffTypes(buffs);
+    if (types.length !== this.visibleTypes.length) {
+      this.mountEl.style.setProperty("--buff-count", String(types.length));
+    }
+    for (const type of this.visibleTypes) {
+      if (!types.includes(type)) {
+        const entry = this.entries.get(type)!;
+        entry.el.remove();
+        entry.durationS = 0;
+        if (type === "berserker") {
+          this.gain.remove();
+          this.gainS = 0;
+        }
+      }
+    }
+    for (const type of types) {
+      const entry = this.entries.get(type)!;
+      if (!entry.el.parentNode) this.root.append(entry.el);
+    }
+    this.visibleTypes = types;
+  }
+
+  update(buffs: readonly ActiveBuffSnapshot[], shield: number, dt: number, extension = 0, state?: CombatState): void {
     for (const [type, notice] of this.notices) {
       notice.remainingS -= dt;
       if (notice.remainingS <= 0 || !buffs.some(buff => buff.type === type)) {
@@ -87,32 +135,30 @@ export class BuffTextHud {
         notice.el.style.opacity = String(notice.remainingS / 0.35);
       }
     }
-    if (!buffs.length && !this.entries.size) return;
+    if (!buffs.length && !this.visibleTypes.length) return;
     this.gainS = Math.max(0, this.gainS - dt);
     if (this.gainS === 0 && this.gain.parentElement) this.gain.remove();
-    const types = getDisplayedBuffTypes(buffs);
-    if (types.length !== this.entries.size) this.mountEl.style.setProperty("--buff-count", String(types.length));
-    for (const [type, { el }] of this.entries) {
-      if (!types.includes(type)) {
-        el.remove();
-        this.entries.delete(type);
+    this.syncCaptions(buffs);
+    for (const buff of buffs) {
+      const type = buff.type;
+      const entry = this.entries.get(type)!;
+      // The existing fill is authoritative. Highlight the newly earned time
+      // on each extended clock, never on Iron Skin's separate shield meter.
+      if (extension > 0 && !buff.persistent && entry.durationS > 0) entry.shine = .4;
+      if (entry.shine > 0) {
+        entry.shine = Math.max(0, entry.shine - dt);
+        entry.bar.classList.toggle("refill", entry.shine > 0);
+        entry.bar.style.setProperty("--refill", (entry.shine / .4).toFixed(2));
       }
-    }
-    for (const type of types) {
-      const buff = buffs.find(item => item.type === type)!;
-      let entry = this.entries.get(type);
-      if (!entry) {
-        const definition = BUFF_DEFINITIONS[type];
-        const el = document.createElement("div");
-        el.style.color = `rgb(${definition.vignetteColor})`;
-        el.style.order = String(BUFF_TYPES.indexOf(type));
-        const timer = document.createElement("span");
-        const detail = document.createElement("small");
-        detail.textContent = this.effects[type];
-        el.append(definition.name, " ", timer, " ", detail);
-        this.root.append(el);
-        entry = { el, timer, detail };
-        this.entries.set(type, entry);
+      if (type === "god_mode") entry.el.classList.toggle("ending", buff.remainingS <= 1);
+      // A Berserker extension can exceed the original timer. Keep draining
+      // from that high point even while the counter exceeds the base duration.
+      entry.durationS = Math.max(entry.durationS, buff.durationS, buff.remainingS);
+      const fraction = buff.persistent ? shield / this.shieldCapacity : buff.remainingS / entry.durationS;
+      const fill = Math.round(BAR_STEPS * clamp01(fraction));
+      if (entry.fill !== fill) {
+        entry.fill = fill;
+        entry.bar.style.transform = `scaleX(${fill / BAR_STEPS})`;
       }
       const time = buffTimeLabel(buff);
       if (entry.timer.textContent !== time) entry.timer.textContent = time;
@@ -127,10 +173,23 @@ export class BuffTextHud {
           this.gain.style.setProperty("--lift", `${((.85 - this.gainS) * 12).toFixed(1)}px`);
         }
       }
-      if (type === "health_boost") {
-        const points = shieldLabel(shield, this.shieldCapacity);
-        if (entry.detail.textContent !== points) entry.detail.textContent = points;
+      const tuning = this.tuning.buffs;
+      let detail = entry.effect;
+      if (type === "health_boost") detail = shieldLabel(shield, this.shieldCapacity);
+      if (state) {
+        if (type === "speed_boost" && state.rushS > 0) {
+          detail = `${tuning.rushKillMultiplier}× speed · ${(Math.ceil(state.rushS * 10) / 10).toFixed(1)}s`;
+        } else if (type === "rapid_fire") {
+          detail = `${Math.round(state.rpm)} RPM · +${Math.round(100 * (tuning.rapidReloadSpeedMultiplier - 1))}% reload`;
+        } else if (type === "unlimited_ammo" && state.steady > 0) {
+          detail = state.steady >= 1 ? "No spread or recoil" : `Steady aim · ${Math.floor(100 * state.steady)}%`;
+        } else if (type === "berserker") {
+          const progress = state.berserkerKills >= tuning.berserkerBonusKills
+            ? "Orb earned" : `Orb ${state.berserkerKills}/${tuning.berserkerBonusKills}`;
+          detail = `+${tuning.killExtensionS}s/kill · ${progress}`;
+        }
       }
+      if (entry.detail.textContent !== detail) entry.detail.textContent = detail;
     }
   }
 
@@ -142,7 +201,8 @@ export class BuffTextHud {
     this.announcements.replaceChildren();
     this.notices.clear();
     this.root.replaceChildren();
-    this.entries.clear();
+    for (const type of this.visibleTypes) this.entries.get(type)!.durationS = 0;
+    this.visibleTypes.length = 0;
   }
 
   dispose(): void {

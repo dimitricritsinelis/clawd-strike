@@ -91,7 +91,8 @@ export type ColliderShotHit = {
 export type BulletHoleManagerOptions = {
   /** Render roots of the static world (blockout, facades, props). */
   getSurfaceRoots?: () => readonly Object3D[];
-  onImpact?: (surface: ImpactSurface, position: Vec3Like) => void;
+  /** The visible contact and outward normal, reused after this call. */
+  onImpact?: (surface: ImpactSurface, position: Vec3Like, normal: Vec3Like) => void;
   reducedMotion?: Pick<MediaQueryList, "matches">;
 };
 
@@ -111,6 +112,22 @@ const _helper = new Vector3();
 const _basis = new Matrix4();
 const _tint = new Color();
 const _hit = createDecalSurfaceHit();
+const _foliage = createDecalSurfaceHit();
+const _ground = createDecalSurfaceHit();
+const DOWN = { x: 0, y: -1, z: 0 };
+
+// Sample a nearby landing plane once per shot, only for tumbling fragments.
+// A short ray also finds elevated paving and step treads without assuming y=0.
+function debrisFloor(surfaces: BulletDecalSurfaces): number {
+  if (_hit.normal.y > .96) return _hit.point.y;
+  if (_hit.impact === "metal" || _hit.impact === "brass" || _hit.impact === "soft") return -Infinity;
+  _helper.copy(_hit.point).addScaledVector(_hit.normal, .25);
+  if (surfaces.raycast(_helper, DOWN, .005, 1.7, _ground, false)
+    && _ground.normal.y > .96 && _ground.surface !== "water" && _ground.point.y <= _hit.point.y) {
+    return _ground.point.y;
+  }
+  return -Infinity;
+}
 
 /** Decal edge length for a uniform sample u in [0, 1). */
 export function resolveDecalSizeM(u: number): number {
@@ -183,14 +200,21 @@ varying vec3 vDecalBitangent;
 // Parallax occlusion mapping inside the decal's atlas cell: the crater walls
 // occlude its floor at grazing angles, so the hole has real depth.
 const FRAGMENT_PARALLAX = /* glsl */ `
-vec2 decalGradX = dFdx( vMapUv ) / decalGrid;
-vec2 decalGradY = dFdy( vMapUv ) / decalGrid;
-vec2 decalLocalUv = vMapUv;
-{
+vec2 dx = dFdx( vMapUv );
+vec2 dy = dFdy( vMapUv );
+// Screen footprint, independent of resolution. Below ~24 pixels across
+// the quad, gradually trade subpixel parallax for a legible chipped edge.
+float footprint = max( length(dx), length(dy) );
+float farMark = smoothstep(.035, .105, footprint);
+float detail = 1. - .30 * farMark;
+vec2 decalGradX = dx * detail / decalGrid;
+vec2 decalGradY = dy * detail / decalGrid;
+vec2 decalLocalUv = .5 + (vMapUv - .5) * detail;
+if (farMark < 1.) {
   vec3 viewTs = normalize( vDecalViewTangent );
   const int DECAL_STEPS = 14;
   float layer = 1.0 / float( DECAL_STEPS );
-  vec2 shift = viewTs.xy / max( viewTs.z, 0.3 ) * decalDepth * layer;
+  vec2 shift = viewTs.xy / max( viewTs.z, 0.3 ) * decalDepth * layer * (1. - farMark);
   float layerDepth = 0.0;
   float surfaceDepth = 1.0 - textureGrad( normalMap, ( clamp( decalLocalUv, 0.0, 1.0 ) + vDecalCell ) / decalGrid, decalGradX, decalGradY ).a;
   vec2 prevUv = decalLocalUv;
@@ -207,6 +231,17 @@ vec2 decalLocalUv = vMapUv;
   decalLocalUv = mix( decalLocalUv, prevUv, overshoot / max( overshoot + prevGap, 1e-4 ) );
 }
 vec2 decalUv = ( clamp( decalLocalUv, 0.004, 0.996 ) + vDecalCell ) / decalGrid;
+vec4 mark = textureGrad( map, decalUv, decalGradX, decalGradY );
+// Preserve the dark bore as mip filtering mixes it with the bright rim.
+// Keep the effect inside the tested footprint even on very narrow props.
+float radius = length(vMapUv - .5);
+float bore = farMark * (1. - smoothstep(.055, .16, radius));
+float lip = farMark * (1. - smoothstep(.015, .102, abs(radius - .16))) * mark.a;
+mark.rgb += vec3(.32, .28, .22) * lip;
+mark.rgb = mix(mark.rgb, vec3(.009, .007, .005), bore);
+mark.a = max(mark.a * (1. + farMark * .44), bore);
+mark.a = min(1., mark.a) * (1. - smoothstep(.37, .5, radius));
+diffuseColor *= mark;
 `;
 
 function patchDecalShader(shader: WebGLProgramParametersWithUniforms): void {
@@ -219,7 +254,7 @@ function patchDecalShader(shader: WebGLProgramParametersWithUniforms): void {
     .replace("#include <common>", `#include <common>\n${FRAGMENT_PARS}`)
     .replace(
       "#include <map_fragment>",
-      `${FRAGMENT_PARALLAX}\ndiffuseColor *= textureGrad( map, decalUv, decalGradX, decalGradY );`,
+      FRAGMENT_PARALLAX,
     )
     .replace(
       "#include <roughnessmap_fragment>",
@@ -274,7 +309,7 @@ export class BulletHoleManager {
     });
     material.name = "bullet-hole-decal";
     material.onBeforeCompile = patchDecalShader;
-    material.customProgramCacheKey = () => "bullet-hole-decal-v2";
+    material.customProgramCacheKey = () => "bullet-hole-decal-v3";
 
     const geometry = new PlaneGeometry(1, 1);
     this.cells = new InstancedBufferAttribute(new Float32Array(MAX_DECALS * 2), 2);
@@ -367,31 +402,35 @@ export class BulletHoleManager {
     maxDistance: number,
   ): void {
     const surfaces = this.resolveSurfaces();
+    this.lastDecal = { placement: "none", surface: null, objectName: null, scale: 0 };
     if (surfaces) {
       const far = colliderHit ? colliderHit.distance + SURFACE_BEHIND_COLLIDER_TOLERANCE_M : maxDistance;
-      if (surfaces.raycast(origin, direction, SURFACE_SEARCH_NEAR_M, far, _hit)) {
+      const struck = surfaces.raycast(origin, direction, SURFACE_SEARCH_NEAR_M, far, _hit);
+      // Non-blocking leaves may shed fragments on the way to the solid
+      // contact. They never move the tracer endpoint or detonate a round.
+      const openDistance = Math.min(struck ? _hit.distance : far, colliderHit?.distance ?? far);
+      if (!this.options.reducedMotion?.matches
+        && surfaces.raycastFoliage(origin, direction, SURFACE_SEARCH_NEAR_M, openDistance, _foliage)) {
+        this.impactParticle.emit(_foliage.point, _foliage.normal, "foliage", null, direction, -Infinity, _foliage.color);
+      }
+      if (struck) {
         if (_hit.surface === "water") {
-          this.lastDecal = { placement: "none", surface: null, objectName: null, scale: 0 };
           // The tolerance for recessed shop fronts must never create a
           // splash behind a gameplay blocker. Water leaves no permanent mark.
           if (colliderHit && _hit.distance > colliderHit.distance) this.impact(colliderHit.point, colliderHit.normal, "default");
           else this.impact(_hit.point, _hit.normal, "water", _hit.basin);
           return;
         }
-        const scale = this.placeDecal(
-          _hit.point,
-          _hit.normal,
-          _hit.surface,
-          resolveDecalTint(_hit.surface, _hit.color, _tint),
-          _hit.tangent,
-          surfaces,
-        );
-        this.lastDecal = { placement: "surface", surface: _hit.surface, objectName: _hit.objectName, scale };
-        this.impact(_hit.point, _hit.normal, _hit.surface === "masonry" ? "default" : _hit.surface);
+        if (!_hit.moving) {
+          const tint = resolveDecalTint(_hit.surface, _hit.color, _tint);
+          if (_hit.impact === "brass") tint.setRGB(1, .66, .24);
+          const scale = this.placeDecal(_hit.point, _hit.normal, _hit.surface, tint, _hit.tangent, surfaces, direction, _hit.impact);
+          if (scale) this.lastDecal = { placement: "surface", surface: _hit.surface, objectName: _hit.objectName, scale };
+        }
+        this.impact(_hit.point, _hit.normal, _hit.impact, null, direction, surfaces);
         return;
       }
       // Invisible blocker (clip box with no art near it): no hole in thin air.
-      this.lastDecal = { placement: "none", surface: null, objectName: null, scale: 0 };
       if (colliderHit) this.impact(colliderHit.point, colliderHit.normal, "default");
       return;
     }
@@ -415,9 +454,15 @@ export class BulletHoleManager {
     this.impact(hitPoint, hitNormal, options?.surface ?? "default");
   }
 
-  private impact(point: Vec3Like, normal: Vec3Like, surface: ImpactSurface, basin: typeof _hit.basin = null): void {
-    if (!this.options.reducedMotion?.matches) this.impactParticle.emit(point, normal, surface, basin);
-    this.options.onImpact?.(surface, point);
+  private impact(
+    point: Vec3Like, normal: Vec3Like, surface: ImpactSurface, basin: typeof _hit.basin = null,
+    direction?: Vec3Like, surfaces?: BulletDecalSurfaces,
+  ): void {
+    if (!this.options.reducedMotion?.matches) {
+      this.impactParticle.emit(point, normal, surface, basin, direction,
+        surfaces ? debrisFloor(surfaces) : -Infinity, surfaces ? _hit.color : undefined);
+    }
+    this.options.onImpact?.(surface, point, normal);
   }
 
   private placeDecal(
@@ -427,13 +472,23 @@ export class BulletHoleManager {
     tint: Color,
     grain: Vector3 | null,
     surfaces: BulletDecalSurfaces | null,
+    direction?: Vec3Like,
+    impact?: ImpactSurface,
   ): number {
-    if (!this.atlasReady) this.ensureAtlasSync();
+    // Queued instances become visible when the worker returns. Building
+    // the entire atlas a second time on the first shot would stall combat.
+    if (!this.atlasReady && !this.atlasWorker) this.ensureAtlasSync();
     _normal.copy(normal);
 
-    // Wood follows its grain (texture U) with a little jitter; other surfaces
-    // spin freely so repeated variants never line up.
-    if (surface === "wood" && grain && grain.lengthSq() > 0.5) {
+    const incidence = direction ? Math.abs(_normal.dot(direction)) : 1;
+    const glance = Math.max(0, 1 - incidence / .85);
+    let stretch = 1;
+    if (direction && glance > 0 && surface !== "glass" && surface !== "soft" && surface !== "wood") {
+      // The groove lengthens along the incoming path, never into the wall.
+      _tangent.copy(direction).projectOnPlane(_normal).normalize();
+      stretch += glance * glance * 1.65;
+    } else if (surface === "wood" && grain && grain.lengthSq() > 0.5) {
+      // Splinters always follow the grain, even on a glancing hit.
       _tangent.copy(grain);
       const jitter = (this.rng.next() - 0.5) * 0.24 + (this.rng.next() < 0.5 ? 0 : Math.PI);
       rotateAboutNormal(_tangent, _normal, jitter);
@@ -448,24 +503,27 @@ export class BulletHoleManager {
     let size = resolveDecalSizeM(this.rng.next()) * DECAL_CLASS_SIZE_SCALE[surface];
     let fit = 1;
     if (surfaces) {
-      const ring = size * 0.5 * SUPPORT_RING_FRACTION[surface];
-      fit = SUPPORT_SCALES[SUPPORT_SCALES.length - 1]!;
+      const ring = size * 0.5 * (impact === "ceramic" ? .68 : SUPPORT_RING_FRACTION[surface]);
+      _helper.copy(_tangent).multiplyScalar(stretch);
+      fit = 0;
       for (const scale of SUPPORT_SCALES) {
-        if (surfaces.ringIsSupported(point, _normal, _tangent, _bitangent, ring * scale, SUPPORT_PROBES)) {
+        if (surfaces.ringIsSupported(point, _normal, _helper, _bitangent, ring * scale, SUPPORT_PROBES)) {
           fit = scale;
           break;
         }
       }
+      if (!fit) return 0;
       size *= fit;
     }
 
     _position.copy(point).addScaledVector(_normal, DECAL_OFFSET_M);
-    _basis.makeBasis(_tangent, _bitangent, _normal).scale(_helper.set(size, size, size)).setPosition(_position);
+    _basis.makeBasis(_tangent, _bitangent, _normal).scale(_helper.set(size * stretch, size, size)).setPosition(_position);
 
     const index = this.nextIndex;
     this.mesh.setMatrixAt(index, _basis);
     this.mesh.setColorAt(index, tint);
-    this.cells.setXY(index, this.rng.int(0, BULLET_HOLE_ATLAS_VARIANTS), bulletHoleAtlasRow(surface));
+    const artwork = impact === "plaster" || impact === "ceramic" ? impact : surface;
+    this.cells.setXY(index, this.rng.int(0, BULLET_HOLE_ATLAS_VARIANTS), bulletHoleAtlasRow(artwork));
     this.mesh.instanceMatrix.needsUpdate = true;
     this.mesh.instanceColor!.needsUpdate = true;
     this.cells.needsUpdate = true;

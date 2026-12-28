@@ -2,14 +2,14 @@
   "name": "Skinned raider",
   "status": "Owner-approved HD Raider, optimized game export",
   "surface": {
-    "clipFrames": 573,
-    "masterTriangles": 79566,
+    "clipFrames": 634,
+    "masterTriangles": 79128,
     "retainedMidpoints": 8,
-    "fittedVertices": 7700
+    "fittedVertices": 7552
   },
   "maps": "8K cloth, leather, dedicated glove and mask panels filtered to 4096 color and tangent normal, 2048 surface response. Fixed 1K rifle with blue steel and oiled wood.",
   "source": "repo://assets/source/enemy-raider/build.py",
-  "sourceMd5": "063919363edb5444cf884e7419fdf632",
+  "sourceMd5": "544d1f3d81bfb4698b8487f763a27f4c",
   "license": "Existing project Tripo character; rifle derivative CC-BY-NC-4.0; new rig and motion Project-Original",
   "dependencies": [
     {
@@ -34,7 +34,7 @@
   "peakWeaponTriangles": 3800,
   "bones": 20,
   "heightM": 1.8,
-  "motion": "Pivoting lead and follow sidesteps, heel recovery, calibrated rifle and hand contact, suspended pack and thigh-mounted holster.",
+  "motion": "Separate patrol and combat walks, staggered sidesteps with a trailing toe push, running heel recovery and two-handed rifle contact.",
   "gripShapes": [
     "Release_L",
     "Release_R"
@@ -60,6 +60,7 @@
   "coordinates": "Blender +X forward, +Z up; glTF +X forward, +Y up. Foot plane at 0.",
   "animations": [
     "Idle",
+    "PatrolForward",
     "WalkForward",
     "RunForward",
     "WalkBackward",
@@ -72,7 +73,7 @@
   "files": [
     {
       "file": "raider.glb",
-      "md5": "bd2b59fca37fe3972945f03303ce64c2"
+      "md5": "164e44448a43c6f43b1b494ae353c8a3"
     }
   ]
 }

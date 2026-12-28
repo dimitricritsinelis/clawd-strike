@@ -1,6 +1,6 @@
 import {
   type SharedChampionControlMode,
-  SHARED_CHAMPION_SCORE_RULESET,
+  type SharedChampionScoreRuleset,
   type SharedChampion,
   type SharedChampionRunSummary,
 } from "../../apps/shared/highScore.js";
@@ -25,7 +25,7 @@ export type ChampionRow = {
   score: number;
   holder_name: string;
   holder_mode: SharedChampionControlMode;
-  ruleset: typeof SHARED_CHAMPION_SCORE_RULESET | null;
+  ruleset: SharedChampionScoreRuleset | null;
   balance_season: string | null;
   profile_id: GameplayProfileId | null;
   tuning_revision: string | null;
@@ -41,7 +41,7 @@ export type RunTokenRow = {
   player_name: string;
   control_mode: SharedChampionControlMode;
   map_id: string;
-  ruleset: typeof SHARED_CHAMPION_SCORE_RULESET | null;
+  ruleset: SharedChampionScoreRuleset | null;
   balance_season: string | null;
   profile_id: GameplayProfileId | null;
   tuning_revision: string | null;
@@ -57,7 +57,7 @@ export type RunRow = {
   player_name_key: string;
   control_mode: SharedChampionControlMode;
   map_id: string;
-  ruleset: typeof SHARED_CHAMPION_SCORE_RULESET;
+  ruleset: SharedChampionScoreRuleset;
   balance_season: string | null;
   profile_id: GameplayProfileId | null;
   tuning_revision: string | null;
@@ -124,7 +124,7 @@ export type SharedChampionRunTokenRecord = {
   playerName: string;
   controlMode: SharedChampionControlMode;
   mapId: string;
-  ruleset: typeof SHARED_CHAMPION_SCORE_RULESET | null;
+  ruleset: SharedChampionScoreRuleset | null;
   balanceSeason: string | null;
   profileId: GameplayProfileId | null;
   tuningRevision: string | null;

@@ -64,7 +64,7 @@ function installContactShade(root: Object3D, materials: MeshStandardMaterial[]):
 }
 
 /** Finishes the imported materials in place, preserving the glove's idle AO hook. */
-export function applyFirstPersonFinish(root: Object3D): void {
+export function applyFirstPersonFinish(root: Object3D) {
   const unique = new Set<MeshStandardMaterial>();
   let leather: MeshStandardMaterial | undefined;
   root.traverse(object => {
@@ -80,9 +80,11 @@ export function applyFirstPersonFinish(root: Object3D): void {
     }
   });
   const heldSurfaces: MeshStandardMaterial[] = [];
+  const clothing: MeshStandardMaterial[] = [];
   for (const material of unique) {
     const cloth = TEXTILES[material.name];
     if (cloth) {
+      clothing.push(material);
       material.roughness = material === leather ? .69 : cloth.roughness;
       material.normalScale.setScalar(cloth.normal);
       if (material instanceof MeshPhysicalMaterial && cloth.sheen !== undefined) {
@@ -107,8 +109,10 @@ export function applyFirstPersonFinish(root: Object3D): void {
       material.normalScale.setScalar(.94);
       heldSurfaces.push(material);
     } else if (material.name === "Waxed flax stitching" || material.name === "Olive topstitch thread") {
+      clothing.push(material);
       material.color.setHex(material.name === "Waxed flax stitching" ? 0x686b6d : 0x58636b);
     }
   }
   installContactShade(root, heldSurfaces);
+  return { heldSurfaces, clothing };
 }

@@ -12,7 +12,9 @@ import {
   type SharedChampion,
   SITEWIDE_CHAMPION_BOARD_KEY,
   parseStoredGameplayProfileIdentity,
+  LEGACY_FIXED_WAVE_RULESET,
   SHARED_CHAMPION_SCORE_RULESET,
+  deriveStoredBoardKey,
   deriveSharedChampionBoardKey,
   createSharedChampion,
   type SharedChampionControlMode,
@@ -52,28 +54,15 @@ function warnMalformedChampionRow(context: string, holderName: string): void {
   console.warn(`[shared-champion] ignoring malformed champion row from ${context}: ${JSON.stringify(holderName)}`);
 }
 
-// The released v1 format also occurs on unexpired tokens and in audit history.
+// Revision-specific boards exist only in the archived fixed-wave competition.
 function revisionBoardKey(identity: GameplayProfileIdentity): string {
   return [
     "profile-v1",
-    SHARED_CHAMPION_SCORE_RULESET,
+    LEGACY_FIXED_WAVE_RULESET,
     identity.balanceSeason,
     identity.profileId,
     identity.tuningRevision,
   ].map(encodeURIComponent).join(":");
-}
-
-function matchesStoredBoard(key: string | null, identity: GameplayProfileIdentity): boolean {
-  return key === deriveSharedChampionBoardKey(identity) || key === revisionBoardKey(identity);
-}
-
-/** Carry the last published competition forward, leaving retired boards archived. */
-export function releasedChampionKey(identity: GameplayProfileIdentity): string | null {
-  if (identity.balanceSeason !== "preseason-2026-08") return null;
-  return revisionBoardKey({
-    ...identity,
-    tuningRevision: `${identity.profileId}-baseline-ae7e6e5c23ae-r8`,
-  });
 }
 
 export function mapRowToChampion(row: ChampionRow, context: string): SharedChampion | null {
@@ -99,7 +88,7 @@ export function mapRowToChampion(row: ChampionRow, context: string): SharedChamp
     identity === null
     || row.ruleset !== SHARED_CHAMPION_SCORE_RULESET
     || !isGameplayProfileCompatibleWithControlMode(identity, row.holder_mode)
-    || !matchesStoredBoard(row.board_key, identity)
+    || row.board_key !== deriveSharedChampionBoardKey(identity)
   )) {
     return null;
   }
@@ -114,20 +103,15 @@ export function mapRowToChampion(row: ChampionRow, context: string): SharedChamp
 }
 
 export function mapRunTokenRow(row: RunTokenRow): SharedChampionRunTokenRecord {
-  const identity = parseStoredGameplayProfileIdentity({
-    profileId: row.profile_id,
-    tuningRevision: row.tuning_revision,
-    balanceSeason: row.balance_season,
-  });
   return {
     runId: row.run_id,
     playerName: row.player_name,
     controlMode: row.control_mode,
     mapId: row.map_id,
-    ruleset: row.ruleset === SHARED_CHAMPION_SCORE_RULESET ? row.ruleset : null,
-    balanceSeason: identity?.balanceSeason ?? null,
-    profileId: identity?.profileId ?? null,
-    tuningRevision: identity?.tuningRevision ?? null,
+    ruleset: row.ruleset,
+    balanceSeason: row.balance_season,
+    profileId: row.profile_id,
+    tuningRevision: row.tuning_revision,
     boardKey: row.board_key,
     issuedAt: row.issued_at.toISOString(),
     expiresAt: row.expires_at.toISOString(),
@@ -218,14 +202,22 @@ export function normalizeRunTokenInput(input: {
   };
 }
 
-export function getSharedChampionRunTokenProfileIdentity(
+function getStoredRunTokenProfileIdentity(
   record: SharedChampionRunTokenRecord,
 ): GameplayProfileIdentity | null {
   const identity = parseStoredGameplayProfileIdentity(record);
-  if (!identity) return null;
-  if (record.ruleset !== SHARED_CHAMPION_SCORE_RULESET) return null;
-  if (!matchesStoredBoard(record.boardKey, identity)) return null;
-  return identity;
+  if (!identity || !record.ruleset) return null;
+  if (record.ruleset === LEGACY_FIXED_WAVE_RULESET && record.boardKey === revisionBoardKey(identity)) {
+    return identity;
+  }
+  return record.boardKey === deriveStoredBoardKey(identity, record.ruleset) ? identity : null;
+}
+
+/** Archived tokens can restore history but cannot submit to the current board. */
+export function getSharedChampionRunTokenProfileIdentity(
+  record: SharedChampionRunTokenRecord,
+): GameplayProfileIdentity | null {
+  return record.ruleset === SHARED_CHAMPION_SCORE_RULESET ? getStoredRunTokenProfileIdentity(record) : null;
 }
 
 export function normalizeRunRecord(input: {
@@ -239,13 +231,12 @@ export function normalizeRunRecord(input: {
   buildId?: string | null;
   createdAt?: Date;
 }): SharedChampionRunRecord {
-  const profileIdentity = getSharedChampionRunTokenProfileIdentity(input.tokenRecord);
-  const hasAnyProfileMetadata = input.tokenRecord.profileId !== null
-    || input.tokenRecord.tuningRevision !== null
-    || input.tokenRecord.balanceSeason !== null
-    || input.tokenRecord.boardKey !== null
-    || input.tokenRecord.ruleset !== null;
-  if (hasAnyProfileMetadata && profileIdentity === null) {
+  const token = input.tokenRecord;
+  const profileIdentity = getStoredRunTokenProfileIdentity(token);
+  const ruleset = token.ruleset ?? LEGACY_FIXED_WAVE_RULESET;
+  const unprofiled = token.profileId === null && token.tuningRevision === null
+    && token.balanceSeason === null && token.boardKey === null && token.ruleset === null;
+  if (!unprofiled && !profileIdentity) {
     throw new Error("Invalid shared champion run token profile identity.");
   }
   const derived = deriveRunFields({
@@ -256,6 +247,7 @@ export function normalizeRunRecord(input: {
     elapsedMs: input.elapsedMs,
     buildId: input.buildId ?? resolveBuildId(),
     profileIdentity,
+    ruleset,
   });
   const endedAt = input.tokenRecord.claimedAt
     ? new Date(input.tokenRecord.claimedAt)

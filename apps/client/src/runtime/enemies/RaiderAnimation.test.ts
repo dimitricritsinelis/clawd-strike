@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  AnimationClip, Bone, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, Ray, Skeleton,
+  AnimationClip, Bone, Box3, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, Ray, Skeleton,
   SkinnedMesh, Texture, Uint16BufferAttribute, Vector3, type Object3D,
 } from "three";
 import { WorldColliders } from "../sim/collision/WorldColliders";
@@ -44,7 +44,7 @@ test("raider direction follows movement relative to aim, including diagonal stri
       assert.ok(Math.abs(motion.forward - forward!) < 1e-10);
       assert.ok(Math.abs(motion.right - right!) < 1e-10);
       assert.ok(Math.abs(motion.phase * (forward! > 0 ? 1.35 : 1.1) * motion.forwardWeight - .11 * Math.abs(forward!)) < 1e-10);
-      assert.ok(Math.abs(motion.phase * .6 * motion.sideWeight - .11 * Math.abs(right!)) < 1e-10);
+      assert.ok(Math.abs(motion.phase * .72 * motion.sideWeight - .11 * Math.abs(right!)) < 1e-10);
     }
   }
 });
@@ -81,7 +81,7 @@ test("raider stride grows with speed while full-speed cadence stays natural", ()
         cycles += (motion.phase - previousPhase + 1) % 1;
       }
       const cadence = cycles / 2;
-      if (speed === 1.1) assert.ok(Math.abs(speed / cadence - (forward! > 0 ? 1.35 : forward! < 0 ? 1.1 : .6)) < 1e-10);
+      if (speed === 1.1) assert.ok(Math.abs(speed / cadence - (forward! > 0 ? 1.35 : forward! < 0 ? 1.1 : .72)) < 1e-10);
       strides.push(speed / cadence);
       if (speed === 3) assert.ok(Math.abs(cadence - maxCadence!) < 1e-10);
     }
@@ -163,7 +163,7 @@ function buildTestRaider(): { model: Group; chest: Bone; head: Bone } {
   return { model, chest, head };
 }
 
-const CLIP_NAMES = ["Idle", ...["Walk", "Run"].flatMap((gait) =>
+const CLIP_NAMES = ["Idle", "PatrolForward", ...["Walk", "Run"].flatMap((gait) =>
   ["Forward", "Backward", "Left", "Right"].map((direction) => gait + direction))];
 
 function worldUp(object: Object3D): Vector3 {
@@ -455,10 +455,7 @@ test("raider death freezes live sampling and the headshot impulse follows the sh
   animation.die(frame.leanAxisX, frame.leanAxisZ, true);
   assert.equal(animation.isFrozen(), true);
   assert.equal(shadow.visible, false, "the shadow must not tip up with the falling body");
-  const snapped = worldUp(head);
-  assert.equal(HEADSHOT_HEAD_SNAP_RAD, 6 * Math.PI / 180);
-  assert.ok(Math.abs(snapped.angleTo(headUp) - HEADSHOT_HEAD_SNAP_RAD) < 1e-6);
-  assert.ok(snapped.z > headUp.z, "the head is thrown back along the shot");
+  assert.ok(worldUp(head).angleTo(headUp) < 1e-6, "the killing frame keeps the live head pose");
   const chestPose = chest.quaternion.clone();
   animation.hit(frame.leanAxisX, frame.leanAxisZ, 1);
   animation.update(new Vector3(0, 0, -.05), 0, 1 / 60, true);
@@ -470,6 +467,19 @@ test("raider death freezes live sampling and the headshot impulse follows the sh
   const pelvis = model.getObjectByName("Pelvis")!;
   const kneeBefore = shin.quaternion.clone();
   const hipBefore = pelvis.position.y;
+  assert.equal(HEADSHOT_HEAD_SNAP_RAD, 6 * Math.PI / 180);
+  let previous = 0;
+  for (let i = 1; i <= 4; i++) {
+    animation.updateFall(i / 120);
+    // Isolate the neck impulse from the torso's own recoil.
+    const carried = headUp.clone().applyQuaternion(chest.getWorldQuaternion(new Quaternion()));
+    const snapped = worldUp(head);
+    const impulse = snapped.angleTo(carried);
+    assert.ok(snapped.z > carried.z, "the head is thrown back along the shot");
+    assert.ok(impulse > previous && impulse - previous < HEADSHOT_HEAD_SNAP_RAD / 2);
+    previous = impulse;
+  }
+  assert.ok(Math.abs(previous - HEADSHOT_HEAD_SNAP_RAD) < 1e-6);
   animation.updateFall(.2);
   assert.ok(hipBefore - pelvis.position.y > .1, "hips yield before the root lands");
   assert.ok(kneeBefore.angleTo(shin.quaternion) > .25, "the knees bend under the torso");
@@ -548,6 +558,39 @@ test("the installed raider releases the rifle, lands along the hit and returns t
   }
 });
 
+test("a crate correction before rifle release gives the same drop at 120 Hz and on direct seek", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const world = new WorldColliders([{
+    id: "crate", kind: "prop", min: { x: -2, y: 0, z: -1.05 }, max: { x: 2, y: .75, z: -.45 },
+  }], { x: -8, y: -8, w: 16, h: 16 });
+  for (let i = -48; i <= 0; i++) {
+    root.position.z = -2.8 * i / 60;
+    animation.update(root.position, 0, 1 / 60, true, world.traversalSurfaces, 3,
+      { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+  }
+  const gun = scene.getObjectByName("Raider_Rifle")!;
+  const at = (name: string) => scene.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const grip = gun.worldToLocal(at("Hand_R"));
+  animation.die(-1, 0, false, 1, 1.22, world);
+  animation.updateFall(1.25);
+  const rest = at("MuzzleSocket");
+  for (let tick = 1; tick <= 150; tick++) {
+    animation.updateFall(tick / 120);
+    if (tick === 13) {
+      const held = at("MuzzleSocket");
+      animation.updateFall(tick / 120);
+      assert.ok(held.distanceTo(at("MuzzleSocket")) < 1e-6);
+      assert.ok(grip.distanceTo(gun.worldToLocal(at("Hand_R"))) < .001);
+    }
+  }
+  assert.ok(rest.distanceTo(at("MuzzleSocket")) < 1e-6, "sampling the last held frame changed the drop");
+});
+
 test("the struck region leads the reaction while the feet stay planted", () => {
   stubCanvasDocument();
   for (const hz of [30, 60, 120]) {
@@ -616,6 +659,79 @@ test("the installed rig distinguishes a walk, tucked run, aimed hold and braced 
   assert.ok(Math.abs(burst.boreY - aim.boreY) < .05);
 });
 
+// Ignore joint seams. Only compare faces whose three vertices belong to the same limb.
+function limbFaces(mesh: SkinnedMesh, bone: string) {
+  const { index, attributes: { skinIndex, skinWeight, position } } = mesh.geometry;
+  const joint = mesh.skeleton.bones.findIndex(b => b.name === bone);
+  const points = Array.from({ length: position!.count }, (_, i) => {
+    let dominant = 0;
+    for (let j = 1; j < 4; j++) {
+      if (skinWeight!.getComponent(i, j) > skinWeight!.getComponent(i, dominant)) dominant = j;
+    }
+    if (skinIndex!.getComponent(i, dominant) === joint) return mesh.getVertexPosition(i, new Vector3());
+  });
+  const faces = [];
+  for (let i = 0; i < (index?.count ?? points.length); i += 3) {
+    const a = points[index?.getX(i) ?? i], b = points[index?.getX(i + 1) ?? i + 1], c = points[index?.getX(i + 2) ?? i + 2];
+    if (a && b && c) faces.push({ a, b, c, bounds: new Box3().setFromPoints([a, b, c]) });
+  }
+  assert.ok(faces.length, `${mesh.name} has no faces for ${bone}`);
+  return faces;
+}
+
+function limbsIntersect(mesh: SkinnedMesh, first: string, second: string) {
+  const left = limbFaces(mesh, first), right = limbFaces(mesh, second);
+  const ray = new Ray(), hit = new Vector3();
+  const crosses = (from: Vector3, to: Vector3, { a, b, c }: typeof left[number]) => {
+    ray.origin.copy(from);
+    ray.direction.subVectors(to, from).normalize();
+    return ray.intersectTriangle(a, b, c, false, hit) && hit.distanceToSquared(from) <= to.distanceToSquared(from);
+  };
+  for (const x of left) for (const y of right) {
+    if (!x.bounds.intersectsBox(y.bounds)) continue;
+    if (crosses(x.a, x.b, y) || crosses(x.b, x.c, y) || crosses(x.c, x.a, y)
+      || crosses(y.a, y.b, x) || crosses(y.b, y.c, x) || crosses(y.c, y.a, x)) return true;
+  }
+  return false;
+}
+
+test("both raider meshes settle without boots, shins or hands cutting through the body", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group().add(scene);
+  root.rotation.y = Math.PI / 2;
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const bounds = { x: -8, y: -8, w: 16, h: 16 };
+  const flat = new WorldColliders([], bounds);
+  const steps = new WorldColliders([], bounds, [-4, .30, .78, 1.26].map((z, i, edges) => ({
+    id: String(i), zoneId: "t", kind: "flat" as const,
+    rect: { x: -4, y: z, w: 8, h: (edges[i + 1] ?? 4) - z }, elevationM: i * .15,
+  })));
+  const overlaps: string[] = [];
+  for (const [name, world, axis, headshot, pairs] of [
+    ["headshot", flat, 1, true, [["Foot_L", "Thigh_L"], ["Hand_R", "Pack"]]],
+    ["rear hit", flat, -1, false, [["Foot_R", "Foot_L"]]],
+    ["stairs", steps, 1, false, [["Shin_R", "Shin_L"]]],
+  ] as const) {
+    animation.reset();
+    for (let i = 0; i <= 48; i++) {
+      animation.update(root.position, 0, 1 / 60, true, world.traversalSurfaces, 3,
+        { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+    }
+    animation.die(axis, 0, headshot, headshot ? -1 : 1, headshot ? 1.68 : 1.22, world);
+    animation.updateFall(1.25);
+    root.updateMatrixWorld(true);
+    for (const detail of ["Raider_High", "Raider_Low"]) {
+      const mesh = scene.getObjectByName(detail) as SkinnedMesh;
+      mesh.skeleton.update();
+      for (const [a, b] of pairs) {
+        if (limbsIntersect(mesh, a, b)) overlaps.push(`${detail} ${name} ${a} intersects ${b}`);
+      }
+    }
+  }
+  assert.deepEqual(overlaps, []);
+});
+
 test("the fatal hit selects six distinct Blender actions", () => {
   assert.equal(selectFall(false, 1.2, 0, -1), "back");
   assert.equal(selectFall(true, 1.7, 0, -1), "snap");
@@ -623,6 +739,96 @@ test("the fatal hit selects six distinct Blender actions", () => {
   assert.equal(selectFall(false, 1.2, 3, -1), "stumble");
   assert.equal(selectFall(false, 1.2, 0, 0), "side");
   assert.equal(selectFall(false, 1.2, 0, 1), "fold");
+});
+
+test("all six falls carry the live aim through a stagger and settle without a spine snap", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const hips = scene.getObjectByName("Pelvis")!, head = scene.getObjectByName("Head")!;
+  const chest = scene.getObjectByName("Chest")!;
+  const chain = [hips, scene.getObjectByName("Spine")!, chest, head];
+  const at = (bone: Object3D) => bone.getWorldPosition(new Vector3());
+  for (const [name, degrees, height, speed] of [
+    ["back", 0, 1.22, 0], ["snap", -15, 1.68, 0], ["knees", 0, .57, 0],
+    ["side", 90, 1.22, 0], ["fold", 180, 1.22, 0], ["stumble", 0, 1.22, 3],
+  ] as const) {
+    animation.reset();
+    for (let frame = -48; frame <= 0; frame++) {
+      root.position.z = -speed * frame / 60;
+      animation.update(root.position, 0, 1 / 60, true, undefined, 3,
+        { engaged: true, distance: 5, aimYaw: -.48, aimPitch: -.24 });
+    }
+    const angle = degrees * Math.PI / 180;
+    const hit = resolveHitReactionFrame(0, Math.sin(angle), Math.cos(angle), 1)!;
+    const start = at(hips), aim = chest.getWorldQuaternion(new Quaternion());
+    const previous = chain.map(bone => bone.quaternion.clone());
+    animation.die(hit.leanAxisX, hit.leanAxisZ, name === "snap", hit.twistSign, height);
+    chain.forEach((bone, i) => assert.ok(bone.quaternion.equals(previous[i]!), name + " changed the killing frame"));
+    let loaded = 0;
+    for (let i = 1; i <= 120; i++) {
+      animation.updateFall(i / 120);
+      chain.forEach((bone, j) => {
+        const last = previous[j]!;
+        assert.ok(last.angleTo(bone.quaternion) < .15, name + " snapped " + bone.name + " at step " + i);
+        last.copy(bone.quaternion);
+      });
+      if (i === 12) {
+        loaded = start.y - at(hips).y;
+        assert.ok(loaded > 0 && loaded < .08, name + " lost its stance too early");
+        assert.ok(chest.getWorldQuaternion(new Quaternion()).angleTo(aim) < .3, name + " spun away from aim");
+      }
+      if (i === 24) assert.ok(start.y - at(hips).y > 2 * loaded, name + " did not buckle");
+    }
+    const rest = at(head);
+    animation.updateFall(1.25);
+    assert.ok(rest.y < .4 && rest.distanceTo(at(head)) < .025, name + " never settled");
+  }
+});
+
+test("a stationary rear hit folds over one knee before the shoulder lands", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const at = (name: string) => scene.getObjectByName(name)!.getWorldPosition(new Vector3());
+  for (let frame = -48; frame <= 0; frame++) {
+    animation.update(root.position, 0, 1 / 60, true, undefined, 3,
+      { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+  }
+  const start = at("Pelvis");
+  animation.die(-1, 0, false, 1, 1.22);
+  let trailing = at("Foot_L");
+  for (let frame = 1; frame <= 18; frame++) {
+    animation.updateFall(frame / 60);
+    const next = at("Foot_L");
+    assert.ok(next.z - trailing.z < .05, "the loose leg kicked back on frame " + frame);
+    trailing = next;
+  }
+  assert.ok(at("Shin_L").y + .1 < at("Shin_R").y, "the knees give way separately");
+  const boot = at("Foot_R");
+  animation.updateFall(26 / 60);
+  assert.ok(at("Pelvis").y < .39 && at("Head").y > .29, "the hips drop before the hood lands");
+  const catchPoint = at("Head");
+  assert.ok(at("Foot_R").distanceTo(boot) < .27, "the loaded boot kicked backward");
+  for (const side of ["L", "R"]) {
+    const thigh = at("Thigh_" + side), knee = at("Shin_" + side), foot = at("Foot_" + side);
+    const flex = knee.clone().sub(thigh).angleTo(foot.sub(knee));
+    assert.ok(flex > Math.PI / 4, "a stationary hit extended the " + side + " leg into a running stride");
+  }
+  animation.updateFall(30 / 60);
+  const ribs = at("Chest"), hood = at("Head");
+  animation.updateFall(1.25);
+  assert.ok(ribs.y - at("Chest").y > .025 && hood.y - at("Head").y > .055,
+    "the bracing arm yields after the hips land");
+  assert.ok(catchPoint.z - at("Head").z > .075, "the shoulder carries forward over the hand");
+  assert.ok(start.z - at("Pelvis").z < .6, "the stationary body launched forward");
+  assert.ok(at("Shin_L").distanceTo(at("Shin_R")) < .95, "the resting knees spread too far apart");
 });
 
 test("the support grip opens first and the living rig resets both hands at both detail levels", async t => {
@@ -688,6 +894,12 @@ test("a sprint carries through a frontal hit, low hits drop to the knees and cov
   assert.ok(Math.abs(head.x) < .35 && head.y > .55 && head.y < 1.05, "the pack supports a seated slump");
   assert.ok(at("Pelvis").y > .23 && at("Pelvis").y < .34);
   assert.ok(Math.min(at("Foot_L").z, at("Foot_R").z) < -.5);
+  assert.ok(Math.abs(at("Thigh_L").y - at("Thigh_R").y) > .02, "one hip takes the load");
+  animation.updateFall(1.25);
+  assert.ok(head.distanceTo(at("Head")) < .015, "the supported torso settles before the cutoff");
+  const resting = at("Head");
+  animation.updateFall(2);
+  assert.ok(resting.distanceTo(at("Head")) < 1e-6, "a resting body cannot drift");
   const side = new WorldColliders([{
     id: "side", kind: "wall", min: { x: .58, y: 0, z: -3 }, max: { x: 1, y: 2.15, z: 3 },
   }], { x: -5, y: -5, w: 10, h: 10 });
@@ -696,6 +908,51 @@ test("a sprint carries through a frontal hit, low hits drop to the knees and cov
   animation.die(0, -1, false, -1, 1.2, side, -.17);
   animation.updateFall(1);
   assert.ok(Math.abs(at("Head").z) > .7 && at("Head").y < .42, "a shoulder impact deflects along the wall");
+});
+
+test("One Tap drives the installed rig along the shot and yields to cover on the fall clock", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const at = (name: string) => scene.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const wall = new WorldColliders([{
+    id: "wall", kind: "wall", min: { x:-3, y:0, z:.85 }, max: { x:3, y:3, z:.95 },
+  }], { x:-5, y:-5, w:10, h:10 });
+  const fall = (oneTap: boolean, speed = 0, headshot = false, world?: WorldColliders) => {
+    animation.reset();
+    for (let i = -36; i <= 0; i++) {
+      root.position.z = speed * i / 60;
+      animation.update(root.position, 0, 1 / 60, true);
+    }
+    animation.die(1, 0, headshot, 1, headshot ? 1.67 : 1.2, world, 0, oneTap);
+    const start = at("Pelvis");
+    let peak = 0;
+    for (let i = 1; i <= 75; i++) {
+      animation.updateFall(i / 60);
+      const head = at("Head"), hips = at("Pelvis");
+      peak = Math.max(peak, head.z, hips.z);
+      assert.ok(hips.y > .12 && head.y > .10);
+      if (world) assert.ok(head.z < .85 && hips.z < .85);
+    }
+    const resting = at("Pelvis");
+    animation.updateFall(2);
+    assert.ok(at("Pelvis").distanceTo(resting) < 1e-6);
+    return { travel: resting.z - start.z, peak };
+  };
+  const ordinary = fall(false);
+  const rail = fall(true);
+  assert.ok(rail.travel > ordinary.travel + 1);
+  for (const speed of [-4, 0, 4]) {
+    for (const headshot of [true, false]) {
+      const { travel, peak } = fall(true, speed, headshot);
+      assert.ok(travel > 1 && peak < 3.8, JSON.stringify({speed, headshot, travel, peak}));
+    }
+  }
+  fall(true, 4, true, wall);
+  fall(true, 0, false, wall);
 });
 
 test("both raider meshes stay supported on walls, low cover, steps and ramps", async t => {
@@ -709,26 +966,42 @@ test("both raider meshes stay supported on walls, low cover, steps and ramps", a
   const wall = { id: "back", kind: "wall" as const, min: { x: -3, y: 0, z: .58 }, max: { x: 3, y: 2.15, z: 1.18 } };
   const corner = { ...wall, id: "side", min: { x: .58, y: 0, z: -3 }, max: { x: 1.18, y: 2.15, z: 3 } };
   const crate = { ...wall, kind: "prop" as const, min: { ...wall.min, z: .45 }, max: { ...wall.max, y: .75 } };
+  const ledge = (height: number, front: boolean) => new WorldColliders([{
+    ...crate, min: { ...wall.min, z: front ? -1.33 : .58 }, max: { ...wall.max, y: height, z: front ? -.73 : 1.18 },
+  }], bounds);
   const front = { ...wall, min: { ...wall.min, z: -2 }, max: { ...wall.max, z: -1.4 } };
   const stairs = Array.from({ length: 25 }, (_, i) => ({
     id: String(i), zoneId: "t", kind: "flat" as const,
     rect: { x: -8, y: (i - 12.5) * .46, w: 16, h: .46 }, elevationM: (i - 12) * .14,
   }));
+  const terrace = [-4, .30, .78, 1.26].map((z, i, edges) => ({
+    id: String(i), zoneId: "t", kind: "flat" as const,
+    rect: { x: -4, y: z, w: 8, h: (edges[i + 1] ?? 4) - z }, elevationM: i * .15,
+  }));
   const ramp = { id: "ramp", zoneId: "t", kind: "ramp" as const, axis: "y" as const, rect: bounds,
     startElevationM: -.8, endElevationM: .8 };
   const p = new Vector3();
-  for (const [name, world, vx, vz, angle, height] of [
+  for (const [name, world, vx, vz, angle, height, strideFrames = 48] of [
     ["wall", new WorldColliders([wall], bounds), 0, 0, Math.PI / 6, 1.68],
     ["crate", new WorldColliders([crate], bounds), 0, 0, Math.PI / 6, 1.68],
-    ["backpedal", new WorldColliders([{ ...crate, min: wall.min }], bounds), 0, 2.8, 0, 1.22],
+    ["backpedal", ledge(.75, false), 0, 2.8, 0, 1.22],
+    ["backpedal into dye vats", ledge(.9, false), 0, 2.8, 0, 1.22],
+    ["sprint into low lip", ledge(.55, true), 0, -3, 0, 1.22],
+    ["diagonal into low lip", ledge(.55, true), 2, -2, Math.PI, 1.22],
+    ["sprint into crate", ledge(.75, true), 0, -3, 0, 1.22],
+    ["sprint into dye vats", ledge(.9, true), 0, -3, 0, 1.22],
     ["blocked sprint", new WorldColliders([front], bounds), 0, -3, Math.PI, 1.68],
     ["corner", new WorldColliders([wall, corner], bounds), 2, 2, 0, 1.22],
     ["stairs", new WorldColliders([], bounds, stairs), 0, 0, 0, 1.22],
+    ["terrace", new WorldColliders([], bounds, terrace), 0, 0, 0, 1.22],
+    ["running knee drop", new WorldColliders([], bounds), 0, -3, 0, .57, 27],
+    ["running headshot", new WorldColliders([], bounds), 0, -3.75, 0, 1.68, 27],
     ["ramp", new WorldColliders([], bounds, [ramp]), 0, -3, 0, 1.68],
   ] as const) {
-    const floor = (z: number) => name === "stairs" ? .14 * Math.round(z / .46) : name === "ramp" ? z * .1 : 0;
+    const floor = (z: number) => name === "terrace" ? (z < .30 ? 0 : z < .78 ? .15 : z < 1.26 ? .30 : .45)
+      : name === "stairs" ? .14 * Math.round(z / .46) : name === "ramp" ? z * .1 : 0;
     animation.reset();
-    for (let i = -48; i <= 0; i++) {
+    for (let i = -strideFrames; i <= 0; i++) {
       root.position.set(vx * i / 60, floor(vz * i / 60), vz * i / 60);
       animation.update(root.position, 0, 1 / 60, true, world.traversalSurfaces, 3,
         { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
@@ -737,36 +1010,106 @@ test("both raider meshes stay supported on walls, low cover, steps and ramps", a
     animation.die(hit.leanAxisX, hit.leanAxisZ, height > 1.5, angle === Math.PI / 6 ? -1 : hit.twistSign, height, world);
     const knees = ["Shin_L", "Shin_R"].map(name => scene.getObjectByName(name)!);
     const previous = knees.map(b => b.getWorldPosition(new Vector3()));
+    const cover = world.colliders.find(b => b.kind === "prop");
+    const pelvis = scene.getObjectByName("Pelvis")!;
+    const last = pelvis.getWorldPosition(new Vector3());
+    const standing = last.y;
+    const lead = scene.getObjectByName("Foot_L")!;
+    const catchPoint = new Vector3();
+    let lowestHip = standing;
     for (let frame = 1; frame <= 75; frame++) {
       const elapsed = frame / 60;
       animation.updateFall(elapsed);
+      if (name === "terrace") {
+        const height = pelvis.getWorldPosition(p).y;
+        lowestHip = Math.min(lowestHip, height);
+        assert.ok(height - lowestHip < .035, `step lifted the hips at frame ${frame}`);
+      }
+      if (name === "corner" && frame === 75) {
+        const lean = pelvis.getWorldPosition(p).x - scene.getObjectByName("Head")!.getWorldPosition(p).x;
+        assert.ok(lean > .15, "the shoulder releases down the open face of the corner");
+        assert.ok(scene.getObjectByName("Hand_L")!.getWorldPosition(p).y < .22, "the outside glove drops past the knee");
+      }
+      if (cover) {
+        pelvis.getWorldPosition(p);
+        assert.ok(p.y <= standing + .01, `${name} lifted above standing height at frame ${frame}`);
+        assert.ok(p.y - last.y < .04 && p.distanceTo(last) < .08, `${name} shoved the hips at frame ${frame}`);
+        if (vz < 0 && frame >= 22) assert.ok(p.y - last.y < .015, `${name} bounced off the lip at frame ${frame}`);
+        last.copy(p);
+      }
       knees.forEach((knee, i) => {
         knee.getWorldPosition(p);
         assert.ok(p.distanceTo(previous[i]!) < .17, `${knee.name} jumped on ${name} at frame ${frame}`);
         previous[i]!.copy(p);
       });
-      if (![12, 21, 23, 28, 36, 75].includes(frame)) continue;
+      const backpedal = cover && vz > 0;
+      if (backpedal && frame === 15) lead.getWorldPosition(catchPoint);
+      if (backpedal && frame === 28) {
+        assert.ok(Math.abs(lead.getWorldPosition(p).z - catchPoint.z) < .06, name + " dragged the planted heel");
+      }
+      if (![12, 21, 23, 28, 36, 75].includes(frame) && !(name === "stairs" && frame === 26) &&
+          !(backpedal && frame === 15)) continue;
       root.updateMatrixWorld(true);
-      if (name === "backpedal" && frame === 23) {
-        assert.ok(scene.getObjectByName("Foot_R")!.getWorldPosition(p).y > .3, "trailing boot lifts at the edge");
+      if (backpedal && frame === 75) {
+        const seat = scene.getObjectByName("Raider_ContactShadow_L")!;
+        const heel = scene.getObjectByName("Raider_ContactShadow")!;
+        const boot = scene.getObjectByName("Foot_R")!.getWorldPosition(new Vector3());
+        assert.ok(seat.visible && seat.getWorldPosition(p).setY(last.y).distanceTo(last) < .08, name + " seat shadow");
+        assert.ok(heel.visible && heel.getWorldPosition(p).setY(boot.y).distanceTo(boot) < .01, name + " heel shadow");
       }
       for (const detail of ["Raider_High", "Raider_Low"]) {
         const mesh = scene.getObjectByName(detail) as SkinnedMesh;
         mesh.skeleton.update();
-        let lowest = Infinity, depth = 0, back = -Infinity;
+        const support = vz < 0 ? "Chest" : "Pack";
+        const { skinIndex, skinWeight } = mesh.geometry.attributes;
+        let lowest = Infinity, depth = 0, back = -Infinity, gap = Infinity, palm = Infinity, heel = Infinity, seat = Infinity;
+        let hood = Infinity, vest = Infinity, cheek = Infinity;
         for (let j = 0; j < mesh.geometry.attributes.position!.count; j++) {
           mesh.getVertexPosition(j, p).applyMatrix4(mesh.matrixWorld);
           lowest = Math.min(lowest, p.y - floor(p.z));
           back = Math.max(back, p.z);
+          if (backpedal && mesh.skeleton.bones[skinIndex!.getX(j)]!.name === "Foot_R") heel = Math.min(heel, p.y);
+          if (frame === 75 && skinWeight!.getX(j) > .5) {
+            const bone = mesh.skeleton.bones[skinIndex!.getX(j)]!.name;
+            if (bone === "Pelvis" || bone.startsWith("Thigh")) seat = Math.min(seat, p.y - floor(p.z));
+            if (bone === "Head") hood = Math.min(hood, p.y - floor(p.z));
+            if (bone === "Chest" || bone === "Spine") vest = Math.min(vest, p.y - floor(p.z));
+            if (cover) {
+              const distance = Math.hypot(Math.max(0, p.y - cover.maxY),
+                Math.max(0, cover.minZ - p.z, p.z - cover.maxZ), Math.max(0, cover.minX - p.x, p.x - cover.maxX));
+              if (bone === support) gap = Math.min(gap, distance);
+              if (bone === "Head") cheek = Math.min(cheek, distance);
+              if (bone.startsWith("Hand")) palm = Math.min(palm, distance);
+            }
+          }
           for (const b of world.colliders) {
             depth = Math.max(depth, Math.min(p.x - b.minX, b.maxX - p.x, p.z - b.minZ, b.maxZ - p.z, b.maxY - p.y));
           }
         }
         const label = `${detail} on ${name} at ${elapsed}s`;
+        if (name === "terrace" && frame === 75) {
+          assert.ok(Math.max(seat, vest, hood) < .045, `${label} unsupported hip, vest or hood ${seat}, ${vest}, ${hood}`);
+        }
+        if ((name === "running knee drop" || name === "running headshot") && frame === 75) {
+          assert.ok(Math.max(vest, hood) < .03, `${label} propped on the outer thigh ${vest}, ${hood}`);
+        }
         assert.ok(lowest > -.02 && lowest < .04, `${label} ground clearance ${lowest}`);
         assert.ok(depth < .015, `${label} penetration ${depth}`);
+        if (backpedal && frame === 15) assert.ok(heel > .015 && heel < .08, label + " briefly unloads the trailing boot");
+        if (backpedal && frame >= 28) assert.ok(heel < .02, label + " boot lands before the pelvis");
         if (elapsed === 1.25 && name === "wall") assert.ok(back > .55, label + " reaches the wall");
-        if (elapsed === 1.25 && name === "crate") assert.ok(back > .85, label + " folds over the edge");
+        if (frame === 75 && (backpedal || name === "wall" || name === "corner" || name === "crate")) {
+          assert.ok(seat < (detail === "Raider_High" ? .01 : .02), `${label} seat floats by ${seat}m`);
+        }
+        if (cover && frame === 75) {
+          assert.ok(gap < .02, `${label} unsupported ${vz < 0 ? "vest" : "pack"} by ${gap}m`);
+          assert.ok(last.y < (vz < 0 ? cover.maxY - .06 : .34), label + " hips sink below the lip");
+          if (vz < 0) {
+            if (cover.maxY >= .75) assert.ok(cheek < .03, label + " hood floats above the lip by " + cheek);
+            assert.ok(scene.getObjectByName("Head")!.getWorldPosition(p).z < -.62, label + " carries forward");
+            assert.ok(palm < .04, `${label} both hands float above the lip by ${palm}m`);
+          } else assert.ok(back < cover.minZ + .04, label + " slumps on the near side");
+        }
       }
     }
     const foot = scene.getObjectByName("Foot_R")!;
@@ -777,6 +1120,13 @@ test("both raider meshes stay supported on walls, low cover, steps and ramps", a
   }
 });
 
+function bootVertices(mesh: SkinnedMesh, name: string): number[] {
+  const { skinIndex, skinWeight, position } = mesh.geometry.attributes;
+  const joint = mesh.skeleton.bones.findIndex(b => b.name === name);
+  return Array.from({ length: position!.count }, (_, i) => i)
+    .filter(i => skinIndex!.getX(i) === joint && skinWeight!.getX(i) > .9);
+}
+
 test("running hits pivot over a loaded sole without skating through the catch", async t => {
   const { scene, animations } = await loadRaider();
   const root = new Group();
@@ -785,12 +1135,7 @@ test("running hits pivot over a loaded sole without skating through the catch", 
   const animation = new RaiderAnimation(scene, animations);
   t.after(() => animation.dispose());
   const mesh = scene.getObjectByName("Raider_High") as SkinnedMesh;
-  const { skinIndex, skinWeight, position } = mesh.geometry.attributes;
-  const boots = ["Foot_L", "Foot_R"].map(name => {
-    const joint = mesh.skeleton.bones.findIndex(b => b.name === name);
-    return Array.from({ length: position!.count }, (_, i) => i)
-      .filter(i => skinIndex!.getX(i) === joint && skinWeight!.getX(i) > .9);
-  });
+  const boots = ["Foot_L", "Foot_R"].map(name => bootVertices(mesh, name));
   const p = new Vector3();
   for (const headshot of [false, true]) {
     animation.reset();
@@ -826,6 +1171,155 @@ test("running hits pivot over a loaded sole without skating through the catch", 
       });
     }
     assert.ok(contacts > 10, "the running fall kept a loaded boot");
+  }
+});
+
+test("the loaded sole resists cumulative slip as the wall or ground takes the torso", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const mesh = scene.getObjectByName("Raider_High") as SkinnedMesh;
+  const wall = new WorldColliders([{
+    id: "wall", kind: "wall", min: { x: -1.4, y: 0, z: .58 }, max: { x: 1.6, y: 2.15, z: .83 },
+  }], { x: -5, y: -5, w: 10, h: 10 });
+  const graze = new WorldColliders([{
+    id: "side", kind: "wall", min: { x: .58, y: 0, z: -1.5 }, max: { x: .83, y: 2.15, z: 1.5 },
+  }], { x: -5, y: -5, w: 10, h: 10 });
+  const ledge = new WorldColliders([{
+    id: "ledge", kind: "prop", min: { x: -1.5, y: 0, z: -1.33 }, max: { x: 1.5, y: .75, z: -.73 },
+  }], { x: -5, y: -5, w: 10, h: 10 });
+  const stairs = new WorldColliders([], { x: -5, y: -5, w: 10, h: 10 },
+    Array.from({ length: 4 }, (_, i) => ({
+      id: String(i), zoneId: "t", kind: "flat" as const, elevationM: i * .15,
+      rect: { x: -4, y: i ? .3 + (i - 1) * .48 : -4, w: 8, h: i ? .48 : 4.3 },
+    })));
+  for (const [name, x, z, twist, entry, world, first, last, headshot] of [
+    ["Foot_L", 1, 0, -1, 0, undefined, 21, 25, true],
+    ["Foot_L", 1, 0, -1, 0, undefined, 70, 75, true],
+    ["Foot_L", 1, 0, 1, 0, stairs, 41, 47],
+    ["Foot_L", 1, 0, 1, 0, ledge, 43, 53],
+    ["Foot_R", 0, -1, -1, -.17, graze, 30, 34],
+    ["Foot_L", 1, 0, -1, 0, wall, 26, 36],
+    ["Foot_L", 0, -1, -1, -.17, undefined, 28, 37],
+    ["Foot_R", -1, 0, 1, 0, undefined, 32, 49],
+  ] as const) {
+    animation.reset();
+    for (let i = -48; i <= 0; i++) {
+      root.position.z = world === ledge ? -3 * i / 60 : 0;
+      animation.update(root.position, 0, 1 / 60, true, world?.traversalSurfaces, 3,
+        { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+    }
+    animation.die(x, z, !!headshot, twist, headshot ? 1.68 : 1.22, world, entry);
+    const p = new Vector3(), previous = new Vector3();
+    const at = (j: number) => mesh.getVertexPosition(j, p).applyMatrix4(mesh.matrixWorld);
+    const pelvis = scene.getObjectByName("Pelvis")!;
+    let contact = -1, travel = 0;
+    for (let frame = first; frame <= last; frame++) {
+      animation.updateFall(frame / 60);
+      root.updateMatrixWorld(true);
+      mesh.skeleton.update();
+      if (world === graze) assert.ok(pelvis.getWorldPosition(p).y < .35, "wall contact lifted the hips");
+      if (frame === first) {
+        // Keep tracking this exact vertex, even if another edge rolls lower.
+        let lowest = Infinity;
+        for (const j of bootVertices(mesh, name)) {
+          if (at(j).y < lowest) { lowest = p.y; contact = j; }
+        }
+      }
+      at(contact);
+      assert.ok(Math.abs(p.y) < .008, `${name} lost contact on frame ${frame}`);
+      if (frame > first) travel += Math.hypot(p.x - previous.x, p.z - previous.z);
+      previous.copy(p);
+    }
+    assert.ok(travel < (headshot ? .03 : .055), `${name} slid ${travel} m over frames ${first} to ${last}`);
+  }
+});
+
+test("a backpedaling headshot into cover keeps the thigh and boot continuous at extension", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const world = new WorldColliders([{
+    id: "crate", kind: "prop", min: { x: -2, y: 0, z: 1.4 }, max: { x: 2, y: .75, z: 2 },
+  }], { x: -8, y: -8, w: 16, h: 16 });
+  for (let i = -48; i <= 0; i++) {
+    root.position.z = 3 * i / 60;
+    animation.update(root.position, 0, 1 / 60, true, world.traversalSurfaces, 3,
+      { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+  }
+  const bones = ["Thigh_R", "Thigh_L", "Foot_R", "Foot_L"].map(name => scene.getObjectByName(name)!);
+  const previous = bones.map(bone => bone.getWorldQuaternion(new Quaternion()));
+  const q = new Quaternion();
+  const hit = resolveHitReactionFrame(0, 0, 1, 1)!;
+  animation.die(hit.leanAxisX, hit.leanAxisZ, true, hit.twistSign, 1.68, world);
+  const pelvis = scene.getObjectByName("Pelvis")!, p = new Vector3();
+  let lowestHip = Infinity;
+  for (let frame = 1; frame <= 75; frame++) {
+    animation.updateFall(frame / 60);
+    const height = pelvis.getWorldPosition(p).y;
+    lowestHip = Math.min(lowestHip, height);
+    assert.ok(height - lowestHip < .01, "the pack catch bounced the hips on frame " + frame);
+    bones.forEach((bone, index) => {
+      bone.getWorldQuaternion(q);
+      const turn = q.angleTo(previous[index]!);
+      assert.ok(turn < Math.PI / 6, `${bone.name} turned ${turn} rad on frame ${frame}`);
+      previous[index]!.copy(q);
+    });
+  }
+});
+
+test("both legs keep the loaded knee hinge and release the ankle through deep falls", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const legs = ["R", "L"].map(side => {
+    const foot = scene.getObjectByName("Foot_" + side)!, shin = foot.parent!;
+    return { foot, shin, bind: foot.quaternion.clone() };
+  });
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  for (const [degrees, speed, height, entry, frames = 48, maxKneeStep = .17] of [
+    [0, 0, 1.22, .14], [90, 0, 1.22, -.14], [0, 0, .57, .14],
+    [180, 0, 1.68, -.14], [135, 0, 1.22, .14], [225, 0, 1.22, -.14],
+    [0, -3, 1.22, .14], [0, -3.75, 1.68, -.14], [225, -3, 1.68, -.14, 68],
+    [135, 0, 1.22, -.14, 48, .12], [225, 0, 1.22, .14, 48, .12],
+  ] as const) {
+    animation.reset();
+    for (let i = -frames; i <= 0; i++) {
+      root.position.z = i * speed / 60;
+      animation.update(root.position, 0, 1 / 60, true);
+    }
+    const checks = legs.map(({ foot, shin, bind }) => {
+      const lower = () => foot.position.clone().applyQuaternion(shin.quaternion);
+      const hinge = lower().cross(shin.position).normalize();
+      const lastKnee = shin.getWorldPosition(new Vector3());
+      const lastBoot = foot.getWorldQuaternion(new Quaternion());
+      return () => {
+        const axis = lower().cross(shin.position).normalize();
+        assert.ok(axis.angleTo(hinge) < .01, shin.name + " changed bend plane");
+        assert.ok(shin.position.angleTo(lower()) <= 150 * Math.PI / 180 + 1e-5, shin.name + " folded through the calf");
+        assert.ok(foot.quaternion.angleTo(bind) < 1.1, foot.name + " folded against the shin");
+        const knee = shin.getWorldPosition(new Vector3()), boot = foot.getWorldQuaternion(new Quaternion());
+        assert.ok(lastKnee.distanceTo(knee) < maxKneeStep, shin.name + " jumped at " + degrees + " degrees");
+        assert.ok(lastBoot.angleTo(boot) < Math.PI / 4, foot.name + " flipped");
+        lastKnee.copy(knee);
+        lastBoot.copy(boot);
+      };
+    });
+    const angle = degrees * Math.PI / 180;
+    const hit = resolveHitReactionFrame(0, Math.sin(angle), Math.cos(angle), 1, entry)!;
+    animation.die(hit.leanAxisX, hit.leanAxisZ, height > 1.5, hit.twistSign, height, undefined, entry);
+    for (let frame = 1; frame <= 75; frame++) {
+      animation.updateFall(frame / 60);
+      for (const check of checks) check();
+    }
   }
 });
 
@@ -919,5 +1413,229 @@ test("off-centre knee drops and headshots preserve support through contact and r
     shot(0, 48, 1.68, 135, side);
     shot(-3, 48, 1.22, 0, side);
     shot(-3, 68, 1.68, 0, side);
+  }
+});
+
+test("falling arms keep the live elbow hinge and release the wrist without a flip", async t => {
+  const { scene, animations } = await loadRaider();
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const up = new Vector3(0, 1, 0);
+  const neutral = new Quaternion();
+  for (const [x, z, speed, height] of [
+    [1, 0, 0, 1.2], [-1, 0, 0, 1.2], [0, 1, 0, 1.2], [1, 0, 0, .57],
+    [1, 0, -3, 1.2], [1, 0, 0, 1.68], [1, 0, -3, 1.68], [-1, 0, 2, 1.2],
+  ] as const) {
+    animation.reset();
+    for (let i = -48; i <= 0; i++) {
+      root.position.z = speed * i / 60;
+      animation.update(root.position, 0, 1 / 60, true, undefined, 3, { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+    }
+    const arms = ["Hand_L", "Hand_R"].map(name => {
+      const hand = scene.getObjectByName(name)!, elbow = hand.parent!;
+      const axis = () => new Vector3().crossVectors(up, up.clone().applyQuaternion(elbow.quaternion)).normalize();
+      const hinge = axis(), previous = elbow.quaternion.clone();
+      const roll = hinge.clone().applyQuaternion(previous.clone().invert());
+      return () => {
+        const flex = up.angleTo(up.clone().applyQuaternion(elbow.quaternion));
+        assert.ok(flex > .12 && flex < 2.58, elbow.name + " reached a hard stop");
+        assert.ok(hinge.angleTo(axis()) < .01, elbow.name + " bent out of plane");
+        assert.ok(roll.angleTo(axis().applyQuaternion(elbow.quaternion.clone().invert())) < .8, elbow.name + " twisted");
+        assert.ok(previous.angleTo(elbow.quaternion) < .3, elbow.name + " snapped");
+        assert.ok(hand.quaternion.angleTo(neutral) < .85, hand.name + " folded against the cuff");
+        previous.copy(elbow.quaternion);
+      };
+    });
+    animation.die(x, z, height > 1.5, 1, height);
+    for (let frame = 1; frame <= 75; frame++) {
+      animation.updateFall(frame / 60);
+      for (const check of arms) check();
+    }
+  }
+});
+
+test("wall slumps unload the collarbones, release the grips and replay the same arm contacts", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const wall = new WorldColliders([{
+    id: "wall", kind: "wall", min: { x: -2, y: 0, z: .58 }, max: { x: 2, y: 2, z: .83 },
+  }], { x: -8, y: -8, w: 16, h: 16 });
+  const bone = (name: string) => scene.getObjectByName(name)!;
+  const arms = ["L", "R"].map(side => ({
+    collar: bone("Shoulder_" + side), elbow: bone("Forearm_" + side), hand: bone("Hand_" + side),
+  }));
+  const grip = (hand: Object3D) => bone("Raider_Rifle").worldToLocal(hand.getWorldPosition(new Vector3()));
+  const pose = () => arms.flatMap(({ collar, elbow, hand }) => [collar, elbow.parent!, elbow, hand])
+    .map(node => node.getWorldQuaternion(new Quaternion()).normalize());
+  const live = () => {
+    animation.reset();
+    for (let i = 0; i < 48; i++) animation.update(root.position, 0, 1 / 60, true, wall.traversalSurfaces, 3,
+      { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+  };
+  live();
+  const start = pose();
+  const grips = arms.map(({ hand }) => grip(hand));
+  const collars = arms.map(({ collar }) => collar.quaternion.clone());
+  animation.die(1, 0, false, -1, 1.22, wall);
+  animation.updateFall(.05);
+  arms.forEach(({ hand }, i) => assert.ok(grip(hand).distanceTo(grips[i]!) < .001, hand.name + " slipped"));
+  animation.updateFall(.5);
+  const at = (name: string) => bone(name).getWorldPosition(new Vector3());
+  const seat = at("Pelvis"), ribs = at("Chest"), hood = at("Head");
+  animation.updateFall(1.25);
+  assert.ok(seat.distanceTo(at("Pelvis")) < .025, "the seat stays planted once the hips land");
+  assert.ok(ribs.x - at("Chest").x > .025, "the ribs continue to fold along the wall");
+  assert.ok(hood.x - at("Head").x > .07 && hood.y - at("Head").y > .025, "the hood drops past the shoulder");
+  const rest = pose();
+  arms.forEach(({ collar }, i) => assert.ok(collar.quaternion.angleTo(collars[i]!) > .015, collar.name + " stayed rigid"));
+  const up = new Vector3(0, 1, 0);
+  const flex = arms.map(({ elbow }) => up.angleTo(up.clone().applyQuaternion(elbow.quaternion)));
+  assert.ok(Math.max(...flex) > .45, "both elbows locked straight");
+  for (const detail of ["Raider_High", "Raider_Low"]) {
+    const mesh = bone(detail) as SkinnedMesh;
+    for (const key of ["Release_L", "Release_R"]) {
+      const weight = mesh.morphTargetInfluences![mesh.morphTargetDictionary![key]!]!;
+      assert.ok(weight > .65 && weight < 1, key + " relaxed after opening");
+    }
+  }
+  const matches = (expected: Quaternion[]) => pose().forEach((q, i) => assert.ok(q.angleTo(expected[i]!) < .0001, "replay mismatch at " + i + " " + q.angleTo(expected[i]!)));
+  animation.updateFall(1.25);
+  matches(rest);
+  animation.updateFall(.05);
+  for (let frame = 4; frame <= 75; frame++) animation.updateFall(frame / 60);
+  matches(rest);
+  live();
+  matches(start);
+});
+
+test("released sleeves and gloves clear the pack during the roll and the floor on a knee drop", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const chest = scene.getObjectByName("Chest")!;
+  const point = new Vector3(), pack = new Vector3();
+  const skins = ["Raider_High", "Raider_Low"].map(name => {
+    const mesh = scene.getObjectByName(name) as SkinnedMesh;
+    const { skinIndex, skinWeight } = mesh.geometry.attributes;
+    const vertices: number[] = [];
+    for (let j = 0; j < skinIndex!.count; j++) {
+      const bone = mesh.skeleton.bones[skinIndex!.getX(j)]!;
+      if (skinWeight!.getX(j) > .5 && /^(Hand|Forearm)_/.test(bone.name)) vertices.push(j);
+    }
+    assert.ok(vertices.length > 0);
+    return { mesh, vertices };
+  });
+  for (const [height, side] of [[1.68, -1], [1.22, 1], [.57, 1]] as const) {
+    animation.reset();
+    for (let i = 0; i <= 48; i++) animation.update(root.position, 0, 1 / 60, true, undefined, 3,
+      { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+    animation.die(1, 0, height > 1.5, side, height);
+    for (const frame of [24, 27, 30, 32, 33, 34, 35, 36, 45, 75]) {
+      animation.updateFall(frame / 60);
+      root.updateMatrixWorld(true);
+      // Interior of the installed pack, away from straps and cloth seams.
+      chest.localToWorld(pack.set(-.32, .01, -.075));
+      for (const { mesh, vertices } of skins) {
+        mesh.skeleton.update();
+        let floor = Infinity, distance = Infinity;
+        for (const j of vertices) {
+          mesh.getVertexPosition(j, point).applyMatrix4(mesh.matrixWorld);
+          floor = Math.min(floor, point.y);
+          distance = Math.min(distance, point.distanceTo(pack));
+        }
+        assert.ok(floor > -.02, mesh.name + " sleeve or glove sank on frame " + frame);
+        assert.ok(distance > .16, mesh.name + " arm crossed the pack on frame " + frame);
+      }
+    }
+  }
+});
+
+test("rewinding a sprint fall to frame zero restores the original stride before the first physics step", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  for (let i = -48; i <= 0; i++) {
+    root.position.z = -3 * i / 60;
+    animation.update(root.position, 0, 1 / 60, true, undefined, 3,
+      { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+  }
+  animation.die(1, 0, false, -1);
+  const bones = ["Shin_L", "Shin_R", "Foot_L", "Foot_R", "MuzzleSocket"].map(name => scene.getObjectByName(name)!);
+  const pose = () => bones.map(bone => bone.getWorldPosition(new Vector3()));
+  const start = pose();
+  animation.updateFall(.001);
+  const paused = pose();
+  animation.updateFall(1.25);
+  const rest = pose();
+  for (const [time, expected] of [[.001, paused], [.001, paused], [1.25, rest], [0, start], [0, start], [1.25, rest]] as const) {
+    animation.updateFall(time);
+    pose().forEach((p, i) => assert.ok(p.distanceTo(expected[i]!) < .00001, `${bones[i]!.name} moved on replay at ${time}`));
+  }
+});
+
+test("mirrored knee drops and rear headshots clear the cuffs without a boot jump or skid", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const mesh = scene.getObjectByName("Raider_High") as SkinnedMesh;
+  const legs = ["R", "L"].map(side => {
+    const boot = scene.getObjectByName("Foot_" + side)!;
+    return { boot, bindInverse: boot.quaternion.clone().invert(), sole: bootVertices(mesh, boot.name) };
+  });
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const p = new Vector3();
+  for (const side of [-1, 1] as const) for (const rear of [false, true]) {
+    animation.reset();
+    for (let i = -48; i <= 0; i++) {
+      animation.update(root.position, 0, 1 / 60, true, undefined, 3,
+        { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 });
+    }
+    const previous = legs.map(({ boot }) => ({
+      ankle: boot.getWorldPosition(new Vector3()), sample: new Vector3(), vertex: -1,
+    }));
+    animation.die(rear ? -1 : 1, 0, rear, side, rear ? 1.68 : .42, undefined, rear ? .14 * side : 0);
+    for (let frame = 1; frame <= 75; frame++) {
+      animation.updateFall(frame / 60);
+      root.updateMatrixWorld(true);
+      mesh.skeleton.update();
+      legs.forEach(({ boot, bindInverse, sole }, i) => {
+        const last = previous[i]!, shin = boot.parent!;
+        const label = boot.name + " at " + frame;
+        const flex = shin.position.angleTo(boot.position.clone().applyQuaternion(shin.quaternion));
+        assert.ok(flex <= 126.01 * Math.PI / 180, label + " folded into the thigh");
+        const ankle = boot.rotation.clone().setFromQuaternion(bindInverse.clone().multiply(boot.quaternion), "XYZ");
+        assert.ok(ankle.x >= -1.081 && ankle.x <= .551 && Math.abs(ankle.y) <= .391 && Math.abs(ankle.z) <= .361,
+          label + " exceeded the local ankle limits");
+        boot.getWorldPosition(p);
+        assert.ok(last.ankle.distanceTo(p) < .17, label + " jumped");
+        last.ankle.copy(p);
+        if (rear) return;
+        if (last.vertex >= 0) {
+          mesh.getVertexPosition(last.vertex, p).applyMatrix4(mesh.matrixWorld);
+          if (Math.abs(p.y) < .012) assert.ok(p.distanceTo(last.sample) < .04, label + " slid");
+        }
+        last.vertex = -1;
+        last.sample.y = .012;
+        for (const j of sole) {
+          mesh.getVertexPosition(j, p).applyMatrix4(mesh.matrixWorld);
+          if (p.y < last.sample.y) { last.vertex = j; last.sample.copy(p); }
+        }
+      });
+    }
   }
 });

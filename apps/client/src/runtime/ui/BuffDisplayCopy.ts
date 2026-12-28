@@ -1,4 +1,3 @@
-import { DEFAULT_FIRE_INTERVAL_S } from "../weapons/Ak47FireController";
 import type { BuffType } from "../buffs/BuffTypes";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 
@@ -22,46 +21,52 @@ export function createBuffDisplayCopy(tuning: GameplayTuning): BuffDisplayCopy {
   const speedPercent = (buffs.speedMultiplier - 1) * 100;
   const speedPercentLabel = formatDecimal(speedPercent, 1);
   const shieldLabel = formatDecimal(buffs.shieldHealth, 1);
+  const shock = formatDecimal(buffs.shockDamage);
+  const chain = formatDecimal(buffs.chainDamage);
+  const reach = `${formatDecimal(buffs.chainRadiusM)} m`;
   const enemySpeed = `${formatDecimal(buffs.enemyTimeScale * 100)}%`;
   const killExtension = `${formatDecimal(buffs.killExtensionS)}s`;
   const standardDurationLabel = `${formatDecimal(buffs.standardDurationS, 1)}s`;
-  const fireRate = formatDecimal((DEFAULT_FIRE_INTERVAL_S / buffs.rapidFireIntervalS - 1) * 100, 1);
+  const rpm = formatDecimal(60 / buffs.rapidFireIntervalS, 0);
+  const burst = formatDecimal(buffs.rushKillMultiplier);
+  const maxHealth = formatDecimal(buffs.vampireMaxHealth);
+  const maxRate = formatDecimal(buffs.rapidFireMaxRpm);
   const reloadRate = formatDecimal((buffs.rapidReloadSpeedMultiplier - 1) * 100, 1);
   const shieldPersists = buffs.shieldPersistsUntilBroken;
-  const ammoCompact = buffs.freeReloads ? "Infinite ammo" : "Standard ammo";
+  const ammoCompact = buffs.freeReloads ? "Infinite ammo · Steady aim" : "Standard ammo";
   const ammoDetailed = buffs.freeReloads
-    ? "Fire continuously without reloading"
+    ? `Infinite ammo. Fire continuously for ${formatDecimal(buffs.steadyFireS)}s to remove spread and recoil`
     : "Standard ammo and reload rules";
 
   return Object.freeze({
     compactEffects: Object.freeze({
-      speed_boost: `+${speedPercentLabel}% speed`,
-      rapid_fire: `+${fireRate}% RPM · +${reloadRate}% reload`,
+      speed_boost: `+${speedPercentLabel}% speed · ${burst}× on kill`,
+      rapid_fire: `${rpm}–${maxRate} RPM · +${formatDecimal(buffs.rapidFireRpmPerKill)}/kill`,
       unlimited_ammo: ammoCompact,
-      vampire: `+${formatDecimal(buffs.vampireKillHeal)} HP per kill`,
-      one_tap: "Lethal direct hits",
-      god_mode: "Invincible",
-      chain_lightning: `${formatDecimal(buffs.chainDamage)} dmg · ${formatDecimal(buffs.chainRadiusM)} m on kill`,
+      vampire: `+${formatDecimal(buffs.vampireKillHeal)} HP/kill · ${maxHealth} max`,
+      one_tap: "Pierces and kills in a line",
+      god_mode: "Invincible · 360° shield",
+      chain_lightning: `+${shock} on hit · ${reach} chain on kill`,
       explosive_rounds: `${formatDecimal(buffs.splashDamage)} splash dmg · ${formatDecimal(buffs.splashRadiusM)} m`,
       bullet_time: `${enemySpeed} enemy speed`,
-      aimbot: "Auto headshots",
-      berserker: `+${killExtension} to timers per kill`,
+      aimbot: "1 headshot per press",
+      berserker: `+${killExtension} to timers/kill · Orb at ${buffs.berserkerBonusKills}`,
       health_boost: `${shieldLabel} shield`,
     }),
     detailedEffects: Object.freeze({
-      speed_boost: `+${speedPercentLabel}% movement speed`,
-      rapid_fire: `+${fireRate}% fire rate, +${reloadRate}% reload speed`,
+      speed_boost: `+${speedPercentLabel}% speed. Running keeps your aim steady. Kills grant ${burst}× base speed for ${formatDecimal(buffs.rushKillDurationS)}s`,
+      rapid_fire: `${rpm} RPM, +${formatDecimal(buffs.rapidFireRpmPerKill)} per kill up to ${maxRate}. Less recoil and +${reloadRate}% reload speed`,
       unlimited_ammo: ammoDetailed,
-      vampire: `Restore ${formatDecimal(buffs.vampireKillHeal)} HP per kill`,
-      one_tap: "Every direct hit kills, even leg shots",
-      god_mode: "Take no damage to health or shield",
-      chain_lightning: `Kills shock enemies within ${formatDecimal(buffs.chainRadiusM)} m for ${formatDecimal(buffs.chainDamage)} damage`,
-      explosive_rounds: `Bullet impacts deal ${formatDecimal(buffs.splashDamage)} splash damage within ${formatDecimal(buffs.splashRadiusM)} m`,
-      bullet_time: `Enemies move and fire at ${enemySpeed} speed`,
-      aimbot: "Shots target the visible head nearest your crosshair",
-      berserker: `Each kill adds ${killExtension} to all active buff timers`,
+      vampire: `Heal ${formatDecimal(buffs.vampireKillHeal)} HP per kill, up to ${maxHealth}. When it ends, HP above ${formatDecimal(tuning.player.economy.maxHealth)} drains at ${formatDecimal(buffs.overhealDecayPerS)}/s`,
+      one_tap: "Each shot kills every enemy in its path until it hits cover",
+      god_mode: "A 360° shield blocks all hits and preserves Iron Skin",
+      chain_lightning: `+${shock} damage on nonlethal hits. Kills chain ${chain} damage to exposed enemies within ${reach}`,
+      explosive_rounds: `Impacts deal ${formatDecimal(buffs.splashDamage)} damage to other exposed enemies within ${formatDecimal(buffs.splashRadiusM)} m`,
+      bullet_time: `Enemies move and fire at ${enemySpeed} speed. Their bullets travel at ${formatDecimal(buffs.slowBulletSpeedMps)} m/s`,
+      aimbot: "Tracks the visible head closest to your crosshair. Release fire after each locked shot",
+      berserker: `+${killExtension} per kill to all buff timers. Auto-collect one bonus orb at ${buffs.berserkerBonusKills} kills`,
       health_boost: shieldPersists
-        ? `${shieldLabel} shield points absorb damage first`
+        ? `Absorb ${shieldLabel} damage before losing HP. Pick up Iron Skin again to refill`
         : `+${shieldLabel} overshield (absorbs damage first)`,
     }),
     standardDurationLabel,

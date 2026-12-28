@@ -4,7 +4,6 @@ import {
 import {
   type QueryableClient,
   type BackfillRunTokenRow,
-  type SharedChampionRunTokenRecord,
   type BackfillAcceptedFinishPayload,
   type AcceptedFinishAuditRow,
   type SharedChampionStorageReconcileReport,
@@ -17,7 +16,7 @@ import {
   type SharedChampionConstraintValidationReport,
 } from "./types.js";
 import {
-  parseStoredGameplayProfileIdentity,
+  LEGACY_FIXED_WAVE_RULESET,
   SHARED_CHAMPION_SCORE_RULESET,
   normalizeSharedChampionRunSummary,
   validateSharedChampionRunSummary,
@@ -27,6 +26,7 @@ import {
   type SharedChampionRunRecord,
 } from "../highScoreStats.js";
 import {
+  mapRunTokenRow,
   normalizeRunRecord,
   insertRunRecord,
 } from "./records.js";
@@ -153,34 +153,14 @@ async function hasTableConstraint(
   return exists.rows[0]?.exists === true;
 }
 
-function mapBackfillTokenRow(row: BackfillRunTokenRow): SharedChampionRunTokenRecord {
-  const identity = parseStoredGameplayProfileIdentity({
-    profileId: row.profile_id,
-    tuningRevision: row.tuning_revision,
-    balanceSeason: row.balance_season,
-  });
-  return {
-    runId: row.run_id,
-    playerName: row.player_name,
-    controlMode: row.control_mode,
-    mapId: row.map_id,
-    ruleset: row.ruleset === SHARED_CHAMPION_SCORE_RULESET ? row.ruleset : null,
-    balanceSeason: identity?.balanceSeason ?? null,
-    profileId: identity?.profileId ?? null,
-    tuningRevision: identity?.tuningRevision ?? null,
-    boardKey: row.board_key,
-    issuedAt: row.issued_at.toISOString(),
-    expiresAt: row.expires_at.toISOString(),
-    claimedAt: row.claimed_at ? row.claimed_at.toISOString() : null,
-  };
-}
-
 function parseAcceptedFinishAuditPayload(
   payload: unknown,
   tokenRow: BackfillRunTokenRow,
 ): BackfillAcceptedFinishPayload | null {
   if (!payload || typeof payload !== "object") return null;
   const record = payload as Record<string, unknown>;
+  if (record.ruleset !== undefined && record.ruleset !== tokenRow.ruleset) return null;
+  if (record.boardKey !== undefined && record.boardKey !== tokenRow.board_key) return null;
   const summary = normalizeSharedChampionRunSummary(record.summary);
   if (!summary) {
     return null;
@@ -216,9 +196,13 @@ function createBackfilledRunRecord(
     return null;
   }
 
+  // Pre-profile accepted runs used the fixed ten-enemy schedule.
+  const ruleset = tokenRow.ruleset ?? LEGACY_FIXED_WAVE_RULESET;
+  if (ruleset !== LEGACY_FIXED_WAVE_RULESET && ruleset !== SHARED_CHAMPION_SCORE_RULESET) return null;
   const validation = validateSharedChampionRunSummary(
     parsedPayload.summary,
     parsedPayload.wallElapsedMs,
+    ruleset,
   );
   if (validation.ok === false) {
     return null;
@@ -226,7 +210,7 @@ function createBackfilledRunRecord(
 
   try {
     return normalizeRunRecord({
-      tokenRecord: mapBackfillTokenRow(tokenRow),
+      tokenRecord: mapRunTokenRow(tokenRow),
       summary: parsedPayload.summary,
       elapsedMs: validation.elapsedMs,
       score: validation.computedScore,

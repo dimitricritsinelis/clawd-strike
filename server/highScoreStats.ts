@@ -1,8 +1,9 @@
 import {
   HIGH_SCORE_MAP_ID_MAX_LENGTH,
   SHARED_CHAMPION_SCORE_RULESET,
-  SHARED_CHAMPION_WAVE_ENEMY_COUNT,
-  deriveSharedChampionBoardKey,
+  type SharedChampionScoreRuleset,
+  getWavesCleared,
+  deriveStoredBoardKey,
   sanitizeSharedChampionMapId,
   type SharedChampionControlMode,
   type SharedChampionRunDeathCause,
@@ -57,7 +58,7 @@ export type SharedChampionRunRecord = {
   playerNameKey: string;
   controlMode: SharedChampionControlMode;
   mapId: string;
-  ruleset: typeof SHARED_CHAMPION_SCORE_RULESET;
+  ruleset: SharedChampionScoreRuleset;
   profileId: GameplayProfileId | null;
   tuningRevision: string | null;
   balanceSeason: string | null;
@@ -153,7 +154,7 @@ export type DerivedSharedChampionRunFields = {
   playerName: string;
   playerNameKey: string;
   mapId: string;
-  ruleset: typeof SHARED_CHAMPION_SCORE_RULESET;
+  ruleset: SharedChampionScoreRuleset;
   profileId: GameplayProfileId | null;
   tuningRevision: string | null;
   balanceSeason: string | null;
@@ -181,18 +182,6 @@ export function resolveBuildId(): string | null {
   return normalized.length > 0 ? normalized : null;
 }
 
-function deriveWaveProgress(kills: number): {
-  wavesCleared: number;
-  waveReached: number;
-} {
-  const normalizedKills = Math.max(0, Math.floor(kills));
-  const wavesCleared = Math.floor(normalizedKills / SHARED_CHAMPION_WAVE_ENEMY_COUNT);
-  return {
-    wavesCleared,
-    waveReached: wavesCleared + 1,
-  };
-}
-
 export function deriveRunFields(input: {
   playerName: string;
   mapId: string;
@@ -201,27 +190,29 @@ export function deriveRunFields(input: {
   elapsedMs: number;
   buildId?: string | null;
   profileIdentity?: GameplayProfileIdentity | null;
+  ruleset?: SharedChampionScoreRuleset;
 }): DerivedSharedChampionRunFields {
   const normalizedPlayerName = parseStoredPlayerName(input.playerName);
   if (normalizedPlayerName === null) {
     throw new Error("Invalid stored player name.");
   }
-  const waveProgress = deriveWaveProgress(input.summary.kills);
+  const ruleset = input.ruleset ?? SHARED_CHAMPION_SCORE_RULESET;
+  const wavesCleared = getWavesCleared(input.summary.kills, ruleset);
   const identity = input.profileIdentity ?? null;
   return {
     playerName: normalizedPlayerName,
     playerNameKey: normalizePlayerNameKey(normalizedPlayerName),
     mapId: sanitizeSharedChampionMapId(input.mapId),
-    ruleset: SHARED_CHAMPION_SCORE_RULESET,
+    ruleset,
     profileId: identity?.profileId ?? null,
     tuningRevision: identity?.tuningRevision ?? null,
     balanceSeason: identity?.balanceSeason ?? null,
-    boardKey: identity ? deriveSharedChampionBoardKey(identity) : null,
+    boardKey: identity ? deriveStoredBoardKey(identity, ruleset) : null,
     elapsedMs: Math.max(0, Math.round(input.elapsedMs)),
     score: Math.max(0, Math.round(input.score)),
     accuracyPct: Math.max(0, Math.round(input.summary.accuracy * 10) / 10),
-    wavesCleared: waveProgress.wavesCleared,
-    waveReached: waveProgress.waveReached,
+    wavesCleared,
+    waveReached: wavesCleared + 1,
     deathCause: input.summary.deathCause ?? null,
     buildId: input.buildId ? input.buildId.trim().slice(0, BUILD_ID_MAX_LENGTH) || null : null,
   };
