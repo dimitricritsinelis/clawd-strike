@@ -63,6 +63,40 @@ test("compressed models parse natively, retry a corrupt stream once and honor ca
   assert.equal(end.mock.callCount(), 3);
 });
 
+test("switching from lobby to agent shares a pending model download but each rig owns its scene", async t => {
+  installBuild(t);
+  const lobby = new GLTFLoader();
+  const agent = new GLTFLoader();
+  assert.equal(lobby.manager, agent.manager);
+  const gz = gzipSync(JSON.stringify({ asset: { version: "2.0" }, scenes: [{ name: "weapon" }] }));
+  const request = t.mock.method(globalThis, "fetch", async () => new Response(gz));
+  const [first, second] = await Promise.all([loadSceneModel(lobby, model), loadSceneModel(agent, model)]);
+  assert.equal(request.mock.callCount(), 1);
+  assert.notEqual(first.scene, second.scene);
+  first.scene.name = "disposed";
+  assert.equal(second.scene.name, "weapon");
+
+  // Completed downloads belong to the browser cache, not a permanent model cache.
+  await loadSceneModel(agent, model);
+  assert.equal(request.mock.callCount(), 2);
+});
+
+test("an abandoned transfer cannot cancel or replace a new manager's download", async t => {
+  installBuild(t);
+  const abandoned = new GLTFLoader(new LoadingManager());
+  const active = new GLTFLoader(new LoadingManager());
+  const gz = gzipSync(JSON.stringify({ asset: { version: "2.0" }, scenes: [{ name: "active" }] }));
+  const request = t.mock.method(globalThis, "fetch", async () => new Response(gz));
+  const fallback = t.mock.method(abandoned, "loadAsync", async () => assert.fail("cancelled fallback"));
+  const stale = loadSceneModel(abandoned, model);
+  const live = loadSceneModel(active, model);
+  abandoned.manager.abort();
+  await assert.rejects(stale, { name: "AbortError" });
+  assert.equal((await live).scene.name, "active");
+  assert.equal(fallback.mock.callCount(), 0);
+  assert.equal(request.mock.calls[1]?.arguments[1]?.signal, active.manager.abortController.signal);
+});
+
 test("both asynchronous maps and repeated prop samplers recover from failed derivatives", async t => {
   installBuild(t);
   const loader = new TextureLoader();

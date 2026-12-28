@@ -20,7 +20,14 @@ cf deploy --prebuilt --tag "$(git rev-parse --short HEAD)"
 
 On the first deployment only, supply `--secrets-file` with a private JSON file outside the repository containing the generated staging secret. Reuse the configured secret on updates. The build uses Cloudflare Build Output v1 so the Worker can use its own Node-compatible bundle without rebuilding the game with a different Vite version. Native static assets bypass the Worker. Security headers come from `vercel.json`.
 
-Verify `X-Clawd-Revision` against the deployed commit, run `pnpm smoke:public` and `pnpm verify:skills` with `BASE_URL` set to the staging origin. Verify a test run, rejected replay and the three profile reads on staging. Compare desktop, touch and agent sessions on both hosts. Retain the previous working version and verify old tabs can finish during a deployment before routing public traffic here. If needed, roll the staging Worker back separately. A code rollback does not undo schema changes.
+Verify `X-Clawd-Revision` against the deployed commit. Use a fresh shell without Vercel credentials and the exact approved staging origin.
+
+```sh
+env -u VERCEL_AUTOMATION_BYPASS_SECRET SKILLS_URL=/skills.md BASE_URL="${STAGING_ORIGIN:?}" pnpm smoke:public
+env -u VERCEL_AUTOMATION_BYPASS_SECRET SKILLS_URL=/skills.md BASE_URL="${STAGING_ORIGIN:?}" pnpm verify:skills
+```
+
+Verify a test run, rejected replay and the three profile reads on staging. Compare desktop, touch and agent sessions on both hosts. Retain the previous working version and verify old tabs can finish during a deployment before routing public traffic here. If needed, roll the staging Worker back separately. A code rollback does not undo schema changes.
 
 ## Database and server environment
 

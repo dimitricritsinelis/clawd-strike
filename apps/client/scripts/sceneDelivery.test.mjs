@@ -65,6 +65,7 @@ test("packed desktop GLBs share textures without changing geometry or source ass
   await save(paths.floors, { materials: [] });
   const published = new Map();
   const build = () => packScene(dir, join(dir, "cache"), paths, (url, bytes) => {
+    if (url.endsWith(".bin")) assert.equal(bytes[9], 3, "gzip OS marker matches the Linux release");
     const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 32);
     assert.equal(url.split("/").at(-1).split(".")[0], hash);
     published.set(url, bytes);

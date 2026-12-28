@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { gzipAsset } from "./lib/gzipAsset.mjs";
 import { Texture, TextureLoader } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { loadRuntimeMaterials } from "../src/runtime/bootstrap/assetLoading.ts";
@@ -72,4 +72,4 @@ function compare(a, b) {
   a.children.forEach((child, i) => compare(child, b.children[i]));
 }
 roots.forEach((root, i) => compare(root, replay[i]));
-process.stdout.write(gzipSync(plan));
+process.stdout.write(gzipAsset(plan));

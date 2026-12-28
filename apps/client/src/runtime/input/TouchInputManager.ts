@@ -233,7 +233,7 @@ export class TouchInputManager {
       }
     }
 
-    if (claimed) {
+    if (claimed && e.cancelable) {
       e.preventDefault();
     }
   };
@@ -279,7 +279,7 @@ export class TouchInputManager {
     }
 
     // Only suppress browser gestures for touches we're tracking
-    if (handled) {
+    if (handled && e.cancelable) {
       e.preventDefault();
     }
   };
@@ -320,7 +320,7 @@ export class TouchInputManager {
     }
 
     // Only suppress default for touches we were tracking
-    if (handled) {
+    if (handled && e.cancelable) {
       e.preventDefault();
     }
   };
