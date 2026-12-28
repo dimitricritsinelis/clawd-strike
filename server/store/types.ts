@@ -16,9 +16,7 @@ import {
   type SharedChampionStatsNameRollup,
   type SharedChampionStatsDailyRollup,
 } from "../highScoreStats.js";
-import {
-  type SharedChampionConnectionEnvKey,
-} from "./connection.js";
+import type { SharedChampionConnectionEnvKey } from "./connection.js";
 
 export type ChampionRow = {
   board_key: string;

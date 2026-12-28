@@ -174,6 +174,7 @@ function normalizePlayerNameKey(value: string): string {
 
 export function resolveBuildId(): string | null {
   const value = process.env.VERCEL_GIT_COMMIT_SHA
+    ?? process.env.CLAWD_RELEASE_SHA
     ?? process.env.VERCEL_GIT_COMMIT_REF
     ?? process.env.VERCEL_URL
     ?? process.env.VERCEL_BRANCH_URL

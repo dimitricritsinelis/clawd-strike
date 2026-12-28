@@ -1,7 +1,5 @@
-import {
-  getPool,
-  withTransaction,
-} from "./connection.js";
+import type { Pool } from "pg";
+import { withTransaction } from "./transaction.js";
 import {
   type ResolvedSharedChampionStatsFilters,
   resolveBuildId,
@@ -17,9 +15,6 @@ import {
   type NameRollupRow,
   type DailyRollupRow,
 } from "./types.js";
-import {
-  ensureSchemaReady,
-} from "./maintenance.js";
 import {
   deriveSharedChampionBoardKey,
   SITEWIDE_CHAMPION_BOARD_KEY,
@@ -106,7 +101,11 @@ function applyRunFiltersSql(
   return clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
 }
 
-export function createPostgresSharedChampionStore(): SharedChampionStore {
+// Runtime-specific pooling and schema setup stay outside the shared SQL implementation.
+export function createPostgresStore(
+  getPool: (kind: "read" | "write") => Pool,
+  ensureSchemaReady: () => Promise<void>,
+): SharedChampionStore {
   return {
     async getChampion(identity = null) {
       await ensureSchemaReady();
@@ -119,7 +118,7 @@ export function createPostgresSharedChampionStore(): SharedChampionStore {
     },
     async consumeRateLimit(key, limit) {
       await ensureSchemaReady();
-      const accepted = await withTransaction(async (client) => {
+      const accepted = await withTransaction(getPool("write"), async (client) => {
         // Serialize only this namespaced fingerprint. The lock, count and
         // reservation share one transaction, including across app instances.
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0));", [key]);
@@ -207,7 +206,7 @@ export function createPostgresSharedChampionStore(): SharedChampionStore {
         throw new Error("Competitive runs require a token-bound gameplay profile identity.");
       }
       const boardKey = deriveSharedChampionBoardKey(identity);
-      return withTransaction(async (client) => {
+      return withTransaction(getPool("write"), async (client) => {
         const championResult = await client.query<ChampionMutationRow>(UPSERT_CHAMPION_SQL, [
           boardKey,
           SHARED_CHAMPION_SCORE_RULESET,

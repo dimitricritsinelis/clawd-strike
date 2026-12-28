@@ -8,7 +8,7 @@
   "ignore": ["scripts/sdk/template/**"],
   "workspaces": {
     ".": {
-      "entry": ["api/**/*.ts", "server/*.test.ts", "scripts/**/*.test.{ts,mjs}", "apps/shared/*.test.ts"],
+      "entry": ["api/**/*.ts", "server/*.test.ts", "scripts/**/*.test.{ts,mjs}", "scripts/cloudflare/worker.ts", "apps/shared/*.test.ts"],
       "project": ["api/**/*.ts", "server/**/*.ts", "scripts/**/*.{ts,mjs}", "apps/shared/**/*.ts"]
     },
     "apps/client": {

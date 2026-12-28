@@ -2,7 +2,7 @@ import {
   fingerprintClientIp,
   protectJsonWriteRequest,
 } from "./highScoreSecurity.js";
-import { errorResponse, jsonResponse } from "./http.js";
+import { databaseErrorCode, errorResponse, jsonResponse } from "./http.js";
 import { parseCurrentGameplayProfileIdentity } from "../apps/shared/highScore.js";
 import type { GameplayProfileIdentity } from "../apps/shared/gameplayProfile.js";
 import type { SharedChampionStore } from "./highScoreStoreImpl.js";
@@ -102,7 +102,7 @@ export async function handleSharedChampionRequest(
 
     return errorResponse(405, "Method not allowed.");
   } catch (error) {
-    console.error("[shared-champion] request failed", error);
+    console.error("[shared-champion] request failed", databaseErrorCode(error));
     return errorResponse(500, "Shared champion request failed.");
   }
 }
