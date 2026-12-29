@@ -8,6 +8,40 @@ import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { assertSameAccessors, parseGlb, sharedTextureName, writeGlb } from "../../../scripts/assets/lib/glbTextures.mjs";
 import { packScene, smallerLosslessWebp } from "./sceneDelivery.mjs";
+import { MARKET_AMBIENCE_URL } from "../src/runtime/assetManifests.ts";
+import { sceneAssets } from "../src/runtime/sceneAssets.ts";
+import { loadMarketAmbience } from "../src/runtime/render/sceneDelivery.ts";
+
+test("the compressed crowd loop restores every WAV byte and retries the source on corruption", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "market-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const wav = await readFile(new URL("../public" + MARKET_AMBIENCE_URL, import.meta.url));
+  await mkdir(join(dir, dirname(MARKET_AMBIENCE_URL)), { recursive: true });
+  await writeFile(join(dir, MARKET_AMBIENCE_URL), wav);
+  await mkdir(join(dir, "textures"));
+  await writeFile(join(dir, "empty.json"), '{"materials":[],"models":[]}');
+  const output = new Map();
+  const paths = { walls: "empty.json", floors: "empty.json", props: "empty.json", facades: "empty.json", market: MARKET_AMBIENCE_URL };
+  const urls = await packScene(dir, join(dir, "cache"), paths, (url, bytes) => output.set(url, bytes));
+  const compressed = output.get(urls[MARKET_AMBIENCE_URL]);
+  assert.ok(compressed.length < wav.length);
+  globalThis.location = new URL("https://test.local/");
+  Object.assign(sceneAssets, urls);
+  t.after(() => {
+    delete globalThis.location;
+    delete sceneAssets[MARKET_AMBIENCE_URL];
+  });
+  let fail = false;
+  const request = t.mock.method(globalThis, "fetch", async url => new Response(
+    url === MARKET_AMBIENCE_URL ? wav : fail ? new Uint8Array(3) : compressed,
+  ));
+  assert.deepEqual(Buffer.from(await loadMarketAmbience()), wav);
+  assert.equal(request.mock.callCount(), 1);
+  fail = true;
+  assert.deepEqual(Buffer.from(await loadMarketAmbience()), wav);
+  assert.equal(request.mock.callCount(), 3);
+  assert.equal(request.mock.calls.at(-1).arguments[0], MARKET_AMBIENCE_URL);
+});
 
 test("a lossless encoder must preserve RGB hidden by fully transparent pixels", async () => {
   const transparent = await sharp({
@@ -127,5 +161,144 @@ test("desktop color stays sharp and independent data channels are never chroma s
   for (const [url, width] of [["/normal.png", 1536], ["/arm.png", 1024]]) {
     const meta = await metadata(url);
     assert.deepEqual([meta.format, meta.chromaSubsampling, meta.width, meta.height], ["jpeg", "4:4:4", width, width / 16]);
+    assert.equal(meta.isProgressive, true);
+    const sequential = await sharp(png).resize(width).jpeg({ quality: 85, chromaSubsampling: "4:4:4" }).toBuffer();
+    const pixels = bytes => sharp(bytes).raw().toBuffer();
+    assert.deepEqual(await pixels(emitted.get(map[url])), await pixels(sequential));
   }
+});
+
+test("desktop surface packing checks detail, outliers and independent channels before changing delivery", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "scene-detail-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const paths = {
+    walls: "/walls.json", floors: "/floors.json", facades: "/facades.json", props: "/props.json",
+  };
+  await mkdir(join(dir, "textures"));
+  for (const file of [paths.facades, paths.props]) await writeFile(join(dir, file), '{"models":[]}');
+  await writeFile(join(dir, paths.floors), '{"materials":[]}');
+  const materials = [
+    { textures: { "1k": { albedo: "soft.png", normal: "relief.png", arm: "surface.png" } } },
+    { textures: { "1k": { albedo: "edge.png", arm: "cutout.png" } } },
+  ];
+  await writeFile(join(dir, paths.walls), JSON.stringify({ materials }));
+  const width = 1024, height = 512;
+  const pixels = Buffer.alloc(width * height * 3);
+  const input = () => sharp(pixels, { raw: { width, height, channels: 3 } });
+  const save = name => input().png({ compressionLevel: 0 }).toFile(join(dir, name));
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = (y * width + x) * 3;
+    pixels[i] = 128 + Math.round(22 * Math.sin(y / 54) + 11 * Math.sin(x / 57));
+    pixels[i + 1] = 128 + Math.round(14 * Math.cos(x / 73));
+    pixels[i + 2] = 245;
+  }
+  await save("soft.png");
+  pixels.set([255, 0, 0], 303);
+  await save("edge.png");
+  await input().ensureAlpha(0.5).png().toFile(join(dir, "cutout.png"));
+  // Alternating red and green values would collapse under 4:2:0 sampling.
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = (y * width + x) * 3;
+    pixels[i] = x % 2 ? 100 : 156;
+    pixels[i + 1] = y % 2 ? 100 : 156;
+    pixels[i + 2] = 241;
+  }
+  await save("relief.png");
+  await save("surface.png");
+  const emitted = new Map();
+  const build = (cache = "cache") => packScene(dir, join(dir, cache), paths, (url, bytes) => emitted.set(url, bytes));
+  const previousThreads = sharp.concurrency();
+  t.after(() => sharp.concurrency(previousThreads));
+  sharp.concurrency(4);
+  const urls = await build();
+  assert.equal(sharp.concurrency(), 4);
+  assert.deepEqual(await build(), urls);
+  sharp.concurrency(2);
+  assert.deepEqual(await build("clean-cache"), urls, "a different host CPU count must not change content hashes");
+  assert.equal(sharp.concurrency(), 2);
+  const packed = name => sharp(emitted.get(urls["/" + name]));
+  const soft = await packed("soft.png").metadata();
+  assert.deepEqual([soft.width, soft.height], [512, 256]);
+  const edge = await packed("edge.png").metadata();
+  assert.deepEqual([edge.width, edge.height], [width, height]);
+  assert.deepEqual(await packed("cutout.png").raw().toBuffer(), await sharp(join(dir, "cutout.png")).raw().toBuffer());
+  assert.equal(urls["/relief.png"], urls["/surface.png"]);
+  assert.match(urls["/relief.png"], /^\/build\/bazaar\/[\da-f]{32}\.avif$/);
+  const { data, info } = await packed("relief.png").raw().toBuffer({ resolveWithObject: true });
+  assert.deepEqual([info.width, info.height, info.channels], [width, height, 3]);
+  assert.ok(data.every((value, i) => Math.abs(value - pixels[i]) < 20));
+
+  await writeFile(join(dir, paths.walls), JSON.stringify({
+    materials: [{ textures: { "1k": { normal: "missing.png" } } }],
+  }));
+  await assert.rejects(build(), { code: "ENOENT" });
+  assert.equal(sharp.concurrency(), 2, "restore the caller's worker settings on errors");
+});
+
+test("mobile delivery shares exact duplicates and gates only opaque color against the legacy pixels", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "scene-mobile-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const paths = {
+    walls: "/walls.json", floors: "/floors.json", facades: "/facades.json", props: "/props.json",
+    mobile: { folder: "/textures/mobile-v1/", size: 128 },
+  };
+  await mkdir(join(dir, "textures"));
+  for (const url of [paths.walls, paths.floors]) await writeFile(join(dir, url), '{"materials":[]}');
+  await writeFile(join(dir, paths.props), '{"models":[]}');
+  await writeFile(join(dir, paths.facades), '{"models":[{"url":"house.glb"}]}');
+
+  const pixels = Buffer.alloc(128 * 64 * 3);
+  let seed = 11;
+  for (let i = 0; i < pixels.length; i += 3) {
+    seed = (seed * 16807) % 2147483647;
+    const gray = Math.round(112 + 42 * Math.sin(i / 1900) + 32 * Math.cos(i / 145) + seed % 4);
+    pixels.fill(gray, i, i + 3);
+  }
+  const input = () => sharp(pixels, { raw: { width: 128, height: 64, channels: 3 } });
+  const maps = [
+    await input().png().toBuffer(), await input().png({ compressionLevel: 0 }).toBuffer(),
+    await input().png({ compressionLevel: 2 }).toBuffer(), await input().ensureAlpha(0.5).png().toBuffer(),
+    await input().png({ compressionLevel: 4 }).toBuffer(),
+  ];
+  // One high-contrast seam is enough to reject a candidate, even if the rest is accurate.
+  pixels.set([255, 0, 0], 123);
+  maps.push(await input().png().toBuffer());
+  const names = maps.map(png => sharedTextureName(png, "image/png"));
+  assert.equal(new Set(names).size, maps.length);
+  for (const [index, png] of maps.entries()) await writeFile(join(dir, "textures", names[index]), png);
+  const materials = maps.map((_, index) => ({
+    pbrMetallicRoughness: { baseColorTexture: { index } },
+  }));
+  materials[1] = { normalTexture: { index: 1 } };
+  materials[2].occlusionTexture = { index: 2 };
+  materials[4].alphaMode = "MASK";
+  await writeFile(join(dir, "house.glb"), writeGlb({
+    images: names.map(name => ({ uri: "textures/" + name })),
+    textures: names.map((_, source) => ({ source })), materials,
+  }));
+  const emitted = new Map();
+  const build = () => packScene(dir, join(dir, "cache"), paths, (url, bytes) => emitted.set(url, bytes));
+  const urls = await build();
+  assert.deepEqual(await build(), urls);
+  const legacy = names.map(name => paths.mobile.folder + name + ".webp");
+  const selected = legacy.map(url => urls[url] ?? url);
+  const catalog = JSON.parse(emitted.get("/mobile-textures.json"));
+  assert.equal(catalog.textures.length, maps.length);
+  for (const [index, png] of maps.entries()) {
+    const original = await sharp(png).resize(128, 128, { fit: "inside", withoutEnlargement: true })
+      .webp({ lossless: true, effort: 2 }).toBuffer();
+    assert.deepEqual(emitted.get(legacy[index]), original);
+    if (index !== 0) assert.deepEqual(emitted.get(selected[index]), original);
+  }
+  assert.equal(selected[1], selected[2]);
+  assert.equal(selected[1], selected[4]);
+  assert.match(selected[0], /^\/build\/bazaar\/.+\.webp$/);
+  const result = emitted.get(selected[0]);
+  assert.ok(result.length < emitted.get(legacy[0]).length);
+  const before = await sharp(maps[0]).raw().toBuffer();
+  const after = await sharp(result).raw().toBuffer();
+  assert.equal(before.length, after.length);
+  const error = before.map((v, i) => Math.abs(v - after[i]));
+  assert.ok(error.every(value => value <= 12));
+  assert.ok(10 * Math.log10(255 ** 2 * error.length / error.reduce((sum, v) => sum + v ** 2, 0)) >= 45);
 });

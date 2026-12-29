@@ -40,6 +40,7 @@ import { planVisualWallSegments } from "../architecture/visualWallSegments";
 import { applyWallShaderTweaks } from "../../render/materials/applyWallShaderTweaks";
 import { applySurfaceWeathering, createSurfaceDetailSet } from "../../render/materials/surfaceWeathering";
 import { bakeBazaarLightSteps, BAZAAR_INDIRECT_LIGHT } from "../atmosphere/bazaarLight";
+import { buildSoukSunlight } from "../atmosphere/soukSunlight";
 import { buildArrivalPaving, buildCourtPaving, buildGardenPaving } from "./courtPaving";
 import { buildStreetAtmosphereSteps, buildMobileCircuitSteps, STREET_DETAIL_MATERIAL_IDS, atmosphereAppliesTo } from "../atmosphere/buildStreetAtmosphere";
 import { resolveWallShaderProfile } from "../walls/wallShaderProfiles";
@@ -1342,6 +1343,9 @@ export function* buildBlockoutSteps(spec: RuntimeBlockoutSpec, options: Blockout
       traversalSurfaces, detail,
       indirectLight: { sky: yield* bakeBazaarLightSteps(traversalSurfaces, root.getObjectByName("r8-atmosphere"), options.sunOffset), fragment: BAZAAR_INDIRECT_LIGHT },
     });
+    if (options.facadeModels && options.sunOffset && options.sunOffset.y > 0) {
+      root.add(buildSoukSunlight(options.sunOffset));
+    }
   }
 
   yield;

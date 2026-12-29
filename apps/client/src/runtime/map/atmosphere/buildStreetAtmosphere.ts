@@ -30,6 +30,7 @@ import { buildDecorativePalms } from "../props/buildDecorativePalms";
 import type { RuntimeAnchorsSpec } from "../spec/types";
 import atmosphereJson from "./atmosphere.json";
 import { buildCourtShade } from "./courtShade";
+import { takeDistricts } from "./districtGeometry";
 import { buildDistrictSteps, dressDistricts } from "./buildDistricts";
 import { buildMarketDressingSteps, type MarketDressing } from "./buildMarketDressing";
 
@@ -735,7 +736,10 @@ function atmosphereMaterialFactory(wallMaterials: WallMaterialLibrary | null, qu
 }
 
 function wovenCloth({ packed }: AtmosphereMaterialFactory): MeshStandardMaterial {
-  return packed("ph_hessian_230", "r8_awning_cloth", "#ffffff", { tint: "#ffffff", gain: 2.4, tileScale: 2.2, side: DoubleSide });
+  const cloth = packed("ph_hessian_230", "r8_awning_cloth", "#ffffff",
+    { tint: "#ffffff", gain: 2.4, tileScale: 1.75, roughness: 1, side: DoubleSide });
+  cloth.normalScale.setScalar(0.36);
+  return cloth;
 }
 
 function materialSet(wallMaterials: WallMaterialLibrary | null, quality: WallTextureQuality, floorTopY: number): Record<string, MeshStandardMaterial> {
@@ -812,7 +816,8 @@ export function* buildStreetAtmosphereSteps(options: BuildStreetAtmosphereOption
   if (!options.data) {
     buildCourtShade(batches);
     yield;
-    yield* buildDistrictSteps(root, factory, wovenCloth(factory), options.circuit ? "all" : "original");
+    yield* buildDistrictSteps(root, factory, wovenCloth(factory), options.circuit ? "all" : "original",
+      options.circuit ? takeDistricts(options.wallMaterials) : undefined);
   }
   batches.build(root, materials, new Set(["cloth", "appliance", "metalBox", "tank", "roomPlaster", "roomTrim", "panel", "dish", "iron", "brick", "concrete", "timber", "void"]));
 

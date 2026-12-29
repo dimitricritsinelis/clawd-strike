@@ -9,6 +9,7 @@ type Point = Readonly<{ x: number; y: number; z: number }>;
 // Ten enemies can connect at most 45 pairs. Each link uses at most 32
 // trunk segments, 4 eight-segment forks and 18 contact particles.
 const CAPACITY = 4096;
+const RETIRE_BATCH = 256;
 const LIFETIME_S = 0.24;
 const ARC_S = 0.32;
 const BOLT = 0;
@@ -49,6 +50,7 @@ export class BuffImpactFx {
   private readonly next = new Vector3();
   private cursor = 0;
   private expiresAt = 0;
+  private pendingRetirement: { count: number; effects: number; debris: number } | null = null;
 
   constructor(scene: Scene) {
     const quad = new PlaneGeometry();
@@ -575,6 +577,7 @@ export class BuffImpactFx {
   // Upload the emitted range once per burst. A glint changes 32 bytes
   // instead of rewriting 128 KiB of pooled endpoints.
   private publish(first: number, strokes = false): void {
+    if (this.cursor < first) this.pendingRetirement = null; // Ring wrapped over the old prefix.
     this.mesh.material.uniforms.uReduced!.value = this.reducedMotion?.matches ?? false;
     for (const attribute of strokes ? [this.starts, this.ends, this.strokes] : [this.starts, this.ends]) {
       if (this.cursor < first) {
@@ -604,12 +607,33 @@ export class BuffImpactFx {
     this.contacts.length = 0;
     this.clock.value += dt;
     this.debrisClock.value += debrisDt;
-    if (this.clock.value >= this.expiresAt && this.debrisClock.value >= this.debrisExpiresAt) this.clear();
+    if (this.clock.value >= this.expiresAt && this.debrisClock.value >= this.debrisExpiresAt) return this.clear();
+
+    // Sustained fire can outlast every particle without ever emptying the
+    // pool. Retire a whole prefix once both its clocks have elapsed. This
+    // keeps the draw compact without scanning or moving particles each tick.
+    const { geometry } = this.mesh;
+    const batch = this.pendingRetirement;
+    if (batch && this.clock.value >= batch.effects && this.debrisClock.value >= batch.debris) {
+      for (const attribute of [this.starts, this.ends, this.strokes]) {
+        attribute.array.copyWithin(0, batch.count * 4, this.cursor * 4);
+        attribute.clearUpdateRanges();
+        attribute.addUpdateRange(0, (this.cursor - batch.count) * 4);
+        attribute.needsUpdate = true;
+      }
+      this.cursor -= batch.count;
+      geometry.instanceCount = this.cursor;
+      this.pendingRetirement = null;
+    }
+    if (!this.pendingRetirement && geometry.instanceCount >= RETIRE_BATCH) {
+      this.pendingRetirement = { count: this.cursor, effects: this.expiresAt, debris: this.debrisExpiresAt };
+    }
   }
 
   clear(): void {
     this.mesh.visible = false;
     this.mesh.geometry.instanceCount = 0;
+    this.pendingRetirement = null;
     this.contacts.length = 0;
     this.starts.clearUpdateRanges();
     this.ends.clearUpdateRanges();

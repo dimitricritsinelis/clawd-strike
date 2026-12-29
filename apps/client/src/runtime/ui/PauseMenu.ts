@@ -5,8 +5,11 @@ import { createBuffDisplayCopy } from "./BuffDisplayCopy";
 import { element, icon, menuButton, menuHeader } from "./menuElements";
 
 function addHowToPlay(panel: HTMLElement, tuning: GameplayTuning): void {
+  const { killHeal, killReserveAmmo, reserveCapacity, waveStartHealth, magazineCapacity, waveStartReserve } = tuning.player.economy;
   panel.append(
     element("p", "", `Clear ${getWaveEnemyCount(1)} enemies in waves 1 and 2, ${getWaveEnemyCount(3)} in waves 3 and 4, then ${getWaveEnemyCount(5)} from wave 5. The count includes reinforcements. Headshot kills score double.`),
+    element("h3", "", "Health and ammo"),
+    element("p", "", `Each kill restores up to ${killHeal} HP and adds up to ${killReserveAmmo} reserve rounds (${reserveCapacity} max). Vampire restores ${tuning.buffs.vampireKillHeal} HP per kill instead, up to ${tuning.buffs.vampireMaxHealth} HP total. Each wave starts with at least ${waveStartHealth} HP, ${magazineCapacity} rounds loaded and ${waveStartReserve} in reserve.`),
     element("h3", "", "Buffs"),
     element("p", "", `An offensive orb drops within your first ${tuning.buffs.openingDrop.byKill} kills. Shoot it or walk over it to collect the buff. Different buffs stack. Open Buffs in the pause menu to see every effect.`),
   );
@@ -95,6 +98,7 @@ function recordRow(title: string, testId: string) {
 export class PauseMenu {
   private readonly root = element("div", "arena-menu pause-overlay");
   private readonly home = element("section", "arena-panel arena-home");
+  private readonly header = menuHeader();
   private readonly session = recordRow("Session best", "session-best");
   private readonly world = recordRow("World champion", "world-champion");
   private readonly status = element("p", "arena-status");
@@ -154,9 +158,26 @@ export class PauseMenu {
       });
     });
     leave.prepend(icon("exit"));
-    this.home.append(menuHeader(), element("h2", "", "Paused"), resume, nav, leave);
+    this.home.append(this.header, element("h2", "", "Paused"), resume, nav, leave);
     this.root.append(this.home);
     mountEl.append(this.root);
+  }
+
+  enableSound(muted: boolean, onChange: (enabled: boolean) => void): void {
+    const state = element("span");
+    const button = menuButton("Sound", "arena-sound", () => {
+      muted = !muted;
+      render();
+      onChange(!muted);
+    });
+    const render = () => {
+      state.textContent = muted ? "Off" : "On";
+      button.setAttribute("aria-pressed", String(!muted));
+    };
+    button.setAttribute("aria-label", "Sound");
+    button.append(state);
+    render();
+    this.header.append(button);
   }
 
   setSessionBest(value: number, holder: string | null): void {

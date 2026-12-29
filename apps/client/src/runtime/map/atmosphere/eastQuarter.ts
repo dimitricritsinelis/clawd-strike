@@ -4,6 +4,7 @@ import { box, type Batches, type StreetAtmosphere, type Vec2 } from "./buildStre
 import { bronze, cutStone, face, glaze, iron, limestone, ochre, stone, walnut, wood, type Face } from "./courtGeometry";
 import { cascade } from "./courtGarden";
 import { drape, dyeShelf, indigo, madder, saffron, sailHems, sampleRail, verdigris } from "./eastTextiles";
+import { SOUK_ROOF } from "./soukSunlight";
 
 const pale = "#ffe6b9";
 const cedar = "#ac7344";
@@ -162,7 +163,8 @@ function souk(b: Batches) {
   sailHems(face(b, 47, 6.642, 46, [0, 1]), 0.37, verdigris);
   // The existing white sails stop at 37.2 and restart at 44.3. The two
   // cross beams sit on solid masonry to either side of the mid passage.
-  const roof = face(b, 47, 5.789, 41.425, [0, 1]);
+  const { x: centerX, y, z: centerZ, bank, rise, pitch } = SOUK_ROOF;
+  const roof = face(b, centerX, y, centerZ, [0, 1]);
   for (const z of [-3.061, 3.061]) {
     roof.block(wood, walnut, 12.06, 0.302, 0.24, 0, 0, z);
     for (const side of [-1, 1]) {
@@ -175,7 +177,7 @@ function souk(b: Batches) {
     for (const x of [1.71, 5.739]) roof.block(wood, walnut, 0.149, 0.169, 6.418, x * side, 0.224, 0);
     for (let i = -10; i <= 10; i++) {
       roof.add(wood, i % 2 ? cedar : walnut, box(4.532, 0.067, 0.132).rotateX(0.251)
-        .translate(side * 3.691, 0.353, i * 0.293));
+        .translate(side * bank, rise, i * pitch));
     }
   }
   // The former southern booth is now the entrance to Indigo Yard.

@@ -1,4 +1,5 @@
 import type { HitDirection } from "../../../../shared/agentAssault";
+import type { PublicBuffCaption } from "../../../../shared/publicAgentContract";
 import type { Game } from "../game/Game";
 import type { RuntimeControlMode } from "../utils/UrlParams";
 import type { RuntimeLaunchSelection } from "../../loading-screen/types";
@@ -353,6 +354,7 @@ export type PublicAgentObserveState = {
   sharedChampion: SharedChampion | null;
   lastRunSummary: PublicAgentRunSummary | null;
   assault?: { stage: number; remainingS: number; enemiesAlive: number; callRemainingS: number };
+  activeBuffs?: PublicBuffCaption[];
   feedback?: PublicAgentFeedback | null;
   perception: ReturnType<Game["getPublicPerception"]>;
 };

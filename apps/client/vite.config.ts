@@ -4,7 +4,12 @@ import { coplanarPlans } from "./scripts/coplanarPlansPlugin";
 import { sceneDelivery } from "./scripts/sceneDeliveryPlugin";
 import { mobileFacadeTextures } from "./scripts/mobileFacadeTextures";
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  // The build fingerprints the imported lobby loops. In development Vite
+  // serves the same generated files directly at their public root.
+  resolve: {
+    alias: command === "serve" ? { "../../public/loading-screen/assets": "/loading-screen/assets" } : {},
+  },
   plugins: [createSharedChampionDevPlugin(), mobileFacadeTextures(), sceneDelivery(), coplanarPlans()],
   server: {
     port: parseInt(process.env.PORT || "5174", 10),
@@ -25,4 +30,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

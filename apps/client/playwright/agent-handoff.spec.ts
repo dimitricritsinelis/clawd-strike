@@ -1,14 +1,18 @@
 import { expect, test } from "@playwright/test";
+import { PUBLIC_AGENT_COMPANION_REPO_URL, PUBLIC_AGENT_SDK_REVISION } from "../../shared/publicAgentContract";
 
 function verifyPrompt(text: string, origin: string) {
   expect(text).toContain("Agent high score");
   expect(text).toContain("120-second assault");
   expect(text).toContain("radio caller");
   expect(text).not.toContain("Clear waves");
-  expect(text).toContain("git clone https://github.com/dimitricritsinelis/clawd-strike-agent-sdk.git");
+  const session = text.match(/--session ([a-zA-Z0-9_-]+)$/m)?.[1];
+  expect(session).toBeTruthy();
+  expect(text).toContain("git rev-parse HEAD matches the revision below and play.mjs exists");
+  expect(text).toContain(`mkdir clawd-agent-${session} && cd clawd-agent-${session} && git clone --no-checkout ${PUBLIC_AGENT_COMPANION_REPO_URL}.git . && git checkout --detach ${PUBLIC_AGENT_SDK_REVISION}`);
+  expect(text).toContain("If setup fails or play.mjs is missing, stop");
   expect(text).toContain(`${origin}/skills.md`);
   expect(text).toContain(`node play.mjs --url ${origin} --session `);
-  expect(text).toMatch(/--session [a-zA-Z0-9_-]+$/m);
   expect(text).toContain("15 completed attempts");
   expect(text).toContain("20 minutes");
   expect(text).toContain("src/policies/visible-target.mjs");
@@ -21,6 +25,7 @@ function verifyPrompt(text: string, origin: string) {
   expect(text).toContain("wait for my advice in chat");
   expect(text).toContain("without waiting for approval");
   expect(text).not.toMatch(/qa=|PrivateQuery|PrivateFragment/);
+  return text.replaceAll(session!, "SESSION");
 }
 
 test("Agent Mode hands a complete, deployment-specific task to a coding agent without launching the game", async ({ page }) => {
@@ -47,7 +52,7 @@ test("Agent Mode hands a complete, deployment-specific task to a coding agent wi
   await page.keyboard.press("Enter");
   await expect(page.locator("#agent-help")).toContainText("Copied");
   const first = await page.evaluate(() => navigator.clipboard.readText());
-  verifyPrompt(first, new URL(page.url()).origin);
+  const firstTemplate = verifyPrompt(first, new URL(page.url()).origin);
   await expect(page.getByTestId("agent-name")).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("agent-mode")).toBeFocused();
@@ -57,7 +62,7 @@ test("Agent Mode hands a complete, deployment-specific task to a coding agent wi
   await expect(page.locator("#agent-help")).toContainText("Copied");
   const second = await page.evaluate(() => navigator.clipboard.readText());
   expect(second).not.toEqual(first);
-  expect(second.split("--session ")[0]).toEqual(first.split("--session ")[0]);
+  expect(verifyPrompt(second, new URL(page.url()).origin)).toEqual(firstTemplate);
 });
 
 for (const reason of ["missing", "denied"]) {

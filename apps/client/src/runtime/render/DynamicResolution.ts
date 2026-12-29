@@ -11,10 +11,22 @@ export type DynamicResolutionOptions = {
   /** Frame interval to hold, in ms (60 fps). */
   targetFrameMs?: number;
   /** Only offer steps for effects the desktop actually uses and hasn't pinned. */
-  desktop?: { ao: boolean; msaa: boolean };
+  desktop?: {
+    ao: boolean;
+    msaa: boolean;
+    startPixelRatio?: number;
+    history?: { level: number | null; save: (level: number) => void } | undefined;
+  };
 };
 
+export const DESKTOP_START_PIXELS = 2560 * 1440;
+/** The canvas AA request is immutable. Budget it against the largest eligible draw. */
+export function withinDesktopSampleBudget(width: number, height: number, dpr: number): boolean {
+  return width * height * dpr ** 2 <= DESKTOP_START_PIXELS;
+}
+
 const WINDOW_MS = 1000;
+const COUNTDOWN_WINDOW_MS = 500;
 const WARMUP_MS = 3000;
 const DESKTOP_WARMUP_MS = 2000;
 const HOLD_MS = 6000;
@@ -35,6 +47,9 @@ export class DynamicResolution {
   private pending: { from: number; beforeMs: number; kind: "down" | "up" } | null = null;
   private cpuBoundUntilMs = 0;
   private slowWindows = 0;
+  private stableWindows = 0;
+  private combatUntilMs = 0;
+  private canRaiseDuringCountdown = false;
 
   constructor(options: DynamicResolutionOptions) {
     const step = options.step ?? 0.25;
@@ -44,14 +59,24 @@ export class DynamicResolution {
     const levels: number[] = [options.maxPixelRatio];
     if (this.desktop?.ao) levels.push(options.maxPixelRatio);
     if (this.desktop?.msaa) levels.push(options.maxPixelRatio);
+    const start = this.desktop?.startPixelRatio ?? options.maxPixelRatio;
     let ratio = options.maxPixelRatio;
     while (ratio > options.minPixelRatio + 1e-6) {
       const delta = this.desktop && ratio <= 1 ? 0.125 : step;
-      const floor = this.desktop && ratio > 1 ? Math.max(1, options.minPixelRatio) : options.minPixelRatio;
-      ratio = Math.max(ratio - delta, floor);
-      levels.push(Math.round(ratio * 1000) / 1000);
+      const floor = ratio > start ? start : options.minPixelRatio;
+      ratio = Math.max(ratio - delta, this.desktop && ratio > 1 ? Math.max(1, floor) : floor);
+      // Preserve the exact budget (e.g. 2/3 on UHD) and step down from
+      // there, so the next probe makes a meaningful difference in pixels.
+      if (ratio === start) this.level = levels.length;
+      levels.push(ratio === start ? start : Math.round(ratio * 1000) / 1000);
     }
     this.levels = levels;
+    this.canRaiseDuringCountdown = this.level > 0;
+    const saved = this.desktop?.history?.level;
+    if (saved != null && Number.isInteger(saved) && saved >= this.level && saved < levels.length) {
+      this.level = saved;
+      this.canRaiseDuringCountdown = false;
+    }
     this.targetFrameMs = options.targetFrameMs ?? 1000 / 60;
   }
 
@@ -69,23 +94,30 @@ export class DynamicResolution {
     return this.desktop.msaa && (this.level === 0 || (this.desktop.ao && this.level === 1));
   }
 
+  markCombat(nowMs: number): void {
+    if (this.desktop) this.combatUntilMs = nowMs + 2500;
+  }
+
   /** Records the interval between real draws. Returns true on any quality change. */
-  sample(intervalMs: number, nowMs: number): boolean {
+  sample(intervalMs: number, nowMs: number, countdownS = 0, reusableMsaa = false): boolean {
     this.startedAtMs ??= nowMs;
     if (!(intervalMs > 0)) {
       this.samples.length = 0;
       this.windowStartMs = null;
       this.slowWindows = 0;
+      this.stableWindows = 0;
       this.lastChangeAtMs = nowMs;
       return false;
     }
     if (!this.desktop && intervalMs > IGNORED_INTERVAL_MS) return false;
-    if (nowMs - this.startedAtMs < (this.desktop ? DESKTOP_WARMUP_MS : WARMUP_MS)) return false;
+    const calibrating = this.desktop && countdownS > 0;
+    const warmup = calibrating ? COUNTDOWN_WINDOW_MS : this.desktop ? DESKTOP_WARMUP_MS : WARMUP_MS;
+    if (nowMs - this.startedAtMs < warmup) return false;
     this.windowStartMs ??= nowMs;
     this.samples.push(intervalMs);
     // A long stall cannot make a window on its own. Repeated long frames
     // still count, including visible desktop sessions below four FPS.
-    if (nowMs - this.windowStartMs < WINDOW_MS || this.samples.length < 5) return false;
+    if (nowMs - this.windowStartMs < (calibrating ? COUNTDOWN_WINDOW_MS : WINDOW_MS) || this.samples.length < 5) return false;
     const sorted = this.samples.sort((a, b) => a - b);
     // Vsync can leave the median at 16.7 ms even with frequent 33 ms
     // frames. Trim a stall and bound any remaining spikes relative to the
@@ -97,20 +129,25 @@ export class DynamicResolution {
     const cost = Math.max(mean, median);
     this.samples = [];
     this.windowStartMs = nowMs;
-    return this.decide(cost, nowMs);
+    return this.decide(cost, nowMs, calibrating ? countdownS : 0, reusableMsaa);
   }
 
-  private decide(costMs: number, nowMs: number): boolean {
-    const slow = costMs > this.targetFrameMs * 1.12;
+  private decide(costMs: number, nowMs: number, countdownS: number, reusableMsaa: boolean): boolean {
+    // Switching to a validated single-sample buffer needs no allocation.
+    // This can recover a few missed refreshes without blurring the world.
+    const cheapAaDrop = reusableMsaa && this.allowMsaa && this.level === (this.desktop?.ao ? 1 : 0);
+    const slow = costMs > this.targetFrameMs * (cheapAaDrop ? 1.08 : 1.12);
     const holding = costMs <= this.targetFrameMs * 1.03;
+    const combat = nowMs < this.combatUntilMs;
+    const canResize = !combat || costMs > this.targetFrameMs * 1.25;
 
     if (this.pending) {
       const { from, beforeMs, kind } = this.pending;
       if (kind === "down" && costMs > beforeMs * 0.93) {
-        // A vsync-limited GPU can still miss the same refresh after changing
-        // one effect. Try the next distinct lever once, then undo both if
-        // even the combined saving fails to move cadence (e.g. CPU bound).
-        if (this.desktop && this.level === from + 1 && this.level < this.levels.length - 1
+        // Keep the original baseline through the effect changes and one
+        // actual pixel reduction. Unchanged effect cost alone cannot rule
+        // out a GPU bottleneck in the rest of the frame.
+        if (this.desktop && (canResize || cheapAaDrop) && this.level < this.levels.length - 1
           && this.pixelRatio === this.levels[from]) {
           return this.setLevel(this.level + 1, nowMs);
         }
@@ -120,19 +157,33 @@ export class DynamicResolution {
       }
       this.pending = null;
       if (kind === "up" && !holding) {
+        this.canRaiseDuringCountdown = false;
         this.holdMs = Math.min(this.holdMs * 2, MAX_BACKOFF_MS);
         return this.setLevel(from, nowMs);
       }
       if (kind === "up") this.holdMs = this.desktop ? DESKTOP_HOLD_MS : HOLD_MS;
-      return false;
+      if (!countdownS) return false;
     }
 
     this.slowWindows = slow ? this.slowWindows + 1 : 0;
-    if (this.slowWindows >= (this.desktop ? 2 : 1) && this.level < this.levels.length - 1 && nowMs >= this.cpuBoundUntilMs) {
+    // Count only settled, active windows. Neither a short probe nor a
+    // countdown without enemies moving is evidence for the next visit.
+    if (this.desktop?.history && !countdownS) {
+      this.stableWindows = holding ? this.stableWindows + 1 : 0;
+      if (this.stableWindows >= 10 && !combat) {
+        this.desktop.history.save(this.level);
+        this.stableWindows = 0;
+      }
+    }
+    if (this.slowWindows >= (this.desktop ? 2 : 1) && this.level < this.levels.length - 1 && nowMs >= this.cpuBoundUntilMs
+      && (canResize || cheapAaDrop)) {
+      this.canRaiseDuringCountdown = false;
       this.pending = { from: this.level, beforeMs: costMs, kind: "down" };
       return this.setLevel(this.level + 1, nowMs);
     }
-    if (holding && this.level > 0 && nowMs - this.lastChangeAtMs >= this.holdMs) {
+    // Leave time to measure and undo a failed upgrade before the clock expires.
+    const tryHigher = countdownS ? countdownS > 1.25 && this.canRaiseDuringCountdown : nowMs - this.lastChangeAtMs >= this.holdMs;
+    if (holding && this.level > 0 && !combat && tryHigher) {
       this.pending = { from: this.level, beforeMs: costMs, kind: "up" };
       return this.setLevel(this.level - 1, nowMs);
     }
@@ -141,6 +192,7 @@ export class DynamicResolution {
 
   private setLevel(level: number, nowMs: number): boolean {
     this.slowWindows = 0;
+    this.stableWindows = 0;
     this.lastChangeAtMs = nowMs;
     if (level === this.level) return false;
     this.level = level;

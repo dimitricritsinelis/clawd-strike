@@ -15,11 +15,13 @@ const WIDTH = 117;
 const HEIGHT = 900;
 const SIZE = 64;
 
-function surface(width: number, height: number): CanvasRenderingContext2D | null {
+function surface(width: number, height: number, animated = false): CanvasRenderingContext2D | null {
   const el = document.createElement("canvas");
   el.width = width;
   el.height = height;
-  return el.getContext("2d", { willReadFrequently: true });
+  // Keep static sprite sources local, but let the browser accelerate the
+  // two animated strips. Gameplay never reads those pixels back.
+  return el.getContext("2d", animated ? undefined : { willReadFrequently: true });
 }
 
 // The two edges share a small sprite sheet. Bake every hue at setup so the
@@ -59,9 +61,9 @@ export function createFlareArt() {
   return { sheet: ctx.canvas, palettes };
 }
 
-export function createFlareStrip(right: boolean, art: ReturnType<typeof createFlareArt>) {
+export function createFlareStrip(right: boolean, art: ReturnType<typeof createFlareArt>, animated: boolean) {
   const element = document.createElement("div");
-  const ctx = surface(WIDTH, HEIGHT);
+  const ctx = surface(WIDTH, HEIGHT, animated);
   if (!ctx || !art) return { element, draw: () => {} };
   element.append(ctx.canvas);
   ctx.lineCap = ctx.lineJoin = "round";

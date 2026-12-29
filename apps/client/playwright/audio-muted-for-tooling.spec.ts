@@ -37,6 +37,41 @@ async function audioContextCount(page: Page): Promise<number> {
   );
 }
 
+test("a late lobby mute survives Human handoff and Pause can restart and stop game audio", async ({ page }) => {
+  await instrumentAudio(page);
+  const prepared = page.waitForEvent("console", {
+    predicate: line => line.text().includes("runtime marked ready"),
+    timeout: 90_000,
+  });
+  await page.goto("/?audio=1&bootGate=1&floors=blockout&walls=blockout&ao=0", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Human", exact: true }).click();
+  const name = page.locator("#player-name-input");
+  await name.fill("Quiet");
+  await prepared;
+  // Change sound after background preparation, before the runtime owns the page.
+  await page.locator("#mute-toggle-btn").click();
+  await expect(page.locator("#mute-toggle-btn")).toHaveAttribute("aria-pressed", "true");
+  await name.press("Enter");
+  await page.waitForFunction(() => JSON.parse(window.agent_observe?.() ?? "null")?.runtimeReady);
+  await page.getByTestId("game-canvas").click();
+  await page.keyboard.press("Escape");
+  const sound = page.getByRole("button", { name: "Sound", exact: true });
+  await expect(sound).toHaveAttribute("aria-pressed", "false");
+  expect(await audioContextCount(page)).toBe(0);
+  await sound.click();
+  await expect(sound).toHaveAttribute("aria-pressed", "true");
+  expect(await audioContextCount(page)).toBe(1);
+  await sound.click();
+  await expect(sound).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("game-canvas").click();
+  await page.keyboard.press("Escape");
+  await expect(sound).toHaveAttribute("aria-pressed", "false");
+  expect(await audioContextCount(page)).toBe(1);
+  await sound.click();
+  expect(await audioContextCount(page)).toBe(2);
+});
+
 test("an agent-driven run never starts the audio engine", async ({ page }, testInfo) => {
   attachConsoleRecorder(page);
   await instrumentAudio(page);

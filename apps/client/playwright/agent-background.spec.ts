@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { PUBLIC_AGENT_STABLE_SELECTORS } from "../../shared/publicAgentContract";
 
 async function observe(page: Page) {
   return page.evaluate(() => {
@@ -16,6 +17,53 @@ async function minimize(page: Page, value: boolean) {
     window.dispatchEvent(new CustomEvent("clawd:agent-minimized", { detail: minimized }));
   }, value);
 }
+
+test("active buff captions stay current while Agent rendering is minimized", async ({ page }) => {
+  await page.goto("/?autostart=agent&name=BuffTest&god=1&floors=blockout&walls=blockout&ao=0", { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => JSON.parse(window.agent_observe?.() ?? "null")?.runtimeReady, undefined,
+    { polling: 100, timeout: 90_000 });
+  // Local QA arranges the pickups. Only the ordinary player captions expose their values.
+  await page.evaluate(() => {
+    window.__debug_set_buff_vignette!({ type: "health_boost" });
+    window.__debug_set_buff_vignette!({ type: "berserker", exclusive: false });
+  });
+  const buffs = page.locator(PUBLIC_AGENT_STABLE_SELECTORS.activeBuff);
+  const captions = () => page.evaluate(() => JSON.parse(window.agent_observe!()).activeBuffs);
+  const iron = buffs.filter({ hasText: "Iron Skin" });
+  const berserker = buffs.filter({ hasText: "Berserker" });
+  await expect(iron).toBeVisible();
+  await expect(iron).toHaveAttribute("data-buff-name", "Iron Skin");
+  await expect(iron).toHaveAttribute("data-shield", "30");
+  await expect(iron).toHaveAttribute("data-shield-capacity", "30");
+  expect(await iron.getAttribute("data-seconds")).toBeNull();
+  await expect(berserker).toHaveAttribute("data-orb-progress", "0");
+  await expect(berserker).toHaveAttribute("data-orb-goal", "3");
+  await expect(berserker).toHaveAttribute("data-orb-earned", "false");
+  expect(await captions()).toEqual(expect.arrayContaining([
+    { name: "Iron Skin", shield: 30, shieldCapacity: 30 },
+    { name: "Berserker", seconds: expect.any(Number), orbProgress: 0, orbGoal: 3, orbEarned: false },
+  ]));
+  await minimize(page, true);
+  const start = await observe(page);
+  const seconds = Number(await berserker.getAttribute("data-seconds"));
+  expect(seconds).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    await observe(page);
+    return Number(await berserker.getAttribute("data-seconds"));
+  }).toBeLessThan(seconds);
+  await page.evaluate(() => window.__debug_eliminate_all_bots!());
+  await expect(berserker).toContainText("Orb earned");
+  await expect(berserker).toHaveAttribute("data-orb-earned", "true");
+  await expect(berserker).toHaveAttribute("data-orb-progress", "3");
+  expect(await captions()).toContainEqual({
+    name: "Berserker", seconds: expect.any(Number), orbProgress: 3, orbGoal: 3, orbEarned: true,
+  });
+  expect((await observe(page)).rendered).toBe(start.rendered);
+  await minimize(page, false);
+  await page.evaluate(() => window.__debug_set_buff_vignette!({ action: "clear" }));
+  await expect(buffs).toHaveCount(0);
+  expect(await captions()).toEqual([]);
+});
 
 // Chromium can leave a minimized page "visible". Exercise the two independent
 // failure modes without faking visibility, focus, time or gameplay state.

@@ -38,15 +38,23 @@ test("Agent Assault counts two active minutes, banks a live finish and resets on
     expect(state.gameplay.alive).toBe(true);
   }
   await expect(page.locator(".hud-timer")).toHaveText("00:01");
+  await page.evaluate(() => window.__debug_set_buff_vignette!({ type: "one_tap" }));
+  await advanceRuntime(page, 17);
+  await expect(page.getByTestId("active-buff")).toContainText("One Tap");
+  expect((await observe()).activeBuffs).toEqual([{ name: "One Tap", seconds: 12 }]);
   await advanceRuntime(page, 800);
   const ended = await observe();
   expect(ended.assault.remainingS).toBe(0);
   expect(ended.gameplay).toEqual({alive:false, gameOverVisible:true});
+  expect(ended.activeBuffs).toEqual([]);
+  await expect(page.getByTestId("active-buff")).toHaveCount(0);
   expect(ended.perception).toEqual({visibleTargets:[], movementBlocked:false});
   expect(ended.health).toBeGreaterThan(0);
   expect(ended.lastRunSummary).toMatchObject({ endReason:"time-up", survivalTimeS:120, finalScore:next.score.current });
   expect(ended.score.lastRun).toBe(ended.score.current);
   await expect(page.getByTestId("game-over")).toContainText("TIME'S UP");
+  await expect(page.getByTestId("score-submission")).toHaveText("Practice run · Unranked");
+  await expect(page.getByRole("button", { name: "Return to lobby" })).toHaveCount(0);
   await expect(page.locator(".hud-timer")).toHaveText("00:00");
   await page.evaluate(() => window.agent_apply_action!({ fire:true, moveZ:1 }));
   await advanceRuntime(page, 1000);
@@ -60,6 +68,7 @@ test("Agent Assault counts two active minutes, banks a live finish and resets on
   expect(reset.assault.callRemainingS).toBe(0);
   expect(reset.score).toMatchObject({ current:0, best:ended.score.current, lastRun:ended.score.current });
   expect(reset.ammo.mag).toBe(30);
+  expect(reset.activeBuffs).toEqual([]);
   expect(reset.feedback.episodeId).not.toBe(initial.feedback.episodeId);
   expect(reset.lastRunSummary).toEqual(ended.lastRunSummary);
   expect(recorder.counts().errorCount).toBe(0);

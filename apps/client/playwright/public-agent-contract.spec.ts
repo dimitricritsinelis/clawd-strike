@@ -577,6 +577,7 @@ test("keeps the public agent payload fair and minimal in runtime", async ({ page
   expect(state.assault).toEqual({
     remainingS: expect.any(Number), stage: 1, enemiesAlive: 10, callRemainingS: 0,
   });
+  expect(state.activeBuffs).toEqual([]);
   expect(state.assault.remainingS).toBeGreaterThan(115);
   expect(state.assault.remainingS).toBeLessThanOrEqual(120);
   expect(state.ammo).toEqual({

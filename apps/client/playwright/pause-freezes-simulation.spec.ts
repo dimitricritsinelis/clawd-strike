@@ -86,6 +86,9 @@ test("opening the pause menu freezes the simulation clock", async ({ page }, tes
   await expect(dialog.locator("img")).toHaveCount(0);
   expect(icons.size).toBe(0);
   await expect(dialog.getByText(/offensive orb/)).toBeVisible();
+  await expect(dialog).toContainText("Each kill restores up to 8 HP and adds up to 6 reserve rounds (150 max).");
+  await expect(dialog).toContainText("Vampire restores 30 HP per kill instead, up to 150 HP total.");
+  await expect(dialog).toContainText("Each wave starts with at least 100 HP, 30 rounds loaded and 120 in reserve.");
   await page.keyboard.press("Escape");
   await expect(guide).toBeFocused();
 

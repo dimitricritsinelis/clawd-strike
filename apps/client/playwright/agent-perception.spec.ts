@@ -83,14 +83,23 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
     manager.worldCollidersRef = new WorldColliders([wall], bounds);
     const collisionOccluded = manager.getVisibleTargets(camera);
     manager.worldCollidersRef = new WorldColliders([], bounds);
-    const screen = new Mesh(new BoxGeometry(8, 6, 1), new MeshBasicMaterial());
+    // Large enough to exercise the merged scenery path. No render between
+    // mutations, as in a background tab with the simulation still running.
+    const screen = new Mesh(new BoxGeometry(8, 6, 1, 16, 16, 1), new MeshBasicMaterial());
+    screen.geometry.computeBoundingSphere();
     screen.position.set(0, 3, -3.5);
     scene.add(screen);
     const renderOccluded = manager.getVisibleTargets(camera);
     screen.visible = false;
     const invisibleOccluder = manager.getVisibleTargets(camera);
-    // Low cover hides the torso but leaves a targetable head point.
     screen.visible = true;
+    screen.material.opacity = 0;
+    const transparentOccluder = manager.getVisibleTargets(camera);
+    screen.material.opacity = 1;
+    screen.layers.set(2);
+    const excludedLayer = manager.getVisibleTargets(camera);
+    screen.layers.set(0);
+    // Low cover hides the torso but leaves a targetable head point.
     screen.scale.set(1, 0.5, 1);
     screen.position.set(0, 1.5, -7);
     const headOnly = manager.getVisibleTargets(camera);
@@ -114,7 +123,8 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
     controller.applyDamage(1000);
     const dead = manager.getVisibleTargets(camera);
     renderer.dispose();
-    return { initial, stable, centered, consumed, released, negative, recentered, collisionOccluded, renderOccluded, invisibleOccluder, headOnly, behind, offscreen, verticallyOffscreen, beyondFar, hiddenMesh, dead };
+    return { initial, stable, centered, consumed, released, negative, recentered, collisionOccluded, renderOccluded,
+      invisibleOccluder, transparentOccluder, excludedLayer, headOnly, behind, offscreen, verticallyOffscreen, beyondFar, hiddenMesh, dead };
   });
   expect(result.initial).toHaveLength(1);
   expect(Object.keys(result.initial[0]).sort()).toEqual(["id", "pitchOffsetDeg", "yawOffsetDeg"]);
@@ -131,7 +141,9 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
   expect(result.negative[0].pitchOffsetDeg).toBeLessThan(0);
   expect(result.consumed).toMatchObject({ lookYawDelta: 0, lookPitchDelta: 0, jump: false, fire: true });
   expect(result.released).toMatchObject({ moveX: 0, moveZ: 0, fire: false, crouch: false });
-  expect(result.invisibleOccluder).toHaveLength(1);
+  for (const visible of [result.invisibleOccluder, result.transparentOccluder, result.excludedLayer]) {
+    expect(visible).toEqual(result.initial);
+  }
   expect(result.headOnly).toHaveLength(1);
   expect(result.headOnly[0].pitchOffsetDeg).toBeGreaterThan(result.initial[0].pitchOffsetDeg);
   for (const excluded of [result.collisionOccluded, result.renderOccluded, result.behind, result.offscreen, result.verticallyOffscreen, result.beyondFar, result.hiddenMesh, result.dead]) {
@@ -163,8 +175,17 @@ test("public perception runs with real-time SDK cadence on the full map", async 
   });
   const latencies = samples.observations.map((sample) => sample.latencyMs).sort((a, b) => a - b);
   const visibleSamples = samples.observations.filter(({ state }) => state.perception.visibleTargets.length > 0).length;
+  const byTargetCount = [0, 1, 2].map((count) => {
+    const times = samples.observations
+      .filter(({ state }) => Math.min(2, state.perception.visibleTargets.length) === count)
+      .map(({ latencyMs }) => latencyMs).sort((a, b) => a - b);
+    return {
+      targets: count === 2 ? "2+" : count, samples: times.length,
+      medianMs: times[Math.floor(times.length / 2)], p95Ms: times[Math.floor(times.length * .95)], maxMs: times.at(-1),
+    };
+  });
   console.log(JSON.stringify({
-    observationSamples: latencies.length, visibleSamples, visibility: samples.visibility,
+    observationSamples: latencies.length, visibleSamples, visibility: samples.visibility, byTargetCount,
     medianMs: latencies[Math.floor(latencies.length / 2)],
     p95Ms: latencies[Math.floor(latencies.length * 0.95)], maxMs: latencies.at(-1),
     profile: samples.observations[0]?.state.profile,

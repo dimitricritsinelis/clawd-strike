@@ -1,18 +1,11 @@
 import type { LocalRunStats } from "../game/LocalRunStats";
-import { element, menuButton, menuHeader } from "./menuElements";
+import { element, formatTime, menuButton, menuHeader, stat } from "./menuElements";
 
-type RoundStats = LocalRunStats["wave"] & { totalEnemies: number };
-
-function stat(label: string, value: string | number, suffix = ""): HTMLDivElement {
-  const row = element("div");
-  const number = element("b", "", String(value));
-  if (suffix) number.append(element("small", "", suffix));
-  row.append(element("span", "", label), number);
-  return row;
-}
+type RoundStats = LocalRunStats["wave"] & { totalEnemies: number; runTotal: number };
 
 export class RoundEndScreen {
   readonly root = element("div", "arena-menu arena-mosaic wave-overlay");
+  private readonly time = element("span", "arena-detail");
   private readonly title = element("h2");
   private readonly stats = element("div", "arena-results");
   private readonly next = element("span");
@@ -41,19 +34,20 @@ export class RoundEndScreen {
     const countdown = element("div");
     countdown.append(this.next, this.seconds);
     footer.append(countdown, this.skip);
-    panel.append(menuHeader(), this.title, this.stats, footer);
+    const header = menuHeader();
+    header.append(this.time);
+    panel.append(header, this.title, this.stats, footer);
     this.root.append(panel);
     mountEl.append(this.root);
     window.addEventListener("keydown", this.onKeyDown);
   }
 
   show(elapsed: number, wave: number, stats: RoundStats): void {
-    const time = [Math.floor(elapsed / 60), Math.floor(elapsed % 60)]
-      .map(part => String(part).padStart(2, "0")).join(":");
+    this.time.textContent = `Time ${formatTime(elapsed)}`;
     this.title.textContent = `Wave ${wave} cleared`;
     this.stats.replaceChildren(
-      stat("Time", time),
-      stat("Score", stats.score.toLocaleString("en-US")),
+      stat("Wave score", stats.score.toLocaleString("en-US")),
+      stat("Run total", stats.runTotal.toLocaleString("en-US")),
       stat("Kills", stats.kills, ` / ${stats.totalEnemies}`),
       stat("Headshots", stats.headshots, stats.kills ? ` · ${Math.round(100 * stats.headshots / stats.kills)}%` : ""),
       stat("Shots fired", stats.shotsFired),

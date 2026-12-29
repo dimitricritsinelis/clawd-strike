@@ -25,7 +25,7 @@ function tiledTexture(name: string, data: Uint8Array, size: number): DataTexture
 
 // One repeating star and four adjoining half lozenges. Folding each quadrant
 // across its diagonal keeps the narrow ivory straps continuous at every seam.
-export function createGlazedFountainTileTexture(): DataTexture {
+export function createGlazedFountainTileTexture(desktopFinishes = false): DataTexture {
   const size = 192;
   const data = new Uint8Array(size * size * 4);
   const lapis = [26, 58, 91];
@@ -63,7 +63,9 @@ export function createGlazedFountainTileTexture(): DataTexture {
         + Math.cos(y * 0.27 - x * 0.05) * 0.045 + flecks * 0.006;
       const i = (y * size + x) * 4;
       for (let k = 0; k < 3; ++k) data[i + k] = Math.min(255, pigment[k]! * glaze);
-      data[i + 3] = 255;
+      // Linear roughness shares the colour mip chain, so a distant grout
+      // line softens the reflection even at a fraction of a pixel.
+      data[i + 3] = desktopFinishes ? (pigment === grout ? 235 : 54 + (1 - glaze) * 95) : 255;
     }
   }
   const texture = tiledTexture("fountain-star-ceramic", data, size);

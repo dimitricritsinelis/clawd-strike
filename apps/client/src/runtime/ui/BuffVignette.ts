@@ -63,7 +63,9 @@ export class BuffVignette {
     this.root.setAttribute("aria-hidden", "true");
     this.veins.className = "hud-buff-veins";
     const art = createFlareArt();
-    this.strips = [createFlareStrip(false, art), createFlareStrip(true, art)];
+    // Static edges must repaint identically on a reduced-motion refresh.
+    const animated = !this.reducedMotion.matches;
+    this.strips = [createFlareStrip(false, art, animated), createFlareStrip(true, art, animated)];
     for (const edge of this.strips) this.veins.append(edge.element);
     this.motion.className = "hud-buff-motion";
     this.motion.append(...this.rays);

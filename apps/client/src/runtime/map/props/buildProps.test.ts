@@ -118,7 +118,7 @@ function legacyPlacement(id: string, moduleId: string, dimensionsM: RuntimeDress
 const legacyB4Placements = Array.from({length:12},(_,index)=>legacyPlacement(`LEGACY_B4_bazaar_ground_rug_${index}`,
   "bazaar_ground_rug",{width:2,depth:1.2,height:.04},{x:22,y:18+index,z:0}));
 
-async function buildPolishResult(placements?: RuntimeDressingPlacement[]) {
+async function buildPolishResult(placements?: RuntimeDressingPlacement[], desktopFinishes = false) {
   const specUrl = new URL("../../../../public/maps/bazaar-map/map_spec.json", import.meta.url);
   const raw = JSON.parse(await readFile(specUrl, "utf8"));
   const blockout = parseBlockoutSpec(raw, specUrl.pathname);
@@ -126,6 +126,7 @@ async function buildPolishResult(placements?: RuntimeDressingPlacement[]) {
     placement.runtime.id === "bazaar_fountain_octagonal"
   ));
   return buildProps({
+    desktopFinishes,
     mapId: blockout.mapId,
     blockout,
     anchors: parseAnchorsSpec(raw, specUrl.pathname),
@@ -137,6 +138,21 @@ async function buildPolishResult(placements?: RuntimeDressingPlacement[]) {
 async function buildPolishFixture() {
   return (await buildPolishResult()).root.getObjectByName("map-props-v3-compiled")!;
 }
+
+test("desktop changes only the opaque fountain finishes, keeping mobile and both batch counts intact", async () => {
+  const mobile = await buildPolishFixture();
+  const desktop = (await buildPolishResult(undefined, true)).root.getObjectByName("map-props-v3-compiled")!;
+  assert.deepEqual(desktop.children.map(child => child.name), mobile.children.map(child => child.name));
+  for (const name of ["v3-fountain-glazed-tile-segments", "v3-fountain-modular-stone"]) {
+    const standard = mesh(mobile, name).material as MeshStandardMaterial;
+    const detailed = mesh(desktop, name).material as MeshStandardMaterial;
+    assert.ok(!detailed.transparent && detailed.depthWrite);
+    assert.notEqual(detailed.customProgramCacheKey(), standard.customProgramCacheKey());
+    assert.equal(detailed.roughnessMap !== null, standard.roughnessMap !== null);
+  }
+  const water = "v3-fountain-shallow-water";
+  assert.equal(mesh(desktop, water).geometry.getAttribute("position").count, mesh(mobile, water).geometry.getAttribute("position").count);
+});
 
 const legacySanitationPlacements = [
   ["ASSET_DYERS_SEALED_VAT", "ph_wine_barrel_01"],

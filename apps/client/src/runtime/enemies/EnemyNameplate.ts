@@ -1,14 +1,16 @@
 import { CanvasTexture, Sprite, SpriteMaterial, SRGBColorSpace, Vector3, type Object3D, type PerspectiveCamera } from "three";
 
-// Cache both faces once. A raider always uses one sprite and one draw call.
+// Cache the faces once. A raider always uses one sprite and one draw call.
 const EM = 64;
 const HEIGHT = 130;
-// V bounds including the two-pixel stroke, measured from the bottom anchor.
-const V_TOP = 52;
-const V_BOTTOM = 18;
-const V_HALF_WIDTH = 28;
+// Reserve space for the widest stroke, measured from the bottom anchor.
+const V_TOP = 54;
+const V_BOTTOM = 16;
+const V_HALF_WIDTH = 30;
 
-function drawLabel(name?: string, calling = false): CanvasTexture {
+type Style = "exposed" | "covered" | "radio";
+
+function drawLabel(name: string | undefined, style: Style): CanvasTexture {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   if (ctx) {
@@ -29,11 +31,11 @@ function drawLabel(name?: string, calling = false): CanvasTexture {
       ctx.shadowBlur = 7;
       ctx.strokeText(name, x, 58);
       ctx.shadowColor = "transparent";
-      ctx.fillStyle = calling ? "#ffe269" : "#ffffff";
+      ctx.fillStyle = style === "radio" ? "#ffe269" : style === "covered" ? "#d1ccca" : "#ffffff";
       ctx.fillText(name, x, 58);
     }
 
-    const y = canvas.height - V_TOP + 2;
+    const y = canvas.height - 50;
     ctx.beginPath();
     ctx.moveTo(x - 26, y);
     ctx.lineTo(x, y + 15);
@@ -42,11 +44,18 @@ function drawLabel(name?: string, calling = false): CanvasTexture {
     ctx.lineTo(x, y + 30);
     ctx.lineTo(x - 26, y + 14);
     ctx.closePath();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = "rgba(35,22,19,0.8)";
+    ctx.lineWidth = style === "covered" ? 8 : 4;
+    ctx.strokeStyle = style === "covered" ? "#281b19" : "rgba(35,22,19,0.8)";
     ctx.stroke();
-    ctx.fillStyle = calling ? "#ffdc4a" : "#ff4237";
-    ctx.fill();
+    if (style === "covered") {
+      // Keep the centre transparent, even when the V is all that fits.
+      ctx.strokeStyle = "#ff9384";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = style === "radio" ? "#ffdc4a" : "#ff4237";
+      ctx.fill();
+    }
   }
   const map = new CanvasTexture(canvas);
   map.colorSpace = SRGBColorSpace;
@@ -57,11 +66,9 @@ const point = new Vector3();
 export type OverlapsHud = (x: number, y: number, halfWidth: number, halfHeight: number) => boolean;
 
 export class EnemyNameplate extends Sprite {
-  private full: CanvasTexture;
-  private readonly marker = drawLabel();
-  private callLabel?: CanvasTexture;
-  private callMarker?: CanvasTexture;
-  private calling = false;
+  private readonly names: Partial<Record<Style, CanvasTexture>> = {};
+  private readonly markers: Partial<Record<Style, CanvasTexture>> = {};
+  private style: Style = "covered";
   private x = 0;
   private crownX = 0;
   private crownY = 0;
@@ -71,48 +78,53 @@ export class EnemyNameplate extends Sprite {
   private height = 0;
   depth = 0;
 
-  constructor(name: string, public head: Object3D, public crownOffset: number) {
-    const map = drawLabel(name);
+  constructor(private callsign: string, public head: Object3D, public crownOffset: number) {
+    const map = drawLabel(callsign, "covered");
     // Names intentionally show through cover so players can find fights quickly.
     super(new SpriteMaterial({ map, depthTest: false, depthWrite: false, toneMapped: false, fog: false }));
-    this.full = map;
+    this.names.covered = map;
     this.center.set(0.5, 0);
     this.visible = false;
   }
 
-  get nameVisible(): boolean {
-    return this.visible && this.material.map === (this.calling ? this.callLabel : this.full);
+  get exposed(): boolean {
+    return this.style !== "covered";
   }
 
-  // Only a visible witness may advertise the call. The marker remains gold
-  // when the overlap pass suppresses the text. Reuse the same sprite.
-  setCallingBackup(calling: boolean): void {
-    if (this.calling === calling) return;
-    this.calling = calling;
-    if (calling) {
-      this.callLabel ??= drawLabel("RADIO", true);
-      this.callMarker ??= drawLabel(undefined, true);
-    }
-    // Called between projection and collision layout.
-    const width = (calling ? this.callLabel! : this.full).image.width;
+  private get labelMap(): CanvasTexture {
+    return this.names[this.style] ??= drawLabel(this.style === "radio" ? "RADIO" : this.callsign, this.style);
+  }
+
+  get nameVisible(): boolean {
+    return this.visible && this.material.map === this.labelMap;
+  }
+
+  // Called between projection and collision layout. Only an exposed witness
+  // may advertise the call, including when only the marker fits.
+  setExposure(exposed: boolean, calling: boolean): void {
+    const style = exposed ? (calling ? "radio" : "exposed") : "covered";
+    this.material.opacity = exposed ? 1 : .58;
+    if (this.style === style) return;
+    this.style = style;
+    const width = this.labelMap.image.width;
     this.scale.x = this.scale.y * width / HEIGHT;
     this.halfWidth = width * this.px / 2;
   }
 
   rename(name: string): void {
-    this.calling = false;
-    const previous = this.full;
-    this.full = drawLabel(name);
-    this.material.map = this.full;
+    this.style = "covered";
+    this.callsign = name;
+    this.names.exposed?.dispose();
+    this.names.covered?.dispose();
+    delete this.names.exposed;
+    delete this.names.covered;
+    this.material.map = this.labelMap;
     this.center.x = 0.5;
-    previous.dispose();
   }
 
   disposeTextures(): void {
-    this.full.dispose();
-    this.marker.dispose();
-    this.callLabel?.dispose();
-    this.callMarker?.dispose();
+    for (const texture of Object.values(this.names)) texture.dispose();
+    for (const texture of Object.values(this.markers)) texture.dispose();
   }
 
   // Project every living head before resolving collisions, in CSS pixels.
@@ -133,7 +145,7 @@ export class EnemyNameplate extends Sprite {
     const em = Math.max(11, screenScale * Math.min(24, 12 + 36 / depth));
     const unitsPerPx = 2 * depth / (height * camera.projectionMatrix.elements[5]);
     this.px = em / EM;
-    this.halfWidth = (this.calling ? this.callLabel! : this.full).image.width * this.px / 2;
+    this.halfWidth = this.labelMap.image.width * this.px / 2;
     this.height = HEIGHT * this.px;
     this.crownX = (point.x + 1) * width / 2;
     this.crownY = (1 - point.y) * height / 2;
@@ -152,7 +164,7 @@ export class EnemyNameplate extends Sprite {
     if (named && overlapsHud?.(this.x, top + halfEm, this.halfWidth, halfEm)) named = false;
     for (const other of labels) {
       if (!named) break;
-      if (other === this) continue;
+      if (other === this || (this.exposed && !other.exposed)) continue;
       if (other.visible && top < other.crownY && this.crownY > other.crownY - other.height
         && Math.abs(this.x - other.x) < this.halfWidth + other.halfWidth + 2) named = false;
       if (top < other.crownY + 2 * other.headRadius && this.crownY - V_BOTTOM * this.px > other.crownY
@@ -160,7 +172,7 @@ export class EnemyNameplate extends Sprite {
     }
 
     this.visible = true;
-    this.material.map = this.calling ? (named ? this.callLabel! : this.callMarker!) : (named ? this.full : this.marker);
+    this.material.map = named ? this.labelMap : (this.markers[this.style] ??= drawLabel(undefined, this.style));
     if (named) {
       this.center.x = 0.5;
       return;
@@ -192,7 +204,7 @@ export class EnemyNameplate extends Sprite {
     for (let i = 0; i < labels.length; i++) {
       const before = x;
       for (const other of labels) {
-        if (other === this) continue;
+        if (other === this || (this.exposed && !other.exposed)) continue;
         if (other.visible && top < other.crownY - V_BOTTOM * other.px && bottom > other.crownY - other.height) {
           const radius = other.nameVisible && top < other.crownY - EM * other.px ? other.halfWidth : V_HALF_WIDTH * other.px;
           const clearance = radius + this.halfWidth + 1;

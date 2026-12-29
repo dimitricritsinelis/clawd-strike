@@ -44,7 +44,7 @@ const roots = [
     seed: resolveRuntimeSeed(mapId, seedOverride), floorMode, wallMode, floorQuality,
     floorMaterials, wallMaterials, facadeModels, anchors,
   }).root,
-  buildProps({ mapId, blockout, anchors, propModels, seedOverride }).root,
+  buildProps({ mapId, blockout, anchors, propModels, seedOverride, desktopFinishes: !mobile }).root,
 ];
 
 // Start both paths from identical geometry. Changes to clipping, shadow

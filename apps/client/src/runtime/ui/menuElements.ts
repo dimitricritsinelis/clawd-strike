@@ -43,3 +43,16 @@ export function menuButton(label: string, className: string, action: () => void)
   button.onclick = action;
   return button;
 }
+
+export function stat(label: string, value: string | number, suffix = ""): HTMLDivElement {
+  const row = element("div");
+  const number = element("b", "", String(value));
+  if (suffix) number.append(element("small", "", suffix));
+  row.append(element("span", "", label), number);
+  return row;
+}
+
+export function formatTime(seconds: number): string {
+  return [Math.floor(seconds / 60), Math.floor(seconds % 60)]
+    .map(part => String(part).padStart(2, "0")).join(":");
+}

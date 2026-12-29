@@ -10,6 +10,8 @@ import {
   PUBLIC_AGENT_CANONICAL_SKILLS_URL,
   PUBLIC_AGENT_COMPANION_REPO_NAME,
   PUBLIC_AGENT_COMPANION_REPO_URL,
+  PUBLIC_AGENT_SDK_REVISION,
+  PUBLIC_AGENT_STABLE_SELECTORS,
 } from "../../apps/shared/publicAgentContract";
 import { exportAgentSdkRepo } from "./lib/agentSdkExport";
 
@@ -209,6 +211,11 @@ test("skills mirror preserves the authoritative contract body", async () => {
     });
 
     const sourceSkills = await readFile(SKILLS_SOURCE_PATH, "utf8");
+    assert.match(PUBLIC_AGENT_SDK_REVISION, /^[0-9a-f]{40}$/);
+    assert.ok(sourceSkills.includes(`git clone --no-checkout ${PUBLIC_AGENT_COMPANION_REPO_URL}.git . && git checkout --detach ${PUBLIC_AGENT_SDK_REVISION}`));
+    for (const selector of Object.values(PUBLIC_AGENT_STABLE_SELECTORS)) {
+      assert.ok(sourceSkills.includes(selector), `undocumented public selector ${selector}`);
+    }
     const mirroredSkills = await readFile(path.join(targetRoot, "skills.md"), "utf8");
 
     assert.ok(mirroredSkills.startsWith("# skills.md - Clawd Strike Agent Contract Mirror\n"));

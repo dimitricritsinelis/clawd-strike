@@ -175,6 +175,16 @@ const VERTEX_BODY = /* glsl */ `
   vR8Normal = normalize(inverseTransformDirection(transformedNormal, viewMatrix));
 }`;
 
+// Keep Three's existing fragment fog and warm horizon colour. Only desktop
+// architecture above the shop fronts gets extra depth, capped so the far
+// roofs retain their silhouette. The sightline at street level stays clear.
+const ROOFTOP_HAZE = /* glsl */ `
+#ifdef USE_FOG
+  float roofHeight = clamp((vR8World.y - 4.0) * 0.25, 0.0, 1.0);
+  vFogDepth += roofHeight * clamp(vFogDepth * 1.7 - 15.0, 0.0, 34.0);
+#endif
+`;
+
 const FRAGMENT_HEADER = /* glsl */ `
 varying vec3 vR8World;
 varying vec3 vR8Normal;
@@ -387,12 +397,15 @@ function patchMaterial(
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>${VERTEX_HEADER}`)
       .replace("#include <worldpos_vertex>", `#include <worldpos_vertex>${VERTEX_BODY}`);
+    if (indirectLight) {
+      shader.vertexShader = shader.vertexShader.replace("#include <fog_vertex>", `#include <fog_vertex>${ROOFTOP_HAZE}`);
+    }
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>${FRAGMENT_HEADER}`)
       .replace("#include <color_fragment>", `#include <color_fragment>${FRAGMENT_BODY}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${NORMAL_BODY}`);
   };
-  material.customProgramCacheKey = () => `${previousKey}|bazaar-weathering-v5|${indirectLight?.fragment ?? ""}`;
+  material.customProgramCacheKey = () => `${previousKey}|bazaar-weathering-v6|${indirectLight?.fragment ?? ""}`;
   material.userData.r8Weathering = cls;
   material.needsUpdate = true;
 }

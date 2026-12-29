@@ -15,7 +15,9 @@ const creditsLink = document.querySelector<HTMLAnchorElement>("#credits-link");
 if (creditsLink) creditsLink.href = creditsUrl;
 
 type LaunchState = "idle" | "warming" | "revealing" | "active";
-const REVEAL_DURATION_MS = 280;
+// The underlying frame has already passed the GPU fence. Keep a short
+// crossfade so the scene is visible before the first countdown beat.
+const REVEAL_DURATION_MS = 120;
 const REVEAL_BUFFER_MS = 96;
 const STARTUP_TIMEOUT_MS = 120_000;
 
@@ -90,7 +92,8 @@ function cancelPreparation() {
 
 function prepareIfUseful() {
   if (speculationFailed || menuMode !== "human" || runtimeLaunchSelection || launchState !== "idle"
-    || search.has("qa") || search.has("qaProfile") || search.has("shot") || !shouldSpeculate()) return;
+    || search.has("qa") || search.has("qaProfile") || search.has("shot")
+    || !shouldSpeculate(undefined, { desktop: !isMobileDevice() })) return;
   preparation ??= prepareHuman();
 }
 
@@ -224,11 +227,6 @@ function mountLobby(retry?: RuntimeLaunchSelection) {
   return bootstrapLoadingScreen({
     initialNameEntry: retry ?? autoStartResolution.initialNameEntry ?? runtimeLaunchSelection,
     handoff: {
-      onLoadingReady: () => {
-        // The lobby queued its own art first. Begin importing the game now,
-        // independent of when the last menu image finishes decoding.
-        if (!retry) prepareIfUseful();
-      },
       onPreviewMode: mode => {
         menuMode = mode;
         if (mode === "agent") cancelPreparation();
@@ -239,6 +237,9 @@ function mountLobby(retry?: RuntimeLaunchSelection) {
   });
 }
 
+// The HTML already requested the engine. Start preparing the selected game
+// while the lobby mounts, before its art, score read or any player gesture.
+prepareIfUseful();
 loadingHandle = mountLobby();
 if (runtimeLaunchSelection) {
   void transitionToGame(runtimeLaunchSelection, false);

@@ -4,6 +4,7 @@ import { HalfFloatType, PerspectiveCamera, RedFormat, Scene, Vector2, type WebGL
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { attachComposerDepth, Renderer } from "./Renderer";
 import { SceneDepthGtaoPass } from "./SceneDepthGtaoPass";
+import { withinDesktopSampleBudget } from "./DynamicResolution";
 
 test("software draw completion bounds queued frames without touching hardware submission", () => {
   const calls: string[] = [];
@@ -177,6 +178,155 @@ test("composer resize preserves supported MSAA and effective DPR across targets 
   }
 });
 
+test("desktop Auto budgets the first 4K allocation and recalibrates when moving between displays", () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  let stored: string | null = null;
+  let reads = 0;
+  const viewport = {
+    devicePixelRatio: 1,
+    location: { search: "" },
+    localStorage: {
+      getItem() {
+        reads++;
+        if (stored === "denied") throw new Error("storage unavailable");
+        return stored;
+      },
+      setItem(_key: string, value: string) { stored = value; },
+    },
+  };
+  Object.defineProperty(globalThis, "window", { value: viewport, configurable: true });
+  const mount = { clientWidth: 3840, clientHeight: 2160, append() {} };
+  const canvasSizes: number[][] = [];
+  const hdrTargets: number[][] = [];
+  let ratio = 1;
+  const gl = {
+    FRAMEBUFFER_COMPLETE: 0x8cd5,
+    getContextAttributes: () => ({ antialias: false }),
+    getInternalformatParameter: () => new Int32Array([4]),
+    checkFramebufferStatus: () => 0x8cd5,
+  };
+  const renderer = {
+    extensions: { has: () => true }, capabilities: { maxSamples: 4 }, shadowMap: {}, info: {},
+    getContext: () => gl, getPixelRatio: () => ratio, setClearColor() {},
+    getSize: (size: Vector2) => size.set(mount.clientWidth, mount.clientHeight),
+    setDrawingBufferSize(width: number, height: number, dpr: number) {
+      ratio = dpr;
+      canvasSizes.push([width * dpr, height * dpr]);
+    },
+    setPixelRatio(dpr: number) { this.setDrawingBufferSize(mount.clientWidth, mount.clientHeight, dpr); },
+    setSize(width: number, height: number) { this.setDrawingBufferSize(width, height, ratio); },
+    getRenderTarget: () => null,
+    setRenderTarget(target: { width: number; height: number; samples: number } | null) {
+      if (target) hdrTargets.push([target.width, target.height, target.samples]);
+    },
+  };
+  const create = () => new Renderer(mount as unknown as HTMLElement, {
+    controlMode: "human", ao: true, post: true,
+    graphics: {
+      canvas: { dataset: {}, style: {} } as HTMLCanvasElement, renderer: renderer as unknown as WebGLRenderer,
+      reducedGraphics: false, softwareRendering: false, rendererName: "test", dispose() {},
+    },
+  });
+  try {
+    assert.equal(withinDesktopSampleBudget(2560, 1440, 1), true);
+    assert.equal(withinDesktopSampleBudget(3072, 1728, 1.25), false);
+    const auto = create();
+    assert.deepEqual(canvasSizes, [[2560, 1440]]);
+    assert.deepEqual(hdrTargets, [[2560, 1440, 0], [2560, 1440, 0], [1920, 1080, 0], [1920, 1080, 0]]);
+    mount.clientWidth = 1920;
+    mount.clientHeight = 1080;
+    auto.resize();
+    assert.deepEqual(canvasSizes.at(-1), [1920, 1080]);
+    assert.deepEqual(hdrTargets.at(-4), [1920, 1080, 4]);
+    viewport.devicePixelRatio = 2;
+    auto.resize();
+    assert.deepEqual(canvasSizes.at(-1), [2560, 1440]);
+    assert.deepEqual(hdrTargets.at(-4), [2560, 1440, 0]);
+    auto.dispose();
+
+    viewport.devicePixelRatio = 1;
+    mount.clientWidth = 3840;
+    mount.clientHeight = 2160;
+    viewport.location.search = "?bootGate=1&audio=1";
+    const recent = { viewport: "3840/2160/1/false", time: Date.now(), level: 6 };
+    stored = JSON.stringify(recent);
+    const returning = create();
+    assert.deepEqual(canvasSizes.at(-1), [1920, 1080], "use a stable hint from the same viewport");
+    viewport.devicePixelRatio = 2;
+    returning.resize();
+    assert.deepEqual(canvasSizes.at(-1), [2560, 1440], "DPR changes invalidate the hint even on an unchanged CSS grid");
+    returning.dispose();
+    viewport.devicePixelRatio = 1;
+    for (stored of ["denied", "{", JSON.stringify({ ...recent, time: Date.now() - 86_400_001 })]) {
+      const fresh = create();
+      assert.deepEqual(canvasSizes.at(-1), [2560, 1440], "inaccessible, invalid or expired storage fails open");
+      fresh.dispose();
+    }
+
+    const previousReads = reads;
+    for (const option of ["floors=blockout", "walls=blockout", "vm=0", "map=other"]) {
+      viewport.location.search = "?" + option;
+      create().dispose();
+    }
+    viewport.location.search = "?ao=1";
+    const pinned = create();
+    assert.deepEqual(hdrTargets.at(-1), [2560, 1440, 0], "pinned AO keeps full draw resolution");
+    pinned.dispose();
+    viewport.location.search = "?dynres=0";
+    const fixed = create();
+    assert.deepEqual(hdrTargets.at(-4), [3840, 2160, 4]);
+    fixed.dispose();
+    assert.equal(reads, previousReads, "explicit quality controls must never consult stored hints");
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("adaptive resolution retains both AO buffers until their CSS grid changes", () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { devicePixelRatio: 1 } });
+  const mount = { clientWidth: 2560, clientHeight: 1440 };
+  let pixelRatio = 1;
+  const renderer = {
+    getContext: () => ({}),
+    getSize: (size: Vector2) => size.set(mount.clientWidth, mount.clientHeight),
+    getPixelRatio: () => pixelRatio,
+    setPixelRatio: (value: number) => { pixelRatio = value; },
+    setSize: () => {},
+  };
+  const composer = new EffectComposer(renderer as unknown as WebGLRenderer);
+  const ao = new SceneDepthGtaoPass(1, 1);
+  composer.addPass(ao);
+  const dynamicResolution = { pixelRatio: 1, aoPixelRatio: 0.5, allowMsaa: false };
+  const subject = Object.create(Renderer.prototype) as Renderer;
+  Object.assign(subject, { renderer, composer, aoPass: ao, dynamicResolution, mountEl: mount, effectiveMaxPixelRatio: 1 });
+  try {
+    subject.resize();
+    const buffers = [ao.gtaoRenderTarget, ao.pdRenderTarget];
+    const disposals = [0, 0];
+    buffers.forEach((target, i) => target.addEventListener("dispose", () => { disposals[i]! += 1; }));
+    for (const ratio of [0.875, 0.75, 0.875, 1]) {
+      dynamicResolution.pixelRatio = ratio;
+      subject.resize();
+      assert.deepEqual([ao.width, ao.height], [2560 * ratio, 1440 * ratio]);
+      assert.ok(buffers.every(target => target.width === 1280 && target.height === 720));
+      assert.deepEqual([...disposals], [0, 0]);
+    }
+    mount.clientWidth = 1920;
+    mount.clientHeight = 1080;
+    dynamicResolution.pixelRatio = 0.875;
+    subject.resize();
+    assert.ok(buffers.every(target => target.width === 960 && target.height === 540));
+    assert.deepEqual([...disposals], [1, 1]);
+  } finally {
+    ao.dispose();
+    composer.dispose();
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
 test("AA probes reuse only a validated, bounded, single-sample resolve buffer", () => {
   const globals = ["window", "document"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { devicePixelRatio: 1 } });
@@ -252,6 +402,7 @@ test("boot compiles the world against the compositor and the rifle against the c
   Object.assign(subject, { renderer, composer: { readBuffer: target } });
   const preparing = subject.compileSceneAsync(world, camera, weapon, camera, true);
   assert.equal(bound, null, "restore the active render target even before compilation finishes");
+  assert.deepEqual(seen, [[world, target], [weapon, null]], "submit both programs before the first wait");
   await preparing;
   assert.deepEqual(seen, [[world, target], [weapon, null]]);
   assert.deepEqual(warmed, [0, 1], "populate the shader caches even for materials hidden in the first view");

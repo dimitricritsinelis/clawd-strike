@@ -49,6 +49,10 @@ The [fountain](../apps/client/src/runtime/map/props/families/fountain.ts) keeps 
 
 The shared sun comes from the southeast. This lights the west hall and water while placing more of the opposite shopfronts in shade. Keep the clear sky band and strong light on the walking surface. The [lighting grid](../apps/client/src/runtime/map/atmosphere/bazaarLight.ts) projects the indexed timber, cloth and stone batches at startup. The light under an awning depends on how much sky is visible and how much nearby paving sees the sun. Check both when moving shade or changing the sun angle. Only the textured desktop path builds this dressing and lighting. The fountain itself also appears on mobile.
 
+On desktop the [tile texture](../apps/client/src/runtime/map/props/families/fountainMaterials.ts) carries roughness in alpha so the glaze and porous grout filter together. The carved limestone and radial paving carry a roughness multiplier in vertex alpha. Keep those batches opaque. The lower basin is wettest on its inner lip and near the four jets. Check the dry outer edge, blue inlay and mortar at a grazing angle after changing the profile. District timber, cloth, glaze and metal use their existing batches and surface maps. Mobile retains the original fountain finishes and plain circuit materials.
+
+The [desktop weathering shader](../apps/client/src/runtime/render/materials/surfaceWeathering.ts) increases the existing fog depth on distant upper storeys. It starts at vertices above 4 m and reaches full strength at 8 m. A cap keeps the far roofs legible. Limiting the change to the background model left the visible skyline unchanged behind the street façades. Stronger global fog would soften distant enemies as well. Recheck the rooflines from both ends of Spice Street after a change in building height.
+
 ### Detail review
 
 A good approach view can hide an intersection. Run the [detail cameras](development.md#map-and-visual-checks) after changing a district. For each change, compare the approaching player’s view, a close oblique view and the reverse side in motion. Inspect the installed geometry together with the new dressing.

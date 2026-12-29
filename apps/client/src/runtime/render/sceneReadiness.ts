@@ -48,7 +48,7 @@ export function waitForPendingAssetLoads(
  * environment/background. Render-target textures are excluded — they are
  * GPU-resident already and must not be re-initialised.
  */
-export function collectSceneTextures(scene: Object3D, camera?: PerspectiveCamera): Texture[] {
+export function collectSceneTextures(scene: Object3D, camera?: PerspectiveCamera, template = false): Texture[] {
   const textures = new Set<Texture>();
   const first = new Set<Material>();
   const rest = new Set<Material>();
@@ -76,6 +76,9 @@ export function collectSceneTextures(scene: Object3D, camera?: PerspectiveCamera
   // sides of the camera. A single visible placement gives it priority.
   for (const material of rest) first.add(material);
   for (const material of first) {
+    // The wall library replaces named pack materials on placed facades.
+    // If a template keeps one, the assembled-scene pass still covers it.
+    if (template && material.name.startsWith("ph_")) continue;
     for (const value of Object.values(material)) visit(value);
   }
   return [...textures];
@@ -95,7 +98,14 @@ export async function uploadTexturesInBatches(
     signal?.throwIfAborted();
     if (performance.now() - start > 6000) break;
     try {
+      const image = texture.image;
+      const large = image && typeof image === "object" && "width" in image
+        && typeof image.width === "number" && image.width >= 512;
+      const allocated = large ? renderer.info.memory.textures : null;
       renderer.initTexture(texture);
+      // During the hidden warmup there's no steady stream of frame swaps
+      // to submit big uploads. Flush without waiting for GPU completion.
+      if (allocated !== null && renderer.info.memory.textures > allocated) renderer.getContext().flush();
       uploaded++;
     } catch {
       // Let the renderer retry this individual texture on first use.
@@ -135,7 +145,7 @@ export function prepareModelTextures(renderer: WebGLRenderer) {
   };
   return {
     enqueue(model: Object3D) {
-      if (!signal.aborted) enqueueTextures(collectSceneTextures(model));
+      if (!signal.aborted) enqueueTextures(collectSceneTextures(model, undefined, model.name.startsWith("prop-template-")));
     },
     enqueueSurface: (texture: Texture) => enqueueTextures([texture]),
     dispose: () => controller.abort(),

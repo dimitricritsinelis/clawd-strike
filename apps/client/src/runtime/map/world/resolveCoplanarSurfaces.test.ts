@@ -171,6 +171,32 @@ test("clipped vertices carry interpolated attributes", () => {
   }
 });
 
+test("clipped geometry preserves index order, normalized interleaved channels and tangent handedness", () => {
+  const wall = new Mesh(quad(0, 4, 0, 4, 0), new MeshStandardMaterial());
+  const trim = new Mesh(quad(2, 4, 0, 4, 0.003), new MeshStandardMaterial());
+  const packed = new InterleavedBuffer(new Uint8Array([42, 0, 0, 42, 255, 0, 42, 255, 255, 42, 0, 255]), 3);
+  wall.geometry.setAttribute("channels", new InterleavedBufferAttribute(packed, 2, 1, true));
+  wall.geometry.setAttribute("tangent", new Float32BufferAttribute([
+    1, 0, 0, -1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1,
+  ], 4));
+  resolveCoplanarSurfaces([world(wall, trim)]);
+  const channels = wall.geometry.getAttribute("channels");
+  assert.equal(channels.normalized, true);
+  assert.deepEqual(channels.array, new Uint8Array([
+    0, 0, 255, 0, 255, 255, 0, 255,
+    0, 0, 128, 0, 128, 0, 128, 128,
+    0, 0, 128, 128, 128, 255, 0, 255,
+  ]));
+  assert.deepEqual(wall.geometry.index!.array, new Uint16Array([4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11]));
+  const tangent = wall.geometry.getAttribute("tangent");
+  const diagonal = Math.fround(Math.SQRT1_2);
+  for (let i = 4; i < tangent.count; i++) {
+    const cut = wall.geometry.getAttribute("position").getX(i) === 2;
+    assert.deepEqual([tangent.getX(i), tangent.getY(i), tangent.getZ(i), tangent.getW(i)],
+      cut ? [diagonal, diagonal, 0, -1] : [1, 0, 0, -1]);
+  }
+});
+
 test("surfaces farther apart than the fighting range, or facing away, are left alone", () => {
   const wall = new Mesh(quad(0, 4, 0, 3, 0), new MeshStandardMaterial());
   const panel = new Mesh(quad(1, 2, 0, 3, 0.02), new MeshStandardMaterial());

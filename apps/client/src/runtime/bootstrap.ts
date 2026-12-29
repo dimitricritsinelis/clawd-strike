@@ -16,6 +16,7 @@ import { isMovementGesture, PointerLockController } from "./input/PointerLock";
 import { loadMap } from "./map/spec/loadMap";
 import { resolveShot } from "./map/spec/shots";
 import { Renderer } from "./render/Renderer";
+import { withinDesktopSampleBudget } from "./render/DynamicResolution";
 import { createGraphicsContext } from "./render/graphicsContext";
 import { warmupRuntimeAssets } from "./warmup";
 import { GRAPHICS_FAILED, GRAPHICS_LOST, LaunchError } from "./bootstrap/launchError";
@@ -39,7 +40,8 @@ import { createShotEnclosureSampler, WeaponAudio } from "./audio/WeaponAudio";
 import { footingAt } from "./audio/worldSounds";
 import { AmmoHud } from "./ui/AmmoHud";
 import { HealthHud } from "./ui/HealthHud";
-import { DeathScreen } from "./ui/DeathScreen";
+import { DeathScreen, type ScoreOutcome } from "./ui/DeathScreen";
+import { humanMuted, setHumanMuted } from "../shared/humanSound";
 import { HitVignette } from "./ui/HitVignette";
 import { GodShield } from "./ui/GodShield";
 import { KillFeed } from "./ui/KillFeed";
@@ -54,7 +56,7 @@ import { PauseMenu } from "./ui/PauseMenu";
 import { FadeOverlay } from "./ui/FadeOverlay";
 import { HeadshotBanner } from "./ui/HeadshotBanner";
 import { CountdownHud } from "./ui/CountdownHud";
-import { parseRuntimeUrlParams, resolveDesktopMaxPixelRatio } from "./utils/UrlParams";
+import { parseRuntimeUrlParams, resolveDesktopMaxPixelRatio, resolveDynamicResolution } from "./utils/UrlParams";
 import { normalizeAgentAction, type AgentAction } from "./input/AgentAction";
 import { isMobileDevice } from "./input/MobileDetect";
 import { TouchInputManager } from "./input/TouchInputManager";
@@ -269,7 +271,9 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const effectiveUnlimitedHealth = isLocalHostRuntime && runtimeParams.unlimitedHealthExplicit === true;
 
   const maxPixelRatio = mobile ? 1 : resolveDesktopMaxPixelRatio(window.location.search);
-  const needsAA = Math.min(window.devicePixelRatio || 1, maxPixelRatio) < 1.5;
+  const nativeDpr = Math.min(window.devicePixelRatio || 1, maxPixelRatio);
+  const autoDesktop = !mobile && controlMode === "human" && resolveDynamicResolution(window.location.search, { controlMode });
+  const needsAA = nativeDpr < 1.5 && (!autoDesktop || withinDesktopSampleBudget(window.innerWidth, window.innerHeight, nativeDpr));
   const allowHeadless = isLocalHostRuntime && (deterministicQa || controlMode === "agent");
   const graphics = own(createGraphicsContext(needsAA, allowHeadless));
   let runtimeActive = false;
@@ -448,6 +452,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   }
   const game = new Game({
     deferInputBindings: true,
+    desktopFinishes: !mobile,
     gameplayTuning,
     controlMode: runtimeParams.controlMode,
     mapId: runtimeParams.mapId,
@@ -463,6 +468,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       return reducedMotion.matches ? "snap" : "sweep";
     },
     onWeaponShot: (shot) => {
+      renderer.markCombat();
       const bloodlust = game.getBloodlustIntensity();
       const bottomless = buffManager.isBuffActive("unlimited_ammo");
       const gold = bottomless && !reducedMotion.matches;
@@ -563,6 +569,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
   // Bullet hole decals on world surfaces
   bulletHoles = new BulletHoleManager(game.scene, runtimeParams.seed ?? 1, {
+    ...(modelTextures ? { onAtlasTexture: modelTextures.enqueueSurface } : {}),
     getSurfaceRoots: () => game.getBulletDecalSurfaceRoots(),
     reducedMotion,
     onImpact: (surface, point, normal) => {
@@ -762,6 +769,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const lobbyUrl = `${window.location.origin}${window.location.pathname}`;
     window.location.href = lobbyUrl;
   };
+  if (!assault && !mobile) deathScreen.onReturnToLobby = pauseMenu.onReturnToLobby;
 
   let pendingKillHeal = 0;
   let pendingKillReserveAmmo = 0;
@@ -853,7 +861,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       bulletHoles?.clear();
       scoreHud.reset();
       agentProgress?.start();
-      sharedChampionFinalizedForCurrentRun = false;
+      scoreSubmission = null;
       waveElapsedS = 0;
       timerHud.reset();
       if (assault) timerHud.countdown(ASSAULT_DURATION_S);
@@ -1034,6 +1042,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   // Let any async map assignments resolve before we draw the first visible gameplay frame.
   await Promise.resolve();
   let pausedFramePresented = false;
+  let viewportDpr = window.devicePixelRatio;
   syncViewportNow();
   renderer.requestShadowUpdate();
 
@@ -1139,6 +1148,19 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   if (syncViewportIfChanged() && shouldVerifyDraw) await drawAndVerify();
   requireGraphics();
   if (!runtimeParams.playerName) throw new Error("Runtime requires a validated player name.");
+  if (!assault && !mobile) {
+    // The speaker may have changed while the lobby held the prepared scene.
+    const muted = humanMuted(audioMuted, audioForced === "0" || audioForced === "1");
+    weaponAudio.setMuted(muted);
+    pauseMenu.enableSound(muted, enabled => {
+      setHumanMuted(!enabled);
+      weaponAudio.setMuted(!enabled);
+      if (enabled) {
+        weaponAudio.ensureResumedFromGesture();
+        weaponAudio.startAmbient();
+      }
+    });
+  }
   weaponAudio.prewarmCombatFeedback();
 
   let touchInput: TouchInputManager | null = null;
@@ -1288,7 +1310,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let bestScore = readBestScore(scoreStorageKey);
   pauseMenu.setSessionBest(bestScore, readBestHolder(scoreStorageKey));
   let sharedChampionSnapshot: SharedChampionSnapshot = getSharedChampionSnapshot(gameplayProfileIdentity);
-  let sharedChampionFinalizedForCurrentRun = false;
+  let scoreSubmission: Promise<ScoreOutcome> | null = null;
   const applySharedChampionSnapshot = (snapshot: SharedChampionSnapshot): void => {
     const nextChampion = shouldReplaceSharedChampion(sharedChampionSnapshot.champion, snapshot.champion)
       ? snapshot.champion
@@ -1318,18 +1340,21 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const finalizeSharedChampionRun = async (input: {
     sharedChampionRunSummary: SharedChampionRunSummary;
     runCompletion: SharedChampionRunCompletion<SharedChampionRunSession> | null;
-  }): Promise<void> => {
+    localScore: number;
+  }): Promise<ScoreOutcome> => {
+    if (!sharedChampionRunSubmissionEnabled) return "test";
     // Every validated completion belongs in the private run history. The
     // server independently decides whether it also replaces the public
     // champion for this immutable profile/revision board.
     const runSession = await (input.runCompletion?.sessionPromise ?? Promise.resolve(null));
-    if (disposed || !runSession) {
-      return;
-    }
-
-    const { snapshot } = await submitSharedChampionRunSession(runSession, input.sharedChampionRunSummary);
-    if (disposed) return;
-    applySharedChampionSnapshot(snapshot);
+    if (!runSession) return "offline";
+    const { snapshot, accepted, updated } = await submitSharedChampionRunSession(runSession, input.sharedChampionRunSummary);
+    if (!disposed) applySharedChampionSnapshot(snapshot);
+    if (!accepted) return "unconfirmed";
+    // A delayed start can exclude early kills from competitive scoring.
+    const submittedScore = input.sharedChampionRunSummary.finalScore;
+    if (submittedScore !== input.localScore) return { submittedScore, record: updated };
+    return updated ? "record" : "submitted";
   };
   let lastRunScore: number | null = null;
   let lastRunSummary: PublicAgentRunSummary | null = null;
@@ -1679,7 +1704,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const status = assault ? game.getAssaultStatus() : null;
     return {
       apiVersion: PUBLIC_AGENT_API_VERSION,
-      ...(status ? { assault: {
+      ...(status ? { activeBuffs: alive ? buffTextHud.publicCaptions() : [], assault: {
         stage: status.stage,
         remainingS: Math.ceil((ASSAULT_DURATION_S - runActiveTimeS) * 100) / 100,
         enemiesAlive: status.alive,
@@ -1717,6 +1742,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
   function syncViewportNow(): void {
     pausedFramePresented = false;
+    viewportDpr = window.devicePixelRatio;
     renderer.resize();
     siphon.resize();
     game.setAspect(renderer.getAspect());
@@ -1726,12 +1752,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   function syncViewportIfChanged(): boolean {
     const nextWidth = Math.max(1, runtimeRoot.clientWidth || window.innerWidth);
     const nextHeight = Math.max(1, runtimeRoot.clientHeight || window.innerHeight);
-    if (renderer.getWidth() === nextWidth && renderer.getHeight() === nextHeight) return false;
+    if (renderer.getWidth() === nextWidth && renderer.getHeight() === nextHeight
+      && (!autoDesktop || viewportDpr === window.devicePixelRatio)) return false;
     syncViewportNow();
     return true;
   }
 
-  function renderFrameNow(): void {
+  function renderFrameNow(countdownS: number | null = 0): void {
     const showLabels = !shotActive && !pauseMenu.isVisible();
     if (showLabels !== labelsVisible) {
       labelsVisible = showLabels;
@@ -1746,6 +1773,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       viewModel?.viewModelCamera ?? null,
       viewModelVisible,
       game.wallFootVisibility,
+      countdownS,
     );
   }
 
@@ -1870,11 +1898,12 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const survived = assaultExpired() && !game.getIsDead();
     if (!aliveNow && wasAlive) {
       siphon.clear();
+      buffTextHud.clear();
       lastRunScore = normalizeScoreValue(runStats.score);
       const nextBestScore = buffTest ? bestScore : Math.max(bestScore, lastRunScore);
       const deathCause = survived ? "unknown" : lastDamageCause ?? "unknown";
       const publicRunActiveTimeS = Math.round(Math.max(0, runActiveTimeS) * 10) / 10;
-      const sharedChampionRunCompletion = sharedChampionFinalizedForCurrentRun
+      const sharedChampionRunCompletion = scoreSubmission
         ? null
         : sharedChampionRunLifecycle.complete();
       const sharedChampionRunSummary = createSharedChampionRunSummary(
@@ -1898,13 +1927,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         writeBestScore(scoreStorageKey, bestScore, runtimeParams.playerName);
         pauseMenu.setSessionBest(bestScore, runtimeParams.playerName);
       }
-      if (!sharedChampionFinalizedForCurrentRun) {
-        sharedChampionFinalizedForCurrentRun = true;
-        void finalizeSharedChampionRun({
-          sharedChampionRunSummary,
-          runCompletion: sharedChampionRunCompletion,
-        });
-      }
+      scoreSubmission ??= finalizeSharedChampionRun({
+        sharedChampionRunSummary,
+        runCompletion: sharedChampionRunCompletion,
+        localScore: lastRunScore,
+      });
     }
     wasAlive = aliveNow;
     updateBootTextureTelemetry();
@@ -1912,6 +1939,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // ── Health tracking & hit vignette ───────────────────────────────────────
     const currentHealth = game.getPlayerHealth();
     if (currentHealth < previousHealth) {
+      renderer.markCombat();
       hitVignette.triggerHit(previousHealth - currentHealth);
       lastDamageCause = "enemy-fire";
       pushPublicFeedback({
@@ -1967,6 +1995,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       if (roundEndScreen.root.hidden && roundEndElapsedS >= 0.5) {
         roundEndScreen.show(waveElapsedS, game.getWaveNumber(), {
           ...runStats.wave,
+          runTotal: runStats.score,
           totalEnemies: getWaveEnemyCount(game.getWaveNumber()),
         });
       }
@@ -1985,6 +2014,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       deathScreen.show({
         playerName: runtimeParams.playerName,
         finalScore: runStats.score,
+        submission: scoreSubmission ?? Promise.resolve("unconfirmed"),
         ...(assaultStatus ? { stage: assaultStatus.stage, survived } : {
           waveReached: game.getWaveNumber(),
           wavesCleared: Math.max(0, game.getWaveNumber() - 1),
@@ -2056,7 +2086,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       shield: shield / gameplayTuning.buffs.shieldHealth,
       bonusHp: Math.max(0, currentHealth - maxHp) / (gameplayTuning.buffs.vampireMaxHealth - maxHp),
     } : undefined;
-    buffTextHud.update(activeBuffs, shield, simDt, timerExtension, buffState);
+    if (aliveNow) buffTextHud.update(activeBuffs, shield, simDt, timerExtension, buffState);
     timerExtension = 0;
     const rushing = buffManager.isBuffActive("speed_boost") && playerGait.speedMps > 1;
     const audible = simDt > 0 && !game.getIsDead() && !overviewCamera;
@@ -2065,7 +2095,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     godShield.update(simDt, game.camera.rotation.y, renderFrame);
     buffVignette.update(simDt, playerGait.speedMps, weaponAmmo.reloading, renderFrame, buffState);
     if (renderFrame && simDt > 0) {
-      const orb = !overviewCamera && !game.getIsDead() && !weaponAmmo.reloading ? visibleAimedOrb() : null;
+      const orb = !overviewCamera && aliveNow && !weaponAmmo.reloading ? visibleAimedOrb() : null;
       if (orb) {
         // Keep enemy faces and nameplates above the pickup unobstructed.
         orbCenter.y -= .55;
@@ -2126,7 +2156,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
     siphon.update(visualDt, game.camera, renderFrame, viewModelVisible ? viewModel : null);
     if (renderFrame) {
-      renderFrameNow();
+      const active = !simulationSuspended && aliveNow && !roundEndShowing;
+      renderFrameNow(active || (startCountdownS > 0 && !overlaySuspended) ? startCountdownS : null);
       // Count submitted live frames, including any missed refreshes between
       // them. Simulation time is capped, and manual QA advances its own clock.
       if (options.live && renderer.hasWebGL && document.visibilityState === "visible") {
@@ -2137,7 +2168,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
           perfFps = 1000 / perfMsPerFrame;
         }
         lastSubmittedAtMs = now;
-        performanceReport?.frame(simulationSuspended || !aliveNow || roundEndShowing ? null : now);
+        performanceReport?.frame(active ? now : null);
       }
       const perfInfo = renderer.getPerfInfo();
       perfDrawCalls = perfInfo.drawCalls;
@@ -2273,6 +2304,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     if (disposed) return;
     // isContextLost can turn true before the browser posts the loss event.
     if (renderer.isContextLost()) return onGraphicsLost();
+    // An unchanged CSS viewport can move between screens without a resize event.
+    if (autoDesktop && viewportDpr !== window.devicePixelRatio) syncViewportNow();
     const deltaMs = time - previousFrameTime;
     previousFrameTime = time;
     // Draw once without nameplates behind the pause menu. The DOM, input

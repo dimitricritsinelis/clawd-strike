@@ -4,6 +4,7 @@ import type { BuffOrb } from "../buffs/BuffOrb";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 import { clamp01 } from "../utils/math";
 import { createBuffDisplayCopy } from "./BuffDisplayCopy";
+import type { PublicBuffCaption } from "../../../../shared/publicAgentContract";
 
 // Match the typical width in pixels. Avoid writing subpixel changes at 60+ Hz.
 const BAR_STEPS = 160;
@@ -13,16 +14,23 @@ export function getDisplayedBuffTypes(buffs: readonly ActiveBuffSnapshot[]): Buf
 }
 
 export function buffTimeLabel(buff: ActiveBuffSnapshot): string {
-  return buff.persistent ? "" : `${Math.max(0, Math.ceil(buff.remainingS))}s`;
+  return buff.persistent ? "" : `${displayAmount(buff.remainingS)}s`;
+}
+
+function displayAmount(value: number): number {
+  return Math.max(0, Math.ceil(value));
 }
 
 export function shieldLabel(remaining: number, capacity: number): string {
-  return `${Math.max(0, Math.ceil(remaining))} / ${capacity} shield`;
+  return `${displayAmount(remaining)} / ${capacity} shield`;
 }
 
 function createEntry(type: BuffType, effect: string) {
   const definition = BUFF_DEFINITIONS[type];
+  const caption: PublicBuffCaption = { name: definition.name };
   const el = document.createElement("div");
+  el.dataset.testid = "active-buff";
+  el.dataset.buffName = definition.name;
   const notice = document.createElement("div");
   notice.style.color = el.style.color = `rgb(${definition.vignetteColor})`;
   notice.textContent = `${definition.name} Activated`;
@@ -33,7 +41,7 @@ function createEntry(type: BuffType, effect: string) {
   bar.setAttribute("aria-hidden", "true");
   detail.textContent = effect;
   el.append(definition.name, " ", timer, " ", detail, bar);
-  return { el, timer, detail, effect, bar, notice, durationS: 0, remainingS: 0, fill: -1, shine: 0 };
+  return { el, caption, timer, detail, effect, bar, notice, durationS: 0, remainingS: 0, fill: -1, shine: 0 };
 }
 
 type CombatState = { rpm: number; rushS: number; steady: number; berserkerKills: number };
@@ -126,6 +134,10 @@ export class BuffTextHud {
     this.visibleTypes = types;
   }
 
+  publicCaptions(): PublicBuffCaption[] {
+    return this.visibleTypes.map(type => this.entries.get(type)!.caption);
+  }
+
   update(buffs: readonly ActiveBuffSnapshot[], shield: number, dt: number, extension = 0, state?: CombatState): void {
     for (const [type, notice] of this.notices) {
       notice.remainingS -= dt;
@@ -161,7 +173,13 @@ export class BuffTextHud {
         entry.bar.style.transform = `scaleX(${fill / BAR_STEPS})`;
       }
       const time = buffTimeLabel(buff);
-      if (entry.timer.textContent !== time) entry.timer.textContent = time;
+      if (entry.timer.textContent !== time) {
+        entry.timer.textContent = time;
+        if (!buff.persistent) {
+          entry.caption.seconds = displayAmount(buff.remainingS);
+          entry.el.dataset.seconds = String(entry.caption.seconds);
+        }
+      }
       if (type === "berserker") {
         // Only Assault grants the full amount to Berserker itself.
         if (!tuning.fixedBerserker && extension > 0) {
@@ -189,7 +207,24 @@ export class BuffTextHud {
           detail = `${tuning.fixedBerserker ? "Other buffs " : ""}+${tuning.killExtensionS}s/kill · ${progress}`;
         }
       }
-      if (entry.detail.textContent !== detail) entry.detail.textContent = detail;
+      if (entry.detail.textContent !== detail) {
+        entry.detail.textContent = detail;
+        // Public selectors mirror only the rounded values on the caption.
+        const { caption, el: { dataset } } = entry;
+        if (type === "health_boost") {
+          caption.shield = displayAmount(shield);
+          caption.shieldCapacity = this.shieldCapacity;
+          dataset.shield = String(caption.shield);
+          dataset.shieldCapacity = String(caption.shieldCapacity);
+        } else if (type === "berserker" && state) {
+          caption.orbGoal = tuning.berserkerBonusKills;
+          caption.orbProgress = Math.min(state.berserkerKills, caption.orbGoal);
+          caption.orbEarned = caption.orbProgress >= caption.orbGoal;
+          dataset.orbProgress = String(caption.orbProgress);
+          dataset.orbGoal = String(caption.orbGoal);
+          dataset.orbEarned = String(caption.orbEarned);
+        }
+      }
     }
   }
 

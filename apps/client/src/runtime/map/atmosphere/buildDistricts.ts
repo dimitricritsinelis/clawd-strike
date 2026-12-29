@@ -5,6 +5,7 @@ import { buildGardenGates } from "./gardenGates";
 import { onGate } from "../sections/gardenOpenings";
 import { Group, Mesh, type MeshStandardMaterial } from "three";
 import { Batches, type AtmosphereMaterialFactory, type StreetAtmosphere } from "./buildStreetAtmosphere";
+import { installDistricts, type PreparedDistrict } from "./districtGeometry";
 import { gardenMaterial } from "./courtGarden";
 import { buildSouthCourt, buildNorthCourt, dressArrivals } from "./arrivalCourts";
 import { buildFountainCourt, dressCourt } from "./fountainCourt";
@@ -41,22 +42,28 @@ export function buildDistricts(root: Group, materials: AtmosphereMaterialFactory
   buildNow(buildDistrictSteps(root, materials, cloth, include));
 }
 
-export function* buildDistrictSteps(root: Group, { packed, std }: AtmosphereMaterialFactory, cloth: MeshStandardMaterial, include: DistrictSelection): BuildSteps<void> {
+export function* buildDistrictSteps(
+  root: Group, { packed, std }: AtmosphereMaterialFactory, cloth: MeshStandardMaterial, include: DistrictSelection,
+  prepared?: PreparedDistrict[],
+): BuildSteps<void> {
   const courtStone = packed("ph_bz04_painted_plaster_warm", "court_stone", "#ffffff",
     { tint: "#f2f6ff", gain: 1.86, tileScale: 0.83 });
+  // The mobile circuit shares the builders but has no photographed finishes.
+  const textured = include !== "circuit";
   const courtWood = packed("ph_bz04_weathered_brown_planks", "court_timber", "#ffffff",
-    { tint: "#a6d4ff", gain: 11, tileScale: 1.65, roughness: 0.67 });
-  courtWood.normalScale.setScalar(0.21);
+    { tint: "#a6d4ff", gain: 11, tileScale: 1.65, roughness: textured ? 0.91 : 0.67 });
+  courtWood.normalScale.setScalar(textured ? 0.36 : 0.21);
   const materials = {
     courtStone, courtWood, cloth,
-    courtGlaze: std("court_glaze", "#ffffff", 0.26, 0.06),
-    courtMetal: std("court_metal", "#ffffff", 0.43, 0.55),
+    courtGlaze: std("court_glaze", "#ffffff", textured ? 0.21 : 0.26, textured ? 0 : 0.06),
+    courtMetal: std("court_metal", "#ffffff", textured ? 0.34 : 0.43, textured ? 0.67 : 0.55),
     courtLeaves: gardenMaterial(),
   };
   const cast = new Set(Object.keys(materials));
   const original = { south: buildSouthCourt, north: buildNorthCourt, court: buildFountainCourt, market: buildMarketStreet, west: buildWestQuarter, east: buildEastQuarter };
   const circuit = { gardenEast: buildGardenEast, gardenWest: buildGardenWest, gardenGates: buildGardenGates };
   const districts = include === "all" ? { ...original, ...circuit } : include === "circuit" ? circuit : original;
+  if (include === "all" && prepared && installDistricts(root, prepared, materials, Object.keys(districts))) return;
   for (const [name, build] of Object.entries(districts)) {
     const group = new Group();
     group.name = "bazaar-" + name;

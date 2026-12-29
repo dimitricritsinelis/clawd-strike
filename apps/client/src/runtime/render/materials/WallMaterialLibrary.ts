@@ -1,4 +1,4 @@
-import { loadSurfaceMap, sceneAssetUrl } from "../sceneDelivery";
+import { fetchSceneMetadata, loadSurfaceMap, sceneAssetUrl } from "../sceneDelivery";
 import { loadGltfTexture } from "../models/sharedGltfTextures";
 import {
   type PbrTextureSet,
@@ -39,6 +39,7 @@ export type WallMaterialLoadOptions = {
 export type WallTexturePreloadOptions = {
   materialIds?: ReadonlySet<string>;
   allowUpscale?: boolean;
+  earlyAlbedo?: { materialIds: readonly string[]; enqueue: (texture: Texture) => void };
   requestObserver?: {
     expectChild?: (id: string) => void;
     start: (id: string) => void;
@@ -224,7 +225,7 @@ export class WallMaterialLibrary {
     options.requestObserver?.start(requestId);
     let response: Response;
     try {
-      response = await fetch(resolvedManifestUrl.toString(), { cache: "no-cache" });
+      response = await fetchSceneMetadata(resolvedManifestUrl.toString());
       if (!response.ok) {
         throw new Error(`Failed to fetch wall manifest (${response.status} ${response.statusText})`);
       }
@@ -267,6 +268,15 @@ export class WallMaterialLibrary {
     const seenUrls = new Set<string>();
     const preloadTasks: Promise<Texture>[] = [];
     const resolutions: WallTextureResolution[] = [];
+    // Tinted finishes share a texture. Match its URL before deduplication so
+    // any alias in the normal preload plan can supply the exact same sampler.
+    const earlyUrls = new Set<string>();
+    if (quality === "2k" && options.earlyAlbedo) {
+      for (const id of options.earlyAlbedo.materialIds) {
+        const albedo = this.materialsById.get(id)?.textures["2k"]?.albedo;
+        if (albedo) earlyUrls.add(this.resolveTextureUrl(albedo));
+      }
+    }
 
     const enqueueTexture = (relativeOrAbsoluteUrl: string, colorSpace: Texture["colorSpace"], aniso: number): void => {
       const resolvedUrl = this.resolveTextureUrl(relativeOrAbsoluteUrl);
@@ -278,6 +288,7 @@ export class WallMaterialLibrary {
       preloadTasks.push(
         this.loadTexture(relativeOrAbsoluteUrl, colorSpace, aniso)
           .then((texture) => {
+            if (earlyUrls.has(resolvedUrl)) options.earlyAlbedo?.enqueue(texture);
             options.requestObserver?.complete(requestId);
             return texture;
           })

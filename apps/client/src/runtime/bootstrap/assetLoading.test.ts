@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
-import { Group } from "three";
+import { Group, Texture, TextureLoader } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { FACADE_MANIFEST_URL, PROP_MANIFEST_URL } from "../assetManifests";
 import { EnemyManager } from "../enemies/EnemyManager";
@@ -102,6 +102,35 @@ for (const mobile of [false, true]) {
     checkPreloads(true);
   });
 }
+
+test("Bazaar queues only the seven 2K wall color maps used by the assembled scene", async t => {
+  serveMap(t);
+  t.after(resetMobileDetectionCacheForTest);
+  t.mock.getter(globalThis, "navigator", () => ({ userAgent: "Desktop", maxTouchPoints: 0 }));
+  t.mock.method(GLTFLoader.prototype, "loadAsync", async () => ({ scene: new Group() }));
+  t.mock.method(console, "warn", (message: string) => assert.match(message, /failed to preload enemy visuals/));
+  t.mock.method(TextureLoader.prototype, "loadAsync", async () => new Texture());
+
+  for (const tier of ["2k", "1k"] as const) {
+    Object.assign(window, { location: new URL(`?vm=0&floors=blockout&floorRes=${tier}`, location) });
+    const queued: Texture[] = [];
+    const warm = await warmupRuntimeAssets({
+      modelTextures: { enqueue() {}, enqueueSurface(texture) { queued.push(texture); }, dispose() {} },
+    });
+    t.after(() => warm.dispose());
+    const walls = await warm.wallMaterials;
+    assert.ok(walls);
+    // Actual mesh bindings, including tinted aliases of the street detail maps.
+    // Beige walls are covered by models. The planters have their own sampler.
+    const materials = [
+      "ph_sandstone_blocks_05", "ph_whitewashed_brick", "ph_sandstone_blocks_06",
+      "ph_aged_plaster_ochre", "ph_worn_plaster_ochre", "ph_bz04_painted_plaster_warm", "ph_brick_4_desert",
+    ];
+    const expected = tier === "2k" ? materials.map(id => walls.createStandardMaterial(id, tier).map) : [];
+    assert.equal(queued.length, expected.length);
+    for (const texture of expected) assert.ok(texture && queued.includes(texture));
+  }
+});
 
 test("the map and props hand off during surface, facade and enemy downloads", async t => {
   serveMap(t);
@@ -298,6 +327,9 @@ test("speculation honors browser hints and explicit requests still load all asse
   assert.equal(shouldSpeculate({ deviceMemory: 4, connection: { effectiveType: "4g" } }), true);
   assert.equal(shouldSpeculate({ deviceMemory: 2 }), false);
   for (const effectiveType of ["slow-2g", "2g", "3g"]) assert.equal(shouldSpeculate({ connection: { effectiveType } }), false);
+  assert.equal(shouldSpeculate({ connection: { effectiveType: "3g" } }, { desktop: true }), true);
+  assert.equal(shouldSpeculate({ connection: { saveData: true } }, { desktop: true }), false);
+  assert.equal(shouldSpeculate({ deviceMemory: 2 }, { desktop: true }), false);
   serveMap(t);
   t.after(resetMobileDetectionCacheForTest);
   t.mock.getter(globalThis, "navigator", () => ({ userAgent: "Desktop", maxTouchPoints: 0, connection: { saveData: true } }));

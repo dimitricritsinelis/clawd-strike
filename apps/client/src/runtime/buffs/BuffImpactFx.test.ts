@@ -24,6 +24,59 @@ test("Bottomless emits one depth-tested gold strand per round, including in a st
   fx.dispose();
 });
 
+test("sustained fire retires expired draws without dropping delayed lightning or slowed debris", t => {
+  const scene = new Scene();
+  const fx = new BuffImpactFx(scene);
+  t.after(() => fx.dispose());
+  const mesh = scene.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  const { geometry } = mesh;
+  const source = new Vector3(1, 2, 3), target = new Vector3(1, 2, 10);
+  const attributes = ["iStart", "iEnd", "iStroke"].map(name => geometry.getAttribute(name));
+  for (const slow of [false, true]) {
+    for (let i = 0; i < 8; i++) fx.explosion(source.setX(3 * i));
+    fx.lightning(source, target, 3);
+    const first = geometry.instanceCount;
+    fx.update(.3, slow ? .15 : .3);
+    fx.explosion(target);
+    fx.tracer(source, target, "unlimited_ammo");
+    const end = geometry.instanceCount;
+    const tail = attributes.map(attr => attr.array.slice(4 * first, 4 * end));
+    fx.update(slow ? .14 : .11, .1);
+    assert.equal(geometry.instanceCount, end);
+    fx.update(0);
+    assert.equal(geometry.instanceCount, end);
+    fx.update(.05);
+    assert.equal(geometry.instanceCount, end - first);
+    for (const [i, attr] of attributes.entries()) {
+      assert.ok(attr instanceof InstancedBufferAttribute);
+      assert.deepEqual(attr.array.slice(0, (end - first) * 4), tail[i]);
+      assert.deepEqual(attr.updateRanges, [{ start: 0, count: (end - first) * 4 }]);
+    }
+    fx.aimGlint(target);
+    assert.equal(geometry.instanceCount, end - first + 1);
+    fx.update(.4);
+    assert.equal(mesh.visible, false);
+  }
+});
+
+test("a wrapped burst keeps new shots alive while old pool slots expire", t => {
+  const scene = new Scene();
+  const fx = new BuffImpactFx(scene);
+  t.after(() => fx.dispose());
+  const { geometry } = scene.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  const point = new Vector3();
+  const capacity = geometry.getAttribute("iStart").count;
+  for (let i = 0; i < 10; i++) fx.explosion(point.setX(i * 2));
+  fx.update(.2);
+  for (let i = 0; i < 110; i++) fx.explosion(point.setX(i * 2));
+  fx.update(.1);
+  assert.equal(geometry.instanceCount, capacity);
+  fx.aimGlint(point.setX(-1));
+  fx.update(.2);
+  assert.equal(geometry.instanceCount, 1);
+  assert.equal(geometry.getAttribute("iStart").getX(0), -1);
+});
+
 test("the hidden launch draw warms the same buffers without changing the first live impact", () => {
   const scene = new Scene();
   const fx = new BuffImpactFx(scene);

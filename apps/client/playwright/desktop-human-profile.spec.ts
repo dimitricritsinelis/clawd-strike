@@ -69,7 +69,9 @@ test("desktop-human profile freezes its three-second intermission and continues 
   await advanceRuntime(page, 150);
   await expect(roundComplete).toBeVisible();
   await expect(roundOverlay.getByText("3s", { exact: true })).toBeVisible();
-  await expect(roundOverlay.locator(".arena-results b")).toHaveText([/^00:/, "100", "10 / 10", "10 · 100%", "0", "—"]);
+  await expect(roundOverlay.getByText(/^Time 00:/)).toBeVisible();
+  await expect(roundOverlay.locator(".arena-results span")).toHaveText(["Wave score", "Run total", "Kills", "Headshots", "Shots fired", "Accuracy"]);
+  await expect(roundOverlay.locator(".arena-results b")).toHaveText(["100", "100", "10 / 10", "10 · 100%", "0", "—"]);
   await expect(page.getByTestId("score-hud")).toBeHidden();
   await expect(continueButton).toBeHidden();
 
@@ -208,7 +210,8 @@ test("reinforcements count toward the HUD, wave clear and points even after simu
     await expect(summary).toBeVisible();
     const waveScore = size * 2 * (5 + 2 * index);
     totalScore += waveScore;
-    await expect(summary.locator(".arena-results b").nth(1)).toHaveText(String(waveScore));
+    await expect(summary.locator(".arena-results b").nth(0)).toHaveText(String(waveScore));
+    await expect(summary.locator(".arena-results b").nth(1)).toHaveText(totalScore.toLocaleString("en-US"));
     await expect(summary.locator(".arena-results b").nth(2)).toHaveText(size + " / " + size);
     const state = await readDocumentedAgentState(page);
     expect(state.score.current).toBe(totalScore);

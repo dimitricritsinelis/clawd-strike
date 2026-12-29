@@ -258,6 +258,7 @@ export type CameraPose = {
 export type WeaponShotPayload = Ak47ShotEvent;
 
 type GameOptions = {
+  desktopFinishes?: boolean;
   gameplayTuning: GameplayTuning;
   controlMode: RuntimeControlMode;
   mapId: string;
@@ -363,6 +364,7 @@ export class Game {
   private agentFireHeld = false;
   private agentCrouchHeld = false;
   private mobileActive = false;
+  private readonly desktopFinishes: boolean;
   private mobileMoveX = 0;
   private mobileMoveZ = 0;
   private mobileLookDeltaX = 0;
@@ -500,6 +502,7 @@ export class Game {
 
   constructor(options: GameOptions) {
     this.scene = new Scene();
+    this.desktopFinishes = options.desktopFinishes ?? false;
     this.gameplayTuning = options.gameplayTuning;
 
     this.camera = new PerspectiveCamera(DEFAULT_FOV, 1, 0.1, 1500);
@@ -626,6 +629,7 @@ export class Game {
    * the blockout is ready so scene and collision ordering stay the same. */
   async prepareProps({ blockout, anchors }: RuntimeMapAssets, propModels: PropModelLibrary, signal: AbortSignal): Promise<Object3D> {
     this.stagedProps = await buildInSlices(buildPropsSteps({
+      desktopFinishes: this.desktopFinishes,
       mapId: this.mapId, blockout, anchors, seedOverride: this.seedOverride, propModels,
     }), signal);
     return this.stagedProps.root;
@@ -1860,6 +1864,7 @@ export class Game {
 
     if (this.anchorsSpec) {
       const builtProps = this.stagedProps ?? (yield* buildPropsSteps({
+        desktopFinishes: this.desktopFinishes,
         mapId: this.mapId,
         blockout: blockoutSpec,
         anchors: this.anchorsSpec,

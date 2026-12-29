@@ -1,4 +1,5 @@
 import { BazaarAmbience, overlapWind, softenMarketCalls } from "./BazaarAmbience";
+import { loadMarketAmbience } from "../render/sceneDelivery";
 import type { RuntimeBlockoutSpec } from "../map/spec/types";
 import type { BuffType } from "../buffs/BuffTypes";
 import { squadTake, squadVoice, type SquadCue } from "./squadTakes";
@@ -1338,9 +1339,7 @@ export class WeaponAudio {
 
   private async startMarketplace(ctx: AudioContext): Promise<void> {
     try {
-      const response = await fetch("/assets/audio/ambient/market-chatter.wav");
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      const buffer = await ctx.decodeAudioData(await loadMarketAmbience());
       // A late load must not revive ambience after mute, disposal, or restart.
       if (this.audioContext !== ctx || !this.ambience) return;
       for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
@@ -1409,6 +1408,7 @@ export class WeaponAudio {
     this.dryFireNoisePool = null;
     this.footstepNoiseBuffer = null;
     this.worldSounds.clear();
+    this.combatFeedbackWarmed = false;
     this.lastPassS = this.lastImpactS = -Infinity;
     for (const burst of [this.playerBurst, ...this.enemyBursts.values()]) {
       burst.close?.gain.disconnect();

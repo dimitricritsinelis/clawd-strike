@@ -121,11 +121,14 @@
 .arena-home nav button { min-height: max(44px, 3.15em); border-bottom: 1px solid var(--line); width: 100%; padding: 0 .3em; }
 .arena-home nav svg:first-child { color: var(--teal); }
 .arena-home nav svg:last-child { margin-left: auto; width: .95em; color: var(--sub); }
+.arena-menu .arena-sound { font-size: .9em; gap: .55em; }
+.arena-sound span { color: var(--sub); border: 1px solid var(--line); border-radius: 5px; width: 3em; padding: .18em 0; text-align: center; }
+.arena-sound[aria-pressed="true"] span { background: var(--teal); color: #182221; }
 .arena-menu button:is(.arena-leave, .arena-back) { color: var(--sub); gap: .65em; font-size: .9em; align-self: flex-start; }
 .arena-back svg { transform: rotate(180deg); }
 .arena-leave .arena-action { margin: 1.4em 0 .5em; justify-content: center; }
 .arena-guide { width: min(100%, clamp(590px, 69vw, 860px)); }
-.arena-record small, .arena-results span {
+.arena-record small, .arena-results span, .arena-final span {
   font-size: .71em;
   letter-spacing: .11em;
   font-weight: 740;
@@ -224,19 +227,35 @@
 .arena-record + .arena-record :is(small, b) { color: var(--gold); }
 .arena-panel .arena-status { margin-top: 1.1em; }
 .wave-overlay { z-index: 30; }
-.arena-wave { width: min(100%, clamp(510px, 61vw, 760px)); }
-.arena-wave .arena-header { justify-content: center; }
+.arena-wave, .arena-finish { width: min(100%, clamp(510px, 61vw, 760px)); }
+.arena-detail { font-size: .9em; color: var(--sub); overflow-wrap: anywhere; }
 .arena-wave h2 { font-size: 2.65em; text-align: center; }
 .arena-results { display: grid; grid-template-columns: repeat(3,1fr); gap: 1.2em .8em; margin: 1.9em 0; text-align: center; }
 .arena-results div { display: grid; gap: .27em; }
 .arena-results b { font-size: 1.92em; font-weight: 760; letter-spacing: -.04em; }
 .arena-results small { font-size: .56em; color: var(--sub); font-weight: 580; letter-spacing: -.025em; }
-.arena-results div:nth-child(2) b { color: var(--gold); }
+.arena-wave .arena-results div:nth-child(2) b { color: var(--gold); }
 .arena-continue { justify-content: space-between; padding-top: 1.5em; border-top: 1px solid var(--line); min-height: 4.8em; }
 .arena-continue span { color: var(--sub); }
 .arena-continue .arena-action { gap: 1.1em; }
+.game-over-overlay { z-index: 32; }
+.arena-finish { outline: none; }
+.arena-finish .arena-header, .arena-ending { gap: 1em; }
+.arena-ending { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; row-gap: .25em; }
+.arena-ending h2 { margin: 0; font-size: 1.8em; }
+.arena-final { margin-top: 1.25em; padding-top: 1.3em; border-top: 1px solid var(--line); text-align: center; }
+.arena-final b { display: block; font-size: 3.5em; font-weight: 780; line-height: 1.15; letter-spacing: -.04em; color: var(--gold); }
+.arena-outcome { margin-top: .3em; font-size: .92em; color: var(--sub); }
+.arena-outcome[data-outcome="submitted"] { color: var(--teal); }
+.arena-outcome[data-outcome="record"] { color: var(--gold); font-weight: 740; }
+.arena-finish .arena-results { grid-template-columns: repeat(4, 1fr); }
+.arena-finish .arena-results b { font-size: 1.5em; }
+.arena-finish .arena-continue { justify-content: center; gap: 1.5em; }
+.arena-finish .arena-continue .arena-leave { align-self: center; }
+.arena-finish .arena-continue .arena-leave:disabled { cursor: wait; }
+.arena-finish .arena-continue .arena-action span { color: inherit; }
 @media (prefers-reduced-motion: no-preference) {
-  .arena-menu:not([hidden]) { animation: arena-enter .16s ease-out; }
+  .arena-menu:not([hidden], .game-over-overlay) { animation: arena-enter .16s ease-out; }
   .wave-overlay:not([hidden]) { animation-duration: .4s; }
 }
 @keyframes arena-enter { from { opacity: 0; } to { opacity: 1; } }
@@ -246,7 +265,8 @@
 @media (max-width: 600px) {
   .arena-panel { --pad: 22px; }
   .arena-mosaic .arena-panel { padding: 24px 19px; }
-  .arena-results { grid-template-columns: repeat(2,1fr); margin: 1.25em 0; gap: .7em; }
+  .arena-results, .arena-finish .arena-results { grid-template-columns: repeat(2,1fr); margin: 1.25em 0; gap: .7em; }
+  .arena-finish .arena-continue { gap: 1em; }
   .arena-wave h2 { font-size: 2.15em; }
   .arena-continue { gap: 10px; padding-top: 1em; }
   .arena-continue .arena-action { gap: .45em; padding: 10px; }
@@ -262,6 +282,10 @@
   .arena-panel { --pad: 16px; }
   .arena-header, .arena-mosaic .arena-header { min-height: 26px; margin-bottom: .35em; }
   .arena-panel h2 { font-size: 2em; margin-bottom: .35em; }
+  .arena-ending h2 { margin-bottom: 0; font-size: 1.65em; }
+  .arena-final { padding-top: .5em; margin-top: .5em; }
+  .arena-final b { font-size: 2.35em; }
+  .arena-finish .arena-results { grid-template-columns: repeat(4, 1fr); }
   .arena-home nav { margin: .35em 0; }
   .arena-binding { min-height: 2.4em; }
   .arena-mosaic .arena-panel { padding: 1em 1.75em; }

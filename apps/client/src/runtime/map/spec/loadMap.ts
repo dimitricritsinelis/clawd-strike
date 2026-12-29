@@ -1,10 +1,11 @@
 import { parseAnchorsSpec, parseBlockoutSpec, parseShotsSpec } from "./parseMapSpec";
 import type { RuntimeMapAssets } from "./types";
+import { fetchSceneMetadata } from "../../render/sceneDelivery";
 
 async function fetchJson(url: string): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(url, { cache: "no-cache" });
+    response = await fetchSceneMetadata(url);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`[map-load] ${url}: Network error: ${detail}`, { cause: error });

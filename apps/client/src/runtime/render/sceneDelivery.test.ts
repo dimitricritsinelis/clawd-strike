@@ -1,17 +1,41 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
-import { ImageBitmapLoader, LoadingManager, RepeatWrapping, Texture, TextureLoader } from "three";
+import { BoxGeometry, Group, ImageBitmapLoader, LoadingManager, Mesh, MeshStandardMaterial,
+  RepeatWrapping, RGBAFormat, RGFormat, Texture, TextureLoader } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { sceneAssets } from "../sceneAssets";
-import { loadPropMap, loadSceneModel, loadSurfaceMap, preloadPropMaps, sceneAssetUrl } from "./sceneDelivery";
+import { FACADE_TEXTURES, MOBILE_FACADE_TEXTURES } from "../assetManifests";
+import { resetMobileDetectionCacheForTest } from "../input/MobileDetect";
+import { sceneAssets, sceneMetadata } from "../sceneAssets";
+import { fetchSceneMetadata, loadPropMap, loadSceneModel, loadSurfaceMap, preloadPropMaps, sceneAssetUrl } from "./sceneDelivery";
 import { WallMaterialLibrary } from "./materials/WallMaterialLibrary";
-import { createSharedTextureLoadingManager } from "./models/sharedGltfTextures";
+import { createSharedTextureLoadingManager, loadGltfTexture } from "./models/sharedGltfTextures";
+import { PropModelLibrary } from "./models/PropModelLibrary";
 
 const model = "/assets/building.glb";
 const image = "/assets/stone.png";
 const packed = "/build/bazaar/model.bin";
 const webp = "/build/bazaar/stone.webp";
+
+test("only nonmetallic glTF data maps with exclusively red and green consumers use RG8", async t => {
+  Object.assign(globalThis, { window: { location: { href: "https://assets.test/" } } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+  const narrow = new Texture(), metallic = new Texture(), normal = new Texture();
+  const scene = new Group();
+  const matte = new MeshStandardMaterial({
+    metalness: 0, roughnessMap: narrow, metalnessMap: narrow, aoMap: narrow, normalMap: normal,
+  });
+  const shared = new MeshStandardMaterial({ metalness: 0, roughnessMap: metallic, aoMap: normal });
+  const metal = new MeshStandardMaterial({ metalness: 0.5, metalnessMap: metallic });
+  scene.add(new Mesh(new BoxGeometry(), [matte, shared]), new Mesh(new BoxGeometry(), metal));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ models: [{ id: "house", url: "house.glb" }] }));
+  t.mock.method(GLTFLoader.prototype, "loadAsync", async () => ({ scene }));
+  const models = await PropModelLibrary.load("/models.json");
+  assert.equal(narrow.format, RGFormat);
+  assert.equal(metallic.format, RGBAFormat);
+  assert.equal(normal.format, RGBAFormat);
+  models.dispose();
+});
 
 function installBuild(t: TestContext) {
   const location = new URL("https://assets.test/");
@@ -36,6 +60,25 @@ test("delivery rewrites local build entries only, keeping QA and external URLs i
     assert.equal(sceneAssetUrl(model), model);
     assert.equal(sceneAssetUrl(image), image);
   }
+});
+
+test("built metadata stays versioned with the game and QA still observes the source requests", async t => {
+  const location = installBuild(t);
+  const path = "/maps/bazaar-map/map_spec.json";
+  Object.assign(sceneMetadata, { [path]: JSON.stringify({ source: "build" }) });
+  t.after(() => { Reflect.deleteProperty(sceneMetadata, path); });
+  const network = t.mock.method(globalThis, "fetch", async () => Response.json({ source: "network" }));
+  for (const url of [path, new URL(path, location).href]) {
+    assert.deepEqual(await (await fetchSceneMetadata(url)).json(), { source: "build" });
+  }
+  await assert.rejects(fetchSceneMetadata(path, AbortSignal.abort()), { name: "AbortError" });
+  assert.equal(network.mock.callCount(), 0);
+  for (const url of [path + "?v=2", "https://other.test" + path, "/unknown.json"]) {
+    assert.deepEqual(await (await fetchSceneMetadata(url)).json(), { source: "network" });
+  }
+  location.search = "?qa=1";
+  assert.deepEqual(await (await fetchSceneMetadata(path)).json(), { source: "network" });
+  assert.equal(network.mock.callCount(), 4);
 });
 
 test("compressed models parse natively, retry a corrupt stream once and honor cancellation", async t => {
@@ -192,6 +235,39 @@ test("facade relief shares the unflipped glTF source and never loads unused wall
   assert.deepEqual([a.flipY, a.wrapS, a.wrapT, a.channel, a.anisotropy], [false, RepeatWrapping, embedded.wrapT, 1, 16]);
   assert.equal(loads.mock.callCount(), 1);
   assert.equal(photos.mock.callCount(), 0);
+});
+
+test("mobile facades share derivatives, retry lossless then full, and keep QA on lossless", async t => {
+  const location = installBuild(t);
+  Object.assign(globalThis, { window: { location, ontouchstart: null } });
+  t.mock.getter(globalThis, "navigator", () => ({ userAgent: "iPhone", maxTouchPoints: 1 }));
+  resetMobileDetectionCacheForTest();
+  const name = (id: string) => id.repeat(32) + ".png";
+  const original = (id: string) => new URL(FACADE_TEXTURES + name(id), location).href;
+  const mobile = (id: string) => MOBILE_FACADE_TEXTURES + name(id) + ".webp";
+  const shared = "/build/bazaar/mobile.webp";
+  const broken = "/build/bazaar/broken.webp";
+  Object.assign(sceneAssets, { [mobile("a")]: shared, [mobile("b")]: shared, [mobile("c")]: broken });
+  t.after(() => {
+    resetMobileDetectionCacheForTest();
+    Reflect.deleteProperty(globalThis, "window");
+    for (const id of ["a", "b", "c"]) Reflect.deleteProperty(sceneAssets, mobile(id));
+  });
+  const calls: string[] = [];
+  t.mock.method(TextureLoader.prototype, "load", (url: string, ready: (texture: Texture) => void,
+    _progress: unknown, error: () => void) => {
+    calls.push(url);
+    const texture = new Texture();
+    if (url === broken || url === mobile("c")) error();
+    else ready(texture);
+    return texture;
+  });
+  const [a, b] = await Promise.all([loadGltfTexture(original("a")), loadGltfTexture(original("b"))]);
+  assert.equal(a.source, b.source);
+  await loadGltfTexture(original("c"));
+  location.search = "?qa=1";
+  await loadGltfTexture(original("a"));
+  assert.deepEqual(calls, [shared, broken, mobile("c"), original("c"), mobile("a")]);
 });
 
 test("two glTF materials share a single image retry before either is installed", async t => {

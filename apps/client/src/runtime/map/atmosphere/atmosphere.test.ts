@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { Mesh, MeshStandardMaterial, ShaderLib } from "three";
+import { Data3DTexture, Mesh, MeshStandardMaterial, ShaderLib } from "three";
 import { applySurfaceWeathering, classifySurfaceMaterial } from "../../render/materials/surfaceWeathering";
 import { buildStreetAtmosphere, STREET_ATMOSPHERE } from "./buildStreetAtmosphere";
 import { dressDistricts } from "./buildDistricts";
@@ -96,6 +96,25 @@ test("installed cloth and lanterns share a bounded breeze with stationary attach
     if (mesh.name === "r8-cloth" || mesh.name === "r8-iron") assert.ok(pinned > 0);
   });
   assert.deepEqual(moving, new Set(["r8-cloth", "r8-iron", "r8-brass", "r8-pierced", "r8-glass"]));
+});
+
+test("desktop roof haze uses the existing fog depth only after world placement", () => {
+  function compile(desktop: boolean) {
+    const material = new MeshStandardMaterial();
+    material.name = "bz10_textile_plaster";
+    applySurfaceWeathering(new Mesh(undefined, material), desktop
+      ? { indirectLight: { sky: new Data3DTexture(), fragment: "" } } : {});
+    const shader = { ...ShaderLib.standard, uniforms: {} };
+    material.onBeforeCompile(shader as never, {} as never);
+    return shader;
+  }
+  const desktop = compile(true);
+  const depth = desktop.vertexShader.indexOf("vFogDepth +=");
+  assert.ok(depth > desktop.vertexShader.indexOf("#include <fog_vertex>"));
+  assert.ok(depth > desktop.vertexShader.indexOf("vR8World ="));
+  assert.match(desktop.vertexShader, /clamp\(\(vR8World.y - 4.0\)/);
+  assert.equal(desktop.fragmentShader.match(/#include <fog_fragment>/g)?.length, 1);
+  assert.doesNotMatch(compile(false).vertexShader, /vFogDepth \+=/);
 });
 
 test("mineral highlights reuse the installed detail normal after the roughness map", () => {

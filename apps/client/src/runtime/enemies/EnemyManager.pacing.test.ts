@@ -205,6 +205,33 @@ test("the same raider's name becomes brighter as it moves out of cover", () => {
   assert.equal(opacity(40, 26), behind);
 });
 
+test("the west arch gives the reachable raider the name even behind a nearer covered raider", () => {
+  const manager = wave();
+  const camera = new PerspectiveCamera(70, 16 / 9, .1, 100);
+  camera.position.set(24, 1.6, 38.5);
+  camera.lookAt(12, 1.6, 35.6);
+  const [near, far, ...others] = manager["controllers"];
+  for (const other of others) other.applyDamage(999);
+  near!.reset(14, 35.25, 1);
+  far!.reset(12, 35.6, 2);
+  const first = manager["visuals"][0]!;
+  const second = manager["visuals"][1]!;
+  first.nameSprite.rename("Cardinal");
+  second.nameSprite.rename("Marshall");
+  first.update(14, 0, 35.25, 0, true);
+  second.update(12, 0, 35.6, 0, true);
+  manager.layoutNameplates(camera, 630);
+  assert.ok(first.nameSprite.depth < second.nameSprite.depth);
+  assert.ok(first.nameSprite.visible && !first.nameSprite.exposed && !first.nameSprite.nameVisible);
+  assert.ok(second.nameSprite.exposed && second.nameSprite.nameVisible);
+  const full = second.nameSprite.material.map;
+  manager.layoutNameplates(camera, 630, () => true);
+  assert.ok(!second.nameSprite.nameVisible && second.nameSprite.exposed);
+  assert.notEqual(second.nameSprite.material.map, full);
+  manager.layoutNameplates(camera, 630);
+  assert.equal(second.nameSprite.material.map, full);
+});
+
 test("overlapping names through cover keep distinct Vs, and the nearest name wins", () => {
   const manager = wave();
   const camera = new PerspectiveCamera(70, 16 / 9, 0.1, 100);

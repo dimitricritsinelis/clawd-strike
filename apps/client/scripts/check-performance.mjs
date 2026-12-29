@@ -5,7 +5,7 @@ import { chromium } from "playwright";
 import { preview } from "vite";
 import { readPngMetrics } from "./lib/imageMetrics.mjs";
 import {
-  deviceFailures, launchFailures, rendererFailures, summarizeCombat, summarizeCountdown,
+  combatStalls, deviceFailures, launchFailures, rendererFailures, summarizeCombat, summarizeCountdown,
   summarizeLaunch, summarizeMotion, summarizeQuality,
 } from "./lib/launchPerformance.mjs";
 
@@ -66,6 +66,14 @@ async function withProfile(task) {
 function instrument(timeCountdown) {
   performance.setResourceTimingBufferSize(5000);
   const stats = window.launchStats = { allocations: [], longTasks: [] };
+  stats.quality = [];
+  const info = console.info;
+  console.info = function (line, ...rest) {
+    if (typeof line === "string" && line.startsWith("[renderer:quality] ")) {
+      stats.quality.push({ ms: performance.now(), text: line });
+    }
+    return info.call(this, line, ...rest);
+  };
   new PerformanceObserver(list => {
     for (const task of list.getEntries()) stats.longTasks.push({ startMs: task.startTime, durationMs: task.duration });
   }).observe({ type: "longtask", buffered: true });
@@ -140,6 +148,7 @@ async function launch(context, name, { height = device ? 1080 : 360, warm = fals
   const errors = [];
   const audio = [];
   const diagnostics = [];
+  let sceneRequested = false;
   const width = height * 16 / 9;
   const locked = fixed || name === "fixed";
   const timeCountdown = device && play === "motion";
@@ -151,7 +160,8 @@ async function launch(context, name, { height = device ? 1080 : 360, warm = fals
     }
   });
   page.on("request", request => {
-    if (path(request).startsWith("/assets/audio/")) audio.push(request);
+    if (/^\/(?:assets|build)\/audio\//.test(path(request))) audio.push(request);
+    if (path(request).startsWith("/build/bazaar/")) sceneRequested = true;
   });
   page.on("pageerror", error => errors.push(error.message));
   page.on("response", response => {
@@ -160,7 +170,8 @@ async function launch(context, name, { height = device ? 1080 : 360, warm = fals
   page.on("requestfailed", request => {
     const failure = request.failure().errorText;
     // Chrome cancels a partial media read when starting a new range.
-    if (path(request) === "/loading-screen/assets/loading-ambient.ogg" && failure === "net::ERR_ABORTED") return;
+    if (/^\/(?:loading-screen\/assets\/loading-ambient|build\/loading-ambient-[\w-]+)\.ogg$/.test(path(request))
+      && failure === "net::ERR_ABORTED") return;
     if (!path(request).startsWith("/api/")) errors.push(`${failure} ${path(request)}`);
   });
   try {
@@ -174,6 +185,16 @@ async function launch(context, name, { height = device ? 1080 : 360, warm = fals
     }
     await page.addInitScript(instrument, timeCountdown);
     await page.goto(base + "?bootGate=1&seed=412805685&god=1&audio=1" + (locked ? "&dynres=0" : ""), { waitUntil: "domcontentloaded" });
+    if (name === "menu") {
+      // No click, keyboard event or focus gesture should be needed to warm
+      // the world. Leave time for the same five-second submission below.
+      await page.waitForFunction(() => performance.now() >= 3500);
+      if (!sceneRequested) errors.push("No scene download before the first lobby interaction");
+      const preloads = await page.locator('link[rel="modulepreload"]').evaluateAll(links => links.map(link => link.href));
+      for (const chunk of ["bootstrap", "three"]) {
+        if (!preloads.some(url => url.includes("/build/" + chunk + "-"))) errors.push("Missing startup preload: " + chunk);
+      }
+    }
     await page.getByRole("button", { name: "Human", exact: true }).click();
     const input = page.locator("#player-name-input");
     await input.fill("Probe");
@@ -206,7 +227,8 @@ async function launch(context, name, { height = device ? 1080 : 360, warm = fals
     if (device && (!result.renderer || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(result.renderer))) {
       throw new Error("Hardware Chrome required");
     }
-    if (device && play) await measureMotion(page, height, play === "combat");
+    if (play === "encounter") await measureEncounter(page);
+    else if (device && play) await measureMotion(page, height, play === "combat");
     if (name === "fixed") await captureViews(page);
     if (device) {
       const quality = summarizeQuality(diagnostics, fixed);
@@ -227,7 +249,10 @@ async function launch(context, name, { height = device ? 1080 : 360, warm = fals
 async function measureMotion(page, height, combat) {
   // Play the real wave after the countdown. Count rendered submissions only.
   // The simulation clock clamps long frames and the HUD smooths them.
-  await page.waitForFunction(() => JSON.parse(window.render_game_to_text()).bots.waveElapsedS > 0,
+  // A full scene dump can cost hundreds of milliseconds. Don't repeatedly
+  // block the countdown that measures device speed. Still verify a live wave.
+  await page.waitForFunction(() => document.querySelector(".hud-countdown")?.style.display === "none"
+    && JSON.parse(window.render_game_to_text()).bots.waveElapsedS > 0,
     null, { polling: 250, timeout: 15000 });
   await page.evaluate(combat => {
     const canvas = document.querySelector('[data-testid="game-canvas"]');
@@ -274,6 +299,7 @@ async function measureMotion(page, height, combat) {
     cancelAnimationFrame(window.motionRequest);
     return {
       samples: window.motionSamples, triggerMs: window.triggerMs, longTasks: window.launchStats.longTasks,
+      quality: window.launchStats.quality,
       bots: JSON.parse(window.render_game_to_text()).bots.aliveCount,
     };
   });
@@ -282,8 +308,70 @@ async function measureMotion(page, height, combat) {
     poses[i + 1] ? sum : sum + Math.hypot(p.x - positions[i].x, p.z - positions[i].z), 0);
   if (meters < 5 || (!combat && data.bots !== 10)) throw new Error(`Invalid movement sample (${meters} m, ${data.bots} bots)`);
   const movement = { height, meters, bots: data.bots };
-  if (combat) report.combat = { ...movement, ...summarizeCombat(data) };
+  if (combat) report.combat = { ...movement, ...summarizeCombat(data), stalls: combatStalls(data) };
   else report.motion.push({ ...movement, ...summarizeMotion(data.samples) });
+}
+
+// Use a fresh wave so the first real pickup and the first kill are both
+// measured. Serializing the scene during this window can itself stall Chrome.
+async function measureEncounter(page) {
+  await page.waitForFunction(() => document.querySelector(".hud-countdown")?.style.display === "none");
+  await page.evaluate(() => {
+    const canvas = document.querySelector('[data-testid="game-canvas"]');
+    const samples = window.encounterSamples = [];
+    function sample() {
+      const frame = window.__qa_heartbeat().renderedFrameCounter;
+      if (frame !== samples.at(-1)?.frame) {
+        samples.push({ frame, ms: performance.now(), width: canvas.width, height: canvas.height });
+      }
+      window.encounterRequest = requestAnimationFrame(sample);
+    }
+    sample();
+    window.__debug_set_player_pose({ x: 49.5, y: 0, z: 55.8, yawDeg: 180, pitchDeg: -8 });
+    window.__debug_set_buff_orbs({ count: 1 });
+  });
+  await page.keyboard.down("w");
+  await page.waitForFunction(() => document.querySelector(".hud-buff-notices")?.textContent.includes("Adrenaline Rush"),
+    null, { timeout: 3000 });
+  await page.keyboard.up("w");
+  await page.waitForTimeout(450);
+  const triggerMs = await page.evaluate(() => {
+    const start = performance.now();
+    for (const type of ["aimbot", "explosive_rounds", "chain_lightning", "unlimited_ammo"]) {
+      const result = window.__debug_set_buff_vignette({ type, exclusive: false });
+      if (!result.buffs.includes(type)) throw new Error("Missing buff " + type);
+    }
+    return start;
+  });
+  // Release between shots to reacquire Aimbot. Revisit the seeded Raider
+  // spawn lanes while the actual simulation and hit tests keep running.
+  for (const [x, z] of [[49.5, 57.3], [45.3, 69.7], [43.6, 74.4], [36.4, 76.5], [19.6, 76.5]]) {
+    await page.evaluate(({ x, z }) => window.__debug_set_player_pose({ x, y: 0, z, yawDeg: 180, pitchDeg: -8 }), { x, z });
+    await page.waitForTimeout(170);
+    for (let shot = 0; shot < 3; shot++) {
+      await page.mouse.down();
+      await page.waitForTimeout(50);
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+    }
+  }
+  const encounter = await page.evaluate(() => {
+    cancelAnimationFrame(window.encounterRequest);
+    return {
+      samples: window.encounterSamples, kills: Number(document.querySelector(".hud-counts span").textContent),
+      longTasks: window.launchStats.longTasks, quality: window.launchStats.quality,
+    };
+  });
+  const { samples, kills } = encounter;
+  await save("encounter", { ...encounter, triggerMs });
+  const start = samples.findLastIndex(s => s.ms < triggerMs);
+  if (start < 1 || samples.at(-1).ms < triggerMs + 3500) throw new Error("Incomplete buff encounter");
+  report.encounter = {
+    stalls: combatStalls({ ...encounter, triggerMs }),
+    kills, pickup: summarizeMotion(samples.slice(0, start + 1)),
+    stacked: summarizeMotion(samples.slice(start)),
+  };
+  console.table({ pickup: report.encounter.pickup, stacked: report.encounter.stacked });
 }
 
 async function captureViews(page) {
@@ -313,6 +401,7 @@ async function run() {
     await launch(context, "1440p", { height: 1440, warm: true, play: "motion" });
     await launch(context, "fixed", { warm: true });
     await launch(context, "combat", { height: 1440, warm: true, play: "combat" });
+    await launch(context, "encounter", { warm: true, play: "encounter" });
   });
   const [cold, warm, menu] = report.launches;
   report.targetFps = weak ? 30 : 60;

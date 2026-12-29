@@ -89,6 +89,7 @@ export type ColliderShotHit = {
 };
 
 export type BulletHoleManagerOptions = {
+  onAtlasTexture?: (texture: DataTexture) => void;
   /** Render roots of the static world (blockout, facades, props). */
   getSurfaceRoots?: () => readonly Object3D[];
   /** The visible contact and outward normal, reused after this call. */
@@ -370,10 +371,17 @@ export class BulletHoleManager {
     material.normalMap?.dispose();
     material.roughnessMap?.dispose();
     material.metalnessMap?.dispose();
-    material.map = createAtlasTexture(atlas.width, atlas.height, atlas.albedo, true);
-    material.normalMap = createAtlasTexture(atlas.width, atlas.height, atlas.normalHeight, false);
+    const color = createAtlasTexture(atlas.width, atlas.height, atlas.albedo, true);
+    const normal = createAtlasTexture(atlas.width, atlas.height, atlas.normalHeight, false);
+    material.map = color;
+    material.normalMap = normal;
     material.roughnessMap = surface;
     material.metalnessMap = surface;
+    // Queue only the finished atlas, once per texture, while the rest of
+    // the scene is still loading. Roughness and metalness share a sampler.
+    this.options.onAtlasTexture?.(color);
+    this.options.onAtlasTexture?.(normal);
+    this.options.onAtlasTexture?.(surface);
     this.atlasReady = true;
     this.mesh.visible = true;
   }

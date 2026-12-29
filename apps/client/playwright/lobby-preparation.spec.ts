@@ -37,6 +37,28 @@ test("lobby prepares a single inert scene and accepts the final name only at lau
   }
 });
 
+test("a slow desktop starts preparing without waiting for menu art or input", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "connection", {
+    value: { effectiveType: "3g", saveData: false },
+  }));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/loading-screen/assets/loading-logo-*", async route => {
+    await gate;
+    await route.continue();
+  });
+  const rifle = page.waitForRequest("**/ak47.glb");
+  try {
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await rifle;
+    await expect(page.locator("#start")).toHaveAttribute("data-assets-ready", "false");
+    expect((await readDocumentedAgentState(page)).mode).toBe("loading-screen");
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("button", { name: "Human", exact: true })).toBeVisible();
+});
+
 test("switching to agent cancels a parked human scene and keeps the lobby API", async ({ page }) => {
   const ready = page.waitForEvent("console", {
     predicate: line => line.text().includes("[runtime:boot] runtime marked ready"),
@@ -55,6 +77,31 @@ test("switching to agent cancels a parked human scene and keeps the lobby API", 
   const state = await waitForRuntimeReady(page);
   expect(state.profile.profileId).toBe("desktop-agent");
   await expect(page.locator("#runtime-root")).toHaveCount(1);
+});
+
+test("desktop Auto follows display density changes without a CSS resize", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 450 });
+  const ready = page.waitForEvent("console", {
+    predicate: line => line.text().includes("[runtime:boot] runtime marked ready"),
+    timeout: 90_000,
+  });
+  await page.goto("/?floors=blockout&walls=blockout&ao=0", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Human", exact: true }).click();
+  const name = page.locator("#player-name-input");
+  await name.fill("DisplayProbe");
+  await ready;
+  const canvas = page.getByTestId("game-canvas");
+  await expect(canvas).toHaveJSProperty("width", 800);
+  const moveDisplay = (ratio: number) => page.evaluate(ratio => {
+    Object.defineProperty(window, "devicePixelRatio", { value: ratio, configurable: true });
+  }, ratio);
+  await moveDisplay(2);
+  await name.press("Enter");
+  await expect(page.locator("#overlay")).toBeHidden({ timeout: 90_000 });
+  await expect(canvas).toHaveJSProperty("width", 1600);
+  await moveDisplay(1);
+  await expect(canvas).toHaveJSProperty("width", 800);
+  expect(await page.evaluate(() => window.innerWidth)).toBe(800);
 });
 
 test("save-data defers heavy assets and a slow start shows feedback only after submission", async ({ page }) => {

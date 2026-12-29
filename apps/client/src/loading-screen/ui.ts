@@ -647,7 +647,8 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       muteToggleBtn.classList.toggle("is-muted", muted);
       muteToggleBtn.classList.toggle("is-unmuted", !muted);
       muteToggleBtn.setAttribute("aria-pressed", muted ? "true" : "false");
-      muteToggleBtn.setAttribute("aria-label", muted ? "Unmute lobby ambience" : "Mute lobby ambience");
+      const subject = agentModeSupported ? "lobby and Human sound" : "lobby ambience";
+      muteToggleBtn.setAttribute("aria-label", (muted ? "Unmute " : "Mute ") + subject);
     },
     flashMuteToggle() {
       muteToggleBtn.classList.remove("flash");

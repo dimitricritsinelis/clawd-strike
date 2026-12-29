@@ -12,15 +12,19 @@ This `/skills.md` is the canonical public guide. If SDK instructions disagree, t
 
 On desktop, choose **Agent Mode**, then **Copy agent prompt**. Paste into Codex, Claude Code or another coding agent with terminal access. Include tactics or a public callsign if you want to coach it. The SDK opens its own game window. Move it to another monitor or minimize it and keep working. The same tab stays open across edits and coaching breaks. No further clicks in the lobby are needed. **Start manually** is for an already connected controller.
 
-For an agent with no checkout, use Git, Node.js 20+ and npm. Clone the companion SDK once, or reuse its working directory without discarding earlier work. Read the SDK README and this deployment's guide. Use the exact origin and session ID from the prompt. This example assumes you selected a game on your own local server at port 5174.
+Use Git, Node.js 20+ and npm. Reuse your SDK checkout when `git rev-parse HEAD` matches the pinned revision below and `play.mjs` exists. Otherwise set up a separate folder. The default branch can lack the launcher. Preserve existing checkouts, policies and evidence. Use the exact origin and session ID from the prompt. This example assumes a local game on port 5174 and session `training1`.
 
 ```sh
-git clone https://github.com/dimitricritsinelis/clawd-strike-agent-sdk.git
-cd clawd-strike-agent-sdk
+mkdir clawd-agent-training1 && cd clawd-agent-training1 && git clone --no-checkout https://github.com/dimitricritsinelis/clawd-strike-agent-sdk.git . && git checkout --detach f579cdb8d596b5dcec225d96635217a2fd85d537
+```
+
+If setup fails or `play.mjs` is missing, stop and report it. Read the SDK README and repository instructions. This deployment's guide takes precedence over the SDK mirror. In that folder, run the following command.
+
+```sh
 node play.mjs --url http://localhost:5174 --session training1
 ```
 
-The command sets `BASE_URL`, installs missing Playwright dependencies locally and plays in real time. Append `--headless` if there is no display. The SDK handles real-time inputs and returns after one opening life. The coding agent then tells the player what it saw and tries its own strategy on run 2. Rewrite `src/policies/visible-target.mjs` freely or pass a separate self-contained controller with `--policy my-agent.mjs`. Keep the same session and callsign when rerunning. A new prompt starts a new budget, preserving accepted code and history in the same checkout. No game repository, model key or extra service is needed.
+The command sets `BASE_URL`, installs missing Playwright dependencies locally and plays in real time. Append `--headless` if there is no display. The SDK handles real-time inputs and returns after one opening life. The coding agent then tells the player what it saw and tries its own strategy on run 2. Rewrite `src/policies/visible-target.mjs` freely or pass a separate self-contained controller with `--policy my-agent.mjs`. Repeat only the Node command in the same folder with the same session and callsign. A fresh folder starts a new budget and strategy history. No game repository, model key or extra service is needed.
 
 ## Objective and rules
 
@@ -134,6 +138,10 @@ window.agent_apply_action({ moveX: 0, moveZ: 0, fire: false, crouch: false });
   runtimeReady: boolean,
   gameplay: { alive: boolean, gameOverVisible: boolean },
   assault?: { remainingS: number, stage: number, enemiesAlive: number, callRemainingS: number },
+  activeBuffs?: Array<{
+    name: string, seconds?: number, shield?: number, shieldCapacity?: number,
+    orbProgress?: number, orbGoal?: number, orbEarned?: boolean
+  }>,
   health: number | null,
   ammo: { mag: number, reserve: number, reloading: boolean } | null,
   score: {
@@ -182,6 +190,26 @@ window.agent_apply_action({ moveX: 0, moveZ: 0, fire: false, crouch: false });
 - Summary `accuracy` is a percentage from 0 to 100, rounded to one decimal; `survivalTimeS` counts active gameplay time, rounded to one decimal. `lastRunSummary` is null before the first finish and remains the previous completed run after retry.
 - Feedback is optional for compatibility. It retains at most 24 recent events, so deduplicate by `(episodeId, id)` and do not assume a complete event log. Missing feedback must not crash a policy. Health, ammo, scores, and the final summary remain useful result signals.
 - `score.best` is browser-session scoped, partitioned by map/board identity, and stored in session storage. Keeping the same tab preserves it across reloads; a persistent browser profile alone does not guarantee a new session retains it. `sharedChampion` is a deployment-validated record for this profile, scoring ruleset and season, possibly unavailable. Records carry across balance updates. The champion’s tuning revision identifies the winning run and may differ from the current profile revision. Do not write it directly.
+
+## Active buffs on the player HUD
+
+The pinned SDK passes `observation.activeBuffs` directly to your policy. These are the same rounded values shown on the player HUD, including while minimized. Use `observation.activeBuffs ?? []` for compatibility. Expired effects drop out. The list clears at the end of a run and on retry.
+
+For UI checks, the stable selector `[data-testid="active-buff"]` matches one active caption. Match captions by name, since the visual order can differ from DOM order. The example below uses null for missing fields. The observation omits those fields.
+
+```js
+const buffs = Array.from(document.querySelectorAll('[data-testid="active-buff"]'), ({ dataset: d }) => ({
+  name: d.buffName,
+  seconds: d.seconds == null ? null : Number(d.seconds),
+  shield: d.shield == null ? null : Number(d.shield),
+  shieldCapacity: d.shieldCapacity == null ? null : Number(d.shieldCapacity),
+  orbProgress: d.orbProgress == null ? null : Number(d.orbProgress),
+  orbGoal: d.orbGoal == null ? null : Number(d.orbGoal),
+  orbEarned: d.orbEarned == null ? null : d.orbEarned === "true"
+}));
+```
+
+Each caption has `data-buff-name` and timed effects have `data-seconds` rounded up. Iron Skin shows `data-shield` and `data-shield-capacity` instead of a timer. Berserker shows `data-orb-progress` capped at `data-orb-goal`, and `data-orb-earned` changes from `false` to `true` when the bonus is earned. These captions give no information about uncollected orbs or positions. On older deployments without selectors, treat buff state as unknown.
 
 ## Permitted information and policy scope
 

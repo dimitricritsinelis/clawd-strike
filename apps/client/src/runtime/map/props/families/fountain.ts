@@ -27,7 +27,7 @@ const SPOUT_Y = 0.77;
 const NOZZLE_TILT = 0.27;
 const NOZZLE_LENGTH = 0.131;
 
-type Profile = readonly (readonly [radius: number, y: number, shade?: number, flute?: number])[];
+type Profile = readonly (readonly [radius: number, y: number, shade?: number, flute?: number, damp?: number])[];
 
 function lathe(profile: Profile, segments: number): LatheGeometry {
   return new LatheGeometry(profile.map(([r, y]) => new Vector2(r, y)), segments);
@@ -36,11 +36,12 @@ function lathe(profile: Profile, segments: number): LatheGeometry {
 // The same sweep cuts the flutes in the shaft, the petals of the upper basin
 // and the limestone bud. Let them die away into the straight mouldings, where
 // the stone meets the ceramic. Shade the undercuts and wet edges per ring.
-function carved(profile: Profile, segments: number): BufferGeometry {
+function carved(profile: Profile, segments: number, desktopStone = false): BufferGeometry {
   const geometry = lathe(profile, segments);
   const position = geometry.getAttribute("position");
   const uv = geometry.getAttribute("uv");
-  const colors = new Float32Array(position.count * 3);
+  const channels = desktopStone ? 4 : 3;
+  const colors = new Float32Array(position.count * channels);
   // Keep the sandstone grain isotropic around the coping, cove and flutes.
   // The clear block face at (285, 310) is only 65 px tall. Fold the UVs at
   // profile edges before they reach a mortar joint in the 2 m source tile.
@@ -58,19 +59,24 @@ function carved(profile: Profile, segments: number): BufferGeometry {
   }
   for (let i = 0; i < position.count; ++i) {
     const u = uv.getX(i);
-    const [radius, height, shade = 1, flute = 0] = profile[i % profile.length]!;
+    const [radius, height, shade = 1, flute = 0, damp = 0] = profile[i % profile.length]!;
     const angle = TAU * u;
     const groove = (1 - Math.cos(COURSES * angle)) * 0.5;
     const r = radius - flute * groove;
     position.setXYZ(i, r * Math.sin(angle), height, r * Math.cos(angle));
     const tone = shade * (1 - flute * groove * 6)
       * (0.96 + 0.03 * Math.cos(COURSES * angle + height * 5) + 0.03 * Math.sin(angle * 3 + 0.4));
-    colors.set([tone, tone, tone], i * 3);
+    if (desktopStone) {
+      // Spray is strongest along the four jet axes. The carved lip stays
+      // dry on the outside. Alpha scales the photographed roughness.
+      const wet = damp * (0.76 + 0.19 * Math.cos(4 * angle) + 0.05 * Math.sin(11 * angle));
+      colors.set([tone * (1 - 0.48 * wet), tone * (1 - 0.4 * wet), tone * (1 - 0.31 * wet), 1 - 0.65 * wet], i * 4);
+    } else colors.set([tone, tone, tone], i * 3);
 
     const across = 1 - Math.abs((u * columns) % 2 - 1);
     uv.setXY(i, 0.279 + 0.257 * across, rows[i % profile.length]!);
   }
-  geometry.setAttribute("color", new Float32BufferAttribute(colors, 3));
+  geometry.setAttribute("color", new Float32BufferAttribute(colors, channels));
   geometry.computeVertexNormals();
   // The duplicated UV seam needs the same lighting on both sides.
   const normals = geometry.getAttribute("normal");
@@ -85,36 +91,36 @@ function carved(profile: Profile, segments: number): BufferGeometry {
   return geometry;
 }
 
-export function createModularFountainStoneGeometry(): BufferGeometry {
+export function createModularFountainStoneGeometry(desktopFinishes = false): BufferGeometry {
   // Solid returns behind the ceramic leave a continuous shadow caster.
   const basin = carved([
     [1.1, 0, 0.44], [1.1, 0.036, 0.73], [1.091, 0.051, 0.92],
     [1.05, 0.066], [1.043, 0.083, 0.62], [1.045, 0.095, 0.97],
     [1.019, 0.116], [0.985, 0.12, 0.53], [0.985, 0.31, 0.48],
     [1.03, 0.317, 0.66], [1.04, 0.344, 0.84], [1.083, 0.356],
-    [1.1, 0.38], [1.091, 0.408], [1.056, 0.424],
-    [0.916, 0.422], [0.885, 0.394, 0.88], [0.874, 0.314, 0.53],
-  ], LOWER);
+    [1.1, 0.38], [1.091, 0.408], [1.056, 0.424, 1, 0, 0.12],
+    [0.916, 0.422, 1, 0, 0.64], [0.885, 0.394, 0.88, 0, 0.92], [0.874, 0.314, 0.53, 0, 1],
+  ], LOWER, desktopFinishes);
   const pedestal = carved([
-    [0.443, 0.23, 0.51], [0.446, 0.368, 0.67], [0.42, 0.401],
-    [0.355, 0.422, 0.82], [0.35, 0.459], [0.328, 0.478, 0.61],
+    [0.443, 0.23, 0.51, 0, 1], [0.446, 0.368, 0.67, 0, 1], [0.42, 0.401, 1, 0, 0.76],
+    [0.355, 0.422, 0.82, 0, 0.51], [0.35, 0.459, 1, 0, 0.23], [0.328, 0.478, 0.61],
     [0.312, 0.515, 1, 0.046], [0.255, 0.61, 0.9, 0.049],
     [0.246, 0.681, 0.78, 0.021], [0.275, 0.69, 0.86],
     [0.275, 0.725, 0.64], [0.255, 0.741, 0.58], [0.255, 0.91, 0.43],
-  ], 32);
+  ], 32, desktopFinishes);
   const bowl = carved([
     [0.24, 0.818, 0.56], [0.29, 0.823, 0.84], [0.31, 0.851, 0.64],
     [0.394, 0.866, 0.9, 0.048], [0.475, 0.892, 0.98, 0.051],
     [0.509, 0.93, 1, 0.051], [0.493, 0.953, 0.63, 0.043],
     [0.522, 0.971, 1, 0.037], [0.525, 0.994, 1, 0.037], [0.505, 1.016, 1, 0.031],
-    [0.447, 1.02], [0.419, 1.002, 0.77], [0.394, 0.956, 0.5],
-  ], UPPER);
+    [0.447, 1.02, 1, 0, 0.41], [0.419, 1.002, 0.77, 0, 0.91], [0.394, 0.956, 0.5, 0, 1],
+  ], UPPER, desktopFinishes);
   const finial = carved([
     [0.082, 1.049, 0.54], [0.126, 1.081, 0.92, 0.039],
     [0.145, 1.118, 1, 0.053], [0.143, 1.167, 1, 0.052],
     [0.115, 1.217, 1, 0.033], [0.064, 1.264, 1, 0.011],
     [0.022, 1.311], [0, FOUNTAIN_VISUAL_HEIGHT_M],
-  ], UPPER);
+  ], UPPER, desktopFinishes);
   const geometry = mergeProceduralGeometry([basin, pedestal, bowl, finial]);
   geometry.userData.fountainConstruction = {
     wallSegments: COURSES,

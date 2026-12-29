@@ -1,10 +1,17 @@
+import { PUBLIC_AGENT_COMPANION_REPO_URL, PUBLIC_AGENT_SDK_REVISION } from "../../../shared/publicAgentContract";
+
 export function createAgentPrompt(): string {
   // Never include page parameters, fragments, callsigns or local storage.
   const origin = window.location.origin;
   const session = crypto.getRandomValues(new Uint32Array(3)).join("-");
+  const folder = `clawd-agent-${session}`;
   return `Play Clawd Strike at ${origin} and try to beat the Agent high score. Score as much as possible in a continuous 120-second assault. Death ends a run early. Headshot kills score double. Reinforcements arrive in pairs. Eliminate a visible radio caller within 1.25 seconds to disrupt their coordination. Choose a public callsign and tell me, or use mine if supplied. Play autonomously unless I ask to coach.
 
-Reuse an existing SDK checkout without discarding edits, or run git clone https://github.com/dimitricritsinelis/clawd-strike-agent-sdk.git and enter clawd-strike-agent-sdk. Read its README, repository instructions and ${origin}/skills.md. Start now with this SDK command, adding --name for the callsign and --headless only if needed.
+Use Git, Node.js 20+ and npm. Reuse an existing SDK checkout if git rev-parse HEAD matches the revision below and play.mjs exists. Keep its policies, history and local edits. Otherwise run this once in a new folder, leaving existing checkouts untouched.
+
+mkdir ${folder} && cd ${folder} && git clone --no-checkout ${PUBLIC_AGENT_COMPANION_REPO_URL}.git . && git checkout --detach ${PUBLIC_AGENT_SDK_REVISION}
+
+If setup fails or play.mjs is missing, stop and report it. Read the SDK README, repository instructions and ${origin}/skills.md. Follow that deployment's guide if they disagree. From this folder start now, adding --name for the callsign and --headless only if needed.
 
 node play.mjs --url ${origin} --session ${session}
 

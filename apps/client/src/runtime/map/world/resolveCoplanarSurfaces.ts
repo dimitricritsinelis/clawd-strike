@@ -340,33 +340,32 @@ function beats(a: Tri, b: Tri, surfaces: readonly Surface[]): boolean | null {
 /** World-space triangles, by material side, that must keep casting shadows. */
 type ShadowTriangles = Map<Side, number[]>;
 
-function rebuildGeometry(mesh: Mesh, entries: readonly LoserEntry[], stats: CoplanarResolveStats, shadows: ShadowTriangles): void {
+function rebuildGeometry(mesh: Mesh, bySlot: ReadonlyMap<number, LoserEntry>, stats: CoplanarResolveStats, shadows: ShadowTriangles): void {
   const source = mesh.geometry as BufferGeometry;
   const sourcePosition = source.getAttribute("position");
   const count = source.index ? source.index.count : sourcePosition.count;
   const indexOf = (slot: number): number => (source.index ? source.index.getX(slot) : slot);
-  const bySlot = new Map<number, LoserEntry>();
-  for (const entry of entries) bySlot.set(entry.tri.slot, entry);
 
   const names = Object.keys(source.attributes);
   const attributes = names.map((name) => source.getAttribute(name));
   const added: number[][] = names.map(() => []);
   let vertexCount = sourcePosition.count;
-  const addVertex = (i0: number, i1: number, i2: number, w0: number, w1: number, w2: number): number => {
-    attributes.forEach((attribute, a) => {
+  const addVertex = (i0: number, i1: number, i2: number, w0: number, w1: number, w2: number): void => {
+    for (let a = 0; a < attributes.length; a += 1) {
+      const attribute = attributes[a]!;
       const name = names[a];
-      const values: number[] = [];
+      const values = added[a]!;
+      const start = values.length;
       for (let c = 0; c < attribute.itemSize; c += 1) {
         values.push(attribute.getComponent(i0, c) * w0 + attribute.getComponent(i1, c) * w1 + attribute.getComponent(i2, c) * w2);
       }
-      if ((name === "normal" || name === "tangent") && values.length >= 3) {
-        const length = Math.hypot(values[0]!, values[1]!, values[2]!) || 1;
-        for (let c = 0; c < 3; c += 1) values[c] = values[c]! / length;
-        if (name === "tangent" && values.length === 4) values[3] = attribute.getComponent(i0, 3);
+      if ((name === "normal" || name === "tangent") && attribute.itemSize >= 3) {
+        const length = Math.hypot(values[start]!, values[start + 1]!, values[start + 2]!) || 1;
+        for (let c = 0; c < 3; c += 1) values[start + c] = values[start + c]! / length;
+        if (name === "tangent" && attribute.itemSize === 4) values[start + 3] = attribute.getComponent(i0, 3);
       }
-      added[a]!.push(...values);
-    });
-    return vertexCount++;
+    }
+    vertexCount += 1;
   };
 
   const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
@@ -421,14 +420,15 @@ function rebuildGeometry(mesh: Mesh, entries: readonly LoserEntry[], stats: Copl
       const det = (p1[1] - p2[1]) * (p0[0] - p2[0]) + (p2[0] - p1[0]) * (p0[1] - p2[1]);
       const reversed = signedArea < 0;
       for (const piece of pieces) {
-        const ids = piece.map((q) => {
+        const first = vertexCount;
+        for (const q of piece) {
           const w0 = ((p1[1] - p2[1]) * (q[0] - p2[0]) + (p2[0] - p1[0]) * (q[1] - p2[1])) / det;
           const w1 = ((p2[1] - p0[1]) * (q[0] - p2[0]) + (p0[0] - p2[0]) * (q[1] - p2[1])) / det;
-          return addVertex(i0, i1, i2, w0, w1, 1 - w0 - w1);
-        });
-        for (let k = 1; k + 1 < ids.length; k += 1) {
-          if (reversed) newIndex.push(ids[0]!, ids[k + 1]!, ids[k]!);
-          else newIndex.push(ids[0]!, ids[k]!, ids[k + 1]!);
+          addVertex(i0, i1, i2, w0, w1, 1 - w0 - w1);
+        }
+        for (let k = first + 1; k + 1 < vertexCount; k += 1) {
+          if (reversed) newIndex.push(first, k + 1, k);
+          else newIndex.push(first, k, k + 1);
           stats.trianglesAdded += 1;
         }
       }
@@ -444,15 +444,20 @@ function rebuildGeometry(mesh: Mesh, entries: readonly LoserEntry[], stats: Copl
     const ArrayType = attribute.array.constructor as new (length: number) => typeof attribute.array;
     const next = new BufferAttribute(new ArrayType(vertexCount * attribute.itemSize), attribute.itemSize, attribute.normalized);
     if (attribute instanceof BufferAttribute) {
-      (next.array as unknown as { set(values: ArrayLike<number>): void }).set(attribute.array);
+      next.set(attribute.array);
     } else {
       for (let i = 0; i < attribute.count; i += 1) {
         for (let c = 0; c < attribute.itemSize; c += 1) next.setComponent(i, c, attribute.getComponent(i, c));
       }
     }
     const extra = added[a]!;
-    for (let i = 0; i < extra.length; i += 1) {
-      next.setComponent(attribute.count + Math.floor(i / attribute.itemSize), i % attribute.itemSize, extra[i]!);
+    if (attribute.normalized) {
+      // Interpolation produces decoded values. Let Three encode them back to integers.
+      for (let i = 0; i < extra.length; i += 1) {
+        next.setComponent(attribute.count + Math.floor(i / attribute.itemSize), i % attribute.itemSize, extra[i]!);
+      }
+    } else {
+      next.set(extra, attribute.count * attribute.itemSize);
     }
     geometry.setAttribute(names[a]!, next);
   });
@@ -910,13 +915,13 @@ export function* resolveCoplanarSurfacesSteps(
   for (const [mesh, byInstance] of losers) {
     yield;
     if (!(mesh as InstancedMesh).isInstancedMesh) {
-      rebuildGeometry(mesh, [...(byInstance.get(0) ?? new Map<number, LoserEntry>()).values()], stats, shadows);
+      rebuildGeometry(mesh, byInstance.get(0)!, stats, shadows);
       continue;
     }
     for (const [instance, bySlot] of byInstance) {
       const extracted = extractInstance(mesh as InstancedMesh, instance);
       extracted.updateMatrixWorld(true);
-      rebuildGeometry(extracted, [...bySlot.values()], stats, shadows);
+      rebuildGeometry(extracted, bySlot, stats, shadows);
       stats.instancesExtracted += 1;
     }
     (mesh as InstancedMesh).computeBoundingBox();

@@ -236,6 +236,8 @@ export async function submitSharedChampionRunSession(
   try {
     const response = await fetch(SHARED_CHAMPION_RUN_FINISH_ENDPOINT, {
       method: "POST",
+      // A completed run can still be in flight when the player leaves.
+      keepalive: true,
       cache: "no-store",
       headers: {
         "content-type": "application/json; charset=utf-8",

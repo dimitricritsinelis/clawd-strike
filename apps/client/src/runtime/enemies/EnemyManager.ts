@@ -6,7 +6,7 @@ import { ASSAULT_CALL_S, getAssaultStage } from "../../../../shared/agentAssault
 import { getWaveEnemyCount, SHARED_CHAMPION_WAVE_ENEMY_COUNT as MAX_LIVE_ENEMIES } from "../../../../shared/highScore";
 import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import { clamp01 } from "../utils/math";
-import { Mesh, PerspectiveCamera, Raycaster, Scene, Vector3 } from "three";
+import { Mesh, PerspectiveCamera, Scene, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { computeListenerSpatial, createShotEnclosureSampler, type EnemyAk47ShotOptions, type WeaponAudio } from "../audio/WeaponAudio";
 import { closestPass, footingAt } from "../audio/worldSounds";
@@ -60,6 +60,7 @@ import {
   type TacticalNode,
 } from "./TacticalGraph";
 import { createLineOfSightScratch, hasLineOfSight } from "./enemyLineOfSight";
+import { PerceptionRaycaster } from "./perceptionHits";
 
 const PLAYER_HALF_WIDTH_M = PLAYER_WIDTH_M * 0.5;
 const FIXED_SPAWN_JITTER_M = 1.5;
@@ -553,6 +554,7 @@ export class EnemyManager {
   private visualsVisible = true;
   private readonly publicTargetIds = new WeakMap<EnemyController, string>();
   private nextPublicTargetId = 1;
+  private perceptionRaycaster?: PerceptionRaycaster;
 
   getVisibleTargets(camera: PerspectiveCamera): VisibleTarget[] {
     const world = this.worldCollidersRef;
@@ -563,7 +565,7 @@ export class EnemyManager {
     this.scene.traverseVisible((object) => {
       if (object instanceof Mesh && object.layers.test(camera.layers)) meshes.push(object);
     });
-    const raycaster = new Raycaster();
+    const raycaster = this.perceptionRaycaster ??= new PerceptionRaycaster();
     raycaster.camera = camera;
     raycaster.layers.mask = camera.layers.mask;
     const point = new Vector3();
@@ -593,7 +595,7 @@ export class EnemyManager {
         raycaster.set(camera.position, direction);
         raycaster.near = camera.near;
         raycaster.far = camera.position.distanceTo(point) + ENEMY_HALF_WIDTH_M;
-        const hit = raycaster.intersectObjects(meshes, false).find((entry) => {
+        const hit = raycaster.perceptionHits(meshes).find((entry) => {
           const material = (entry.object as Mesh).material;
           const faceMaterial = Array.isArray(material) ? material[entry.face?.materialIndex ?? 0] : material;
           return faceMaterial?.visible && faceMaterial.opacity > 0
@@ -649,13 +651,12 @@ export class EnemyManager {
           hasLineOfSight(camera.position, 0, pos, ENEMY_HEIGHT_M * .9, world, blockers, this.labelSight, enemy.id)
           || hasLineOfSight(camera.position, 0, pos, ENEMY_HEIGHT_M * .6, world, blockers, this.labelSight, enemy.id)
         );
-        if (this.assault) label.setCallingBackup(!!exposed && this.assaultCall?.caller === enemy);
-        label.material.opacity = exposed ? 1 : .58;
+        label.setExposure(!!exposed, this.assaultCall?.caller === enemy);
         labels.push(label);
       }
     }
-    // Nearer raiders get first choice of a full name. Keep every V.
-    labels.sort((a, b) => a.depth - b.depth);
+    // Keep every V, but let reachable targets claim space before covered ones.
+    labels.sort((a, b) => Number(b.exposed) - Number(a.exposed) || a.depth - b.depth);
     for (const label of labels) label.place(labels, viewportHeight * camera.aspect, overlapsHud);
   }
 
@@ -2387,10 +2388,12 @@ export class EnemyManager {
       const engaged = controller.hasDirectSight();
       const yawDelta = engaged ? Math.atan2(pos.x - playerPos.x, pos.z - playerPos.z) - yaw : 0;
       const targetY = playerPos.y + Math.min(playerTarget.aimHeightM, ENEMY_EYE_HEIGHT_M);
+      const directive = this.lastDirectiveByEnemyId.get(controller.id);
       visual.update(pos.x, pos.y, pos.z, yaw, true,
         enemyDt, controller.isGrounded(), worldColliders.traversalSurfaces,
         viewerDistanceM, {
           engaged, distance: distanceToPlayerM,
+          dashTarget: directive?.hesitating && !this.gameplayTuning.touch.enabled ? directive.movePoint : null,
           radioPhase: this.assaultCall?.caller === controller
             ? 1 - (this.assaultCall.endS - this.waveElapsedS) / ASSAULT_CALL_S : 0,
           aimYaw: Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta)),

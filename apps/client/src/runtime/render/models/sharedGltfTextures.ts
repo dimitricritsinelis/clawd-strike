@@ -40,13 +40,14 @@ function loadSource(requestedUrl: string): Promise<Source<unknown>> {
   const name = prefix && original.startsWith(prefix) ? original.slice(prefix.length) : "";
   // Share both the optimized request and its fallback. A missing or undecodable
   // derivative must not leave every model using this finish untextured.
-  const preferred = FACADE_TEXTURE_NAME.test(name) && isMobileDevice()
-    ? `${MOBILE_FACADE_TEXTURES}${name}.webp` : sceneAssetUrl(original);
+  const mobile = FACADE_TEXTURE_NAME.test(name) && isMobileDevice()
+    ? `${MOBILE_FACADE_TEXTURES}${name}.webp` : null;
+  const preferred = sceneAssetUrl(mobile ?? original);
   const existing = sourcesByUrl.get(preferred);
   if (existing) return existing;
-  const pending = preferred !== original
-    ? decodeSource(preferred).catch(() => decodeSource(original))
-    : decodeSource(original);
+  let pending = decodeSource(preferred);
+  if (mobile && preferred !== mobile) pending = pending.catch(() => decodeSource(mobile));
+  if (preferred !== original) pending = pending.catch(() => decodeSource(original));
   pending.catch(() => sourcesByUrl.delete(preferred));
   sourcesByUrl.set(preferred, pending);
   return pending;

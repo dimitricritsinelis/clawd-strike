@@ -53,13 +53,18 @@ function stonework(seed: string, radius = 0) {
       // channel carries a roughness multiplier on this fully opaque surface.
       const distance = Math.hypot(x, z) - radius;
       let wet = 0;
-      if (radius > 0 && distance < 0.45) {
+      if (radius > 0 && distance < 0.61) {
         const angle = Math.atan2(z, x);
-        const reach = 0.27 + 0.12 * Math.cos(4 * angle) + 0.06 * Math.sin(17 * angle);
+        const reach = 0.35 + 0.17 * Math.cos(4 * angle) + 0.085 * Math.sin(17 * angle);
         wet = Math.max(0, Math.min(1, 1 - distance / reach));
       }
-      const value = light * (joint ? 0.54 : 1) * (1 - 0.28 * wet);
-      colors.push((tint[0] + warmth) * value, tint[1] * value, (tint[2] - warmth) * value, 1 - 0.52 * wet);
+      // Foot traffic polishes the limestone faces. Mortar stays porous
+      // where it meets the wet stone, and the blue inlay keeps its glaze.
+      const inlay = tint === lapis || tint === peacock;
+      const finish = joint ? 1.12 : inlay ? 0.54 : 0.83 + warmth;
+      const value = light * (joint ? 0.47 : 1) * (1 - 0.46 * wet);
+      colors.push((tint[0] + warmth) * value, tint[1] * value, (tint[2] - warmth) * value,
+        finish * (1 - (joint ? 0.23 : 0.61) * wet));
     }
 
     const center = positions.length / 3;

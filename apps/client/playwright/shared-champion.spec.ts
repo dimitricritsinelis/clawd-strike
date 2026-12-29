@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Route } from "@playwright/test";
 import {
   advanceRuntime,
   buildRuntimeUrl,
@@ -1010,6 +1010,96 @@ test("automated localhost runtime reads its profile board without competitive wr
   expect(state.sharedChampion).toEqual(agentChampion);
   expect(runStartCount).toBe(0);
   expect(runFinishCount).toBe(0);
+});
+
+// Exercise the real scored path with every write intercepted, including retries.
+async function humanResults(page: Page, baseUrl: string) {
+  const starts: Route[] = [];
+  const finishes: Route[] = [];
+  await page.route("**/api/run/start", route => { starts.push(route); });
+  await page.route("**/api/run/finish", route => { finishes.push(route); });
+  await page.route("**/api/high-score*", route => route.fulfill({ json: { champion: null } }));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "webdriver", { value: false });
+    HTMLCanvasElement.prototype.requestPointerLock = async () => {};
+  });
+  await page.goto(buildRuntimeUrl(baseUrl, {
+    autostart: "human", agentName: "ResultProbe",
+    extraSearchParams: { qa: 1, floors: "blockout", walls: "blockout", ao: 0, audio: 0, seed: 2 },
+  }), { waitUntil: "domcontentloaded" });
+  await waitForRuntimeReady(page);
+  const result = page.getByTestId("game-over");
+  const status = result.getByTestId("score-submission");
+  const start = async (index: number) => {
+    await expect.poll(() => starts.length).toBe(index + 1);
+    const response = page.waitForResponse("**/api/run/start");
+    await starts[index]!.fulfill({ json: {
+      ...createSharedChampionBoardIdentity(DESKTOP_HUMAN_IDENTITY),
+      runToken: "local-" + index, issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    } });
+    await (await response).finished();
+  };
+  const die = async () => {
+    await advanceRuntime(page, 90_000);
+    await expect(result).toBeVisible();
+    await expect(result).not.toContainText(/World champion|Session best/);
+  };
+  const retry = async () => {
+    await result.getByTestId("play-again").click();
+    await advanceRuntime(page, 200);
+    await expect(result).toBeHidden();
+  };
+  return { result, status, start, die, retry, starts, finishes };
+}
+
+test("Human lobby exit waits for the score and resumes after confirmation", async ({ page, baseURL }) => {
+  const { result, status, start, die, finishes } = await humanResults(page, baseURL!);
+  await start(0);
+  await die();
+  await expect(status).toHaveText("Submitting score…");
+  await result.getByRole("button", { name: "Return to lobby" }).click();
+  await expect(result.getByRole("button", { name: "Waiting for score…" })).toBeDisabled();
+  await expect.poll(() => finishes.length).toBe(1);
+  await finishes[0]!.fulfill({ json: { accepted: true, updated: false, reason: null, champion: null } });
+  await expect(page).toHaveURL(new URL("/", baseURL!).toString());
+});
+
+test("Human retry never waits for a score or displays a previous run's late record", async ({ page, baseURL }) => {
+  const { status, start, die, retry, finishes } = await humanResults(page, baseURL!);
+  await start(0);
+  await forcePositiveScoreViaDebug(page);
+  await die();
+  await expect.poll(() => finishes.length).toBe(1);
+  await retry();
+  await start(1);
+  await die();
+  await expect.poll(() => finishes.length).toBe(2);
+  await finishes[1]!.fulfill({ json: { accepted: true, updated: false, reason: null, champion: null } });
+  await expect(status).toHaveText("Score submitted");
+  const champion = createChampion("ResultProbe", 100, "human");
+  await finishes[0]!.fulfill({ json: { accepted: true, updated: true, reason: null, champion } });
+  await expect.poll(async () => (await readDocumentedAgentState(page)).sharedChampion).toEqual(champion);
+  await expect(status).toHaveText("Score submitted");
+});
+
+test("a late Human start reports only counted points and an offline retry sends no finish", async ({ page, baseURL }) => {
+  const { result, status, start, die, retry, starts, finishes } = await humanResults(page, baseURL!);
+  await forcePositiveScoreViaDebug(page);
+  await die();
+  await expect(result.locator(".arena-final b")).toHaveText("100");
+  await result.getByRole("button", { name: "Return to lobby" }).click();
+  await expect(status).toHaveText("Score unconfirmed");
+  await expect(result.getByRole("button", { name: "Leave anyway" })).toBeEnabled();
+  await start(0);
+  await expect.poll(() => finishes.length).toBe(1);
+  await finishes[0]!.fulfill({ json: { accepted: true, updated: false, reason: null, champion: null } });
+  await expect(status).toHaveText("Submitted 0 pts");
+  await retry();
+  await expect.poll(() => starts.length).toBe(2);
+  await starts[1]!.abort();
+  await die();
+  await expect(status).toHaveText("Score not submitted · Offline");
+  expect(finishes).toHaveLength(1);
 });
 
 test("keeps the game bootable when the shared champion API is unavailable", async ({ page }, testInfo) => {

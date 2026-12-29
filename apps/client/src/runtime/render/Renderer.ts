@@ -20,7 +20,7 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { SceneDepthGtaoPass } from "./SceneDepthGtaoPass";
 import { resolveDesktopMaxPixelRatio, resolveDynamicResolution, type RuntimeControlMode } from "../utils/UrlParams";
 import type { GraphicsContext } from "./graphicsContext";
-import { DynamicResolution } from "./DynamicResolution";
+import { DESKTOP_START_PIXELS, DynamicResolution, withinDesktopSampleBudget } from "./DynamicResolution";
 import type { WallFootVisibility } from "./wallFootVisibility";
 
 
@@ -46,7 +46,46 @@ const AO_BLEND_INTENSITY = 0.78;
 const DYNAMIC_RESOLUTION_FLOOR = 0.75;
 // An RGBA16F color sample and depth sample use 12 bytes together. Retain
 // at most the existing 1440p 4x attachments (~169 MiB) during AA probes.
-const MAX_REUSABLE_SAMPLES = 2560 * 1440 * 4;
+const MAX_REUSABLE_SAMPLES = DESKTOP_START_PIXELS * 4;
+const QUALITY_KEY = "clawdstrike:auto-quality:v1";
+
+/** One local hint for the current viewport. No GPU identifier or device history. */
+function qualityHistory(width: number, height: number, dpr: number, msaa: boolean) {
+  const viewport = [width, height, dpr, msaa].join("/");
+  let level: number | null = null;
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(QUALITY_KEY) ?? "null");
+    const age = Date.now() - saved?.time;
+    if (saved?.viewport === viewport && age >= 0 && age < 86_400_000 && Number.isInteger(saved.level)) {
+      level = saved.level;
+    }
+  } catch { /* Storage can be disabled or stale. */ }
+  return {
+    level,
+    save(next: number) {
+      // No sliding expiry: periodically take a fresh baseline even on a
+      // device that always returns the same result in short sessions.
+      if (next === level || (next === 0 && level === null)) return;
+      level = next;
+      try {
+        window.localStorage.setItem(QUALITY_KEY, JSON.stringify({ viewport, level, time: Date.now() }));
+      } catch { /* Stay adaptive for this run. */ }
+    },
+  };
+}
+
+function supportedWorldSamples(renderer: WebGLRenderer): number {
+  const gl = renderer.getContext();
+  if (!("getInternalformatParameter" in gl)) return 0;
+  const limit = Math.min(4, renderer.capabilities.maxSamples);
+  const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
+  const depthSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) as Int32Array | null;
+  let samples = 0;
+  for (const count of colorSamples ?? []) {
+    if (count > 1 && count <= limit && depthSamples?.includes(count)) samples = Math.max(samples, count);
+  }
+  return samples;
+}
 
 /**
  * AO reads the beauty pass's depth. Occluders are exactly what the
@@ -180,7 +219,8 @@ export class Renderer {
   private width = 1;
   private height = 1;
   private effectiveMaxPixelRatio: number;
-  private readonly dynamicResolution: DynamicResolution | null = null;
+  private dynamicResolution: DynamicResolution | null = null;
+  private readonly desktopAuto: { ao: boolean; composer: boolean; remember: boolean } | null = null;
   private reusableWorldSamples = 0;
   private lastPresentAtMs: number | null = null;
   constructor(private readonly mountEl: HTMLElement, options: RendererOptions) {
@@ -214,10 +254,23 @@ export class Renderer {
       // full resolution. Gameplay materials should still keep transmission at 0.
       this.renderer.transmissionResolutionScale = 0.25;
       this.renderer.info.autoReset = false;
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.effectiveMaxPixelRatio));
       this.renderer.setClearColor(0xE6D7C2, 1);
     }
 
+    const mobile = options.minPixelRatio !== undefined;
+    const adaptive = (mobile || options.maxPixelRatio === undefined) && resolveDynamicResolution(window.location.search, {
+      bypassQualityTier: mobile,
+      controlMode: options.controlMode,
+    });
+    if (adaptive && !mobile && options.controlMode === "human" && !softwareRendering && !this.reducedGraphics) {
+      const params = new URLSearchParams(window.location.search);
+      this.desktopAuto = {
+        ao: options.ao && !params.has("ao"),
+        composer: options.ao || options.post,
+        remember: !["quality", "gfx", "ao", "dynres", "aa", "dpr", "shadows", "floorRes", "floors", "walls", "vm", "map", "shot", "qa", "qaProfile"]
+          .some(key => params.has(key)),
+      };
+    }
     this.resize();
 
     // ── Golden-hour composer (world-only; viewmodel is rendered directly after) ──
@@ -234,11 +287,11 @@ export class Renderer {
       this.composer.addPass(this.worldPass);
 
       if (options.ao) {
-        // The full CSS grid resolves a 120 mm jamb reveal at 10 m. Only shrink
-        // it after sustained misses, keeping full depth for the upsample.
+        // The full CSS grid resolves a 120 mm jamb reveal at 10 m. A
+        // budgeted grid still uses full world depth for the upsample.
         attachComposerDepth(this.composer);
         this.aoPass = new SceneDepthGtaoPass(this.width, this.height);
-        this.aoPass.aoPixelRatio = 1;
+        this.aoPass.aoPixelRatio = this.dynamicResolution?.aoPixelRatio ?? 1;
         this.aoPass.blendIntensity = AO_BLEND_INTENSITY;
         this.aoPass.updateGtaoMaterial({
           radius: AO_RADIUS_M,
@@ -249,7 +302,7 @@ export class Renderer {
           samples: AO_SAMPLES,
           screenSpaceRadius: false,
         });
-        this.aoPass.setDevicePixelRatio(dpr);
+        this.aoPass.setDevicePixelRatio(dpr, "composer");
         this.composer.addPass(this.aoPass);
       }
 
@@ -265,12 +318,7 @@ export class Renderer {
       this.resize();
     }
 
-    const mobile = options.minPixelRatio !== undefined;
-    const adaptive = mobile || options.maxPixelRatio === undefined;
-    if (this.renderer && adaptive && resolveDynamicResolution(window.location.search, {
-      bypassQualityTier: mobile,
-      controlMode: options.controlMode,
-    })) {
+    if (this.renderer && adaptive && !this.desktopAuto) {
       this.dynamicResolution = new DynamicResolution({
         maxPixelRatio: this.renderer.getPixelRatio(),
         minPixelRatio: options.minPixelRatio ?? DYNAMIC_RESOLUTION_FLOOR,
@@ -368,28 +416,45 @@ export class Renderer {
     this.width = nextWidth;
     this.height = nextHeight;
     if (this.renderer) {
-      const nativeDpr = window.devicePixelRatio || 1;
-      const dpr = Math.min(nativeDpr, this.effectiveMaxPixelRatio, this.dynamicResolution?.pixelRatio ?? Infinity);
+      const maxDpr = Math.min(window.devicePixelRatio || 1, this.effectiveMaxPixelRatio);
+      // Resolve the starting level before allocating even the canvas. Moving
+      // between displays must also drop the old screen's scale and timings.
+      if (this.desktopAuto && (sizeChanged || maxDpr !== this.dynamicResolution?.levels[0])) {
+        const pixels = nextWidth * nextHeight;
+        const startPixelRatio = Math.min(maxDpr, Math.sqrt(DESKTOP_START_PIXELS / pixels));
+        const effects = !this.reducedGraphics && this.desktopAuto.composer;
+        const msaa = effects && maxDpr < 1.5 && withinDesktopSampleBudget(nextWidth, nextHeight, maxDpr)
+          && supportedWorldSamples(this.renderer) > 0;
+        this.dynamicResolution = new DynamicResolution({
+          maxPixelRatio: maxDpr,
+          minPixelRatio: Math.min(DYNAMIC_RESOLUTION_FLOOR, Math.sqrt(1920 * 1080 / pixels)),
+          desktop: {
+            ao: effects && this.desktopAuto.ao,
+            msaa,
+            startPixelRatio,
+            history: effects && this.desktopAuto.remember
+              ? qualityHistory(nextWidth, nextHeight, maxDpr, msaa) : undefined,
+          },
+        });
+        this.resetFrameTiming();
+      }
+      const dpr = Math.min(maxDpr, this.dynamicResolution?.pixelRatio ?? Infinity);
       // Three's setPixelRatio also resizes the canvas. An AO-only change
       // should leave the world, weapon and drawing buffer untouched.
-      if (dpr !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(dpr);
-      if (sizeChanged) this.renderer.setSize(nextWidth, nextHeight, false);
+      if (this.desktopAuto && sizeChanged) {
+        this.renderer.setDrawingBufferSize(nextWidth, nextHeight, dpr);
+      } else {
+        if (dpr !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(dpr);
+        if (sizeChanged) this.renderer.setSize(nextWidth, nextHeight, false);
+      }
       if (this.composer) {
         // Canvas MSAA does not cover composer targets. Both HDR color and
         // depth attachments must support the selected low-DPR sample count.
-        const gl = this.renderer.getContext();
-        let samples = 0;
         // SwiftShader advertises compatible counts, but repeatedly resolving
         // multisampled HDR targets stalls its GL queue. Keep the single-sample
         // composer used before MSAA was introduced on software renderers.
-        if (!this.softwareRendering && dpr < 1.5 && (this.dynamicResolution?.allowMsaa ?? true) && "getInternalformatParameter" in gl) {
-          const limit = Math.min(4, this.renderer.capabilities.maxSamples);
-          const colorSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
-          const depthSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) as Int32Array | null;
-          for (const count of colorSamples ?? []) {
-            if (count > 1 && count <= limit && depthSamples?.includes(count)) samples = Math.max(samples, count);
-          }
-        }
+        const samples = !this.softwareRendering && dpr < 1.5 && (this.dynamicResolution?.allowMsaa ?? true)
+          ? supportedWorldSamples(this.renderer) : 0;
         for (const target of [this.composer.renderTarget1, this.composer.renderTarget2]) {
           const targetSamples = target.depthBuffer ? samples : 0;
           if (target.samples !== targetSamples) {
@@ -399,7 +464,7 @@ export class Renderer {
         }
         if (this.aoPass) {
           if (this.dynamicResolution) this.aoPass.aoPixelRatio = this.dynamicResolution.aoPixelRatio;
-          this.aoPass.setDevicePixelRatio(dpr);
+          this.aoPass.setDevicePixelRatio(dpr, "composer");
         }
         this.composer.setPixelRatio(dpr);
         this.composer.setSize(nextWidth, nextHeight);
@@ -454,6 +519,7 @@ export class Renderer {
       renderer.setRenderTarget(previous);
       this.disposeComposer();
       this.reducedGraphics = true;
+      if (this.desktopAuto) this.dynamicResolution = null;
       this.effectiveMaxPixelRatio = 1;
       this.resize();
     } finally {
@@ -509,10 +575,13 @@ export class Renderer {
     viewModelCamera: PerspectiveCamera | null,
     renderViewModel: boolean,
     visibility?: WallFootVisibility | null,
+    countdownS: number | null = 0,
   ): void {
     if (!this.renderer) return;
     this.renderer.info.reset();
-    this.updateDynamicResolution();
+    // Pause, intermission and death screens cannot establish gameplay cadence.
+    if (this.desktopAuto && countdownS === null) this.resetFrameTiming();
+    else this.updateDynamicResolution(countdownS ?? 0);
 
     try {
       visibility?.beforeDraw(worldCamera, this.renderer.shadowMap);
@@ -547,7 +616,11 @@ export class Renderer {
     this.lastPresentAtMs = null;
   }
 
-  private updateDynamicResolution(): void {
+  markCombat(): void {
+    if (this.desktopAuto) this.dynamicResolution?.markCombat(performance.now());
+  }
+
+  private updateDynamicResolution(countdownS: number): void {
     if (!this.dynamicResolution) return;
     if (document.visibilityState !== "visible") {
       this.lastPresentAtMs = null;
@@ -556,7 +629,7 @@ export class Renderer {
     const now = performance.now();
     const interval = this.lastPresentAtMs === null ? 0 : now - this.lastPresentAtMs;
     this.lastPresentAtMs = now;
-    if (this.dynamicResolution.sample(interval, now)) {
+    if (this.dynamicResolution.sample(interval, now, this.desktopAuto ? countdownS : 0, this.reusableWorldSamples > 0)) {
       const world = this.composer?.readBuffer;
       const samples = this.dynamicResolution.allowMsaa ? this.reusableWorldSamples : 0;
       if (world && this.reusableWorldSamples && world.samples !== samples
@@ -590,10 +663,11 @@ export class Renderer {
     } finally {
       if (this.composer) this.renderer.setRenderTarget(previous);
     }
-    await worldReady;
-    if (renderViewModel && viewModelScene && viewModelCamera) {
-      await this.renderer.compileAsync(viewModelScene, viewModelCamera);
-    }
+    // The weapon targets the canvas. Its shaders can link while the world
+    // programs are pending once the previous target has been restored.
+    const weaponReady = renderViewModel && viewModelScene && viewModelCamera
+      ? this.renderer.compileAsync(viewModelScene, viewModelCamera) : undefined;
+    await Promise.all([worldReady, weaponReady]);
     // compileAsync waits for linking. Three still asks the driver about the
     // program on its first draw, stalling the queued frames for a material
     // first seen mid-burst. Populate its uniform and attribute caches here.

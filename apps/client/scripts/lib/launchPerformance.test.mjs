@@ -1,23 +1,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  deviceFailures, launchFailures, rendererFailures, summarizeCombat, summarizeCountdown,
+  combatStalls, deviceFailures, launchFailures, rendererFailures, summarizeCombat, summarizeCountdown,
   summarizeLaunch, summarizeMotion, summarizeQuality, textureBytes,
 } from "./launchPerformance.mjs";
 
 const healthy = {
-  transferMB: 91, sceneMB: 83, sceneDownloads: 254, models: 54, images: 200, soundRequests: 8, sourceFallbacks: [],
+  transferMB: 59, sceneMB: 52, sceneDownloads: 254, models: 54, images: 200, soundRequests: 8, sourceFallbacks: [],
   textureGiB: 1.85, drawCalls: 809, triangles: 2_480_048,
   image: { contrast: 0.22, meanSaturation: 0.49, edgeEnergy: 0.032 },
   webgl: true, weapon: true, bots: 10, materials: true, active: true,
 };
 
-test("tracks each requested RGBA8 or sRGB mip including rectangular and cube textures", () => {
+test("combat stalls retain both boundaries and only the overlapping part of long tasks", () => {
+  const frame = (ms, width, mag) => ({ ms, width, height: 900, mag });
+  const change = { ms: 180, text: "reduced" };
+  const samples = [frame(84, 1600, 30), frame(100, 1600, 30), frame(180, 1400, 28)];
+  assert.deepEqual(combatStalls({
+    samples, triggerMs: 106, quality: [{ ms: 100, text: "full" }, change],
+    longTasks: [{ startMs: 55, durationMs: 50 }, { startMs: 155, durationMs: 55 }],
+  }), [{
+    startMs: 100, endMs: 180, gapMs: 80, sinceTriggerMs: -6, sizeChanged: true,
+    roundsSpent: 2, reloading: false, mainThreadOverlapMs: 30, qualityChanges: [change],
+  }]);
+  assert.deepEqual(combatStalls({ samples: samples.slice(0, 2), triggerMs: 84 }), []);
+});
+
+test("tracks each requested RG8, RGBA8 or sRGB mip including rectangular and cube textures", () => {
   assert.equal(textureBytes([
     [0x0de1, 3, 0x8058, 4, 2],
     [0x8513, 2, 0x8c43, 2, 2],
+    [0x0de1, 3, 0x822b, 4, 4],
     [0x0de1, 1, 0x881a, 4096, 4096], // HDR compositor
-  ]), (8 + 2 + 1 + 6 * (4 + 1)) * 4);
+  ]), (8 + 2 + 1 + 6 * (4 + 1)) * 4 + (16 + 4 + 1) * 2);
 });
 
 test("counts repeated transfers and game audio, distinguishing revalidation from downloads", () => {
@@ -38,6 +53,16 @@ test("counts repeated transfers and game audio, distinguishing revalidation from
   assert.equal(measured.models, 1);
   assert.equal(measured.sceneDownloads, 2);
   assert.deepEqual(measured.sourceFallbacks, ["/assets/models/weapon.glb"]);
+});
+
+test("counts immutable AVIF textures once and flags unbundled AVIF fallbacks", () => {
+  const image = { path: "/build/bazaar/stone.avif", transfer: 1500, end: 20 };
+  const run = summarizeLaunch({
+    revealMs: 100, submitMs: 50, allocations: [],
+    resources: [image, { ...image, transfer: 0 }, { ...image, path: "/assets/bare.avif" }],
+  });
+  assert.equal(run.images, 1);
+  assert.deepEqual(run.sourceFallbacks, ["/assets/bare.avif"]);
 });
 
 test("requires a complete desktop renderer even when a fallback would pass the cost budgets", () => {
@@ -80,7 +105,7 @@ test("records automatic adjustments and rejects even temporary reductions at fix
 test("rejects cost regressions, silent fallbacks, incomplete and blank scenes", () => {
   assert.deepEqual(launchFailures(healthy), []);
   for (const change of [
-    { transferMB: 100 }, { sceneMB: 0 }, { images: 1 }, { models: 0 }, { soundRequests: 0 },
+    { transferMB: 60 }, { transferMB: 100 }, { sceneMB: 0 }, { images: 1 }, { models: 0 }, { soundRequests: 0 },
     { sourceFallbacks: ["/assets/texture.jpg"] }, { textureGiB: 2.01 }, { textureGiB: NaN },
     { drawCalls: 0 }, { drawCalls: 1051 }, { triangles: 2_800_001 }, { triangles: undefined },
     { weapon: false }, { bots: 0 }, { materials: false }, { active: false }, { webgl: false },
@@ -176,4 +201,17 @@ test("gates individual trigger and combat stalls even when sustained percentiles
   assert.match(check(37, { p95Ms: 34 })[0], /Combat p95/);
   assert.deepEqual(check(90, { maxMs: 105, medianFps: 30, averageFps: 28, p95Ms: 48 }, 30), []);
   assert.match(check(171, { maxMs: 171 }, 30)[0], /First trigger/);
+});
+
+test("device check catches a missed kill and isolated stalls in both encounter phases", () => {
+  const steady = { averageFps: 60, medianFps: 60, p95Ms: 17, maxMs: 28 };
+  const check = encounter => deviceFailures({
+    motion: [], startup: [], targetFps: 60, combat: { firstTrigger: steady, sustained: steady },
+    encounter: { kills: 2, pickup: steady, stacked: steady, ...encounter },
+  });
+  assert.deepEqual(check({}), []);
+  assert.match(check({ kills: 0 })[0], /kill/);
+  assert.match(check({ pickup: { ...steady, maxMs: 106 } })[0], /Orb pickup worst/);
+  assert.match(check({ stacked: { ...steady, maxMs: 106 } })[0], /Stacked buffs worst/);
+  assert.match(check({ stacked: { ...steady, averageFps: 42 } })[0], /Stacked buffs median/);
 });

@@ -3,18 +3,28 @@ import { FloorMaterialLibrary } from "./render/materials/FloorMaterialLibrary";
 import { preloadEnemyVisualAssets } from "./enemies/EnemyVisual";
 import { isMobileDevice } from "./input/MobileDetect";
 import { loadMap } from "./map/spec/loadMap";
-import { atmosphereAppliesTo, STREET_ATMOSPHERE } from "./map/atmosphere/buildStreetAtmosphere";
+import { atmosphereAppliesTo, STREET_ATMOSPHERE, STREET_DETAIL_MATERIAL_IDS, STREET_PROP_MATERIAL_IDS } from "./map/atmosphere/buildStreetAtmosphere";
+import { prepareDistricts } from "./map/atmosphere/districtGeometry";
 import { preloadPalmMaterials } from "./map/props/buildDecorativePalms";
 import type { RuntimeMapAssets } from "./map/spec/types";
 import { WallMaterialLibrary } from "./render/materials/WallMaterialLibrary";
 import { parseRuntimeUrlParams } from "./utils/UrlParams";
 import { createAk47ViewModel, type WeaponViewModel } from "./weapons/Ak47AnimatedViewModel";
-import { preloadPropMaps } from "./render/sceneDelivery";
+import { prefersImageBitmap, preloadPropMaps } from "./render/sceneDelivery";
 import { plannedFloorMaterialIds, plannedWallMaterialIds, QA_RENDERER_DIRECT_TEXTURE_URLS, resolveQaAssetProfile } from "./qa/assetReadiness";
 import { FLOOR_MANIFEST_URL, WALL_MANIFEST_URL } from "./assetManifests";
 import { warmModelLibraries } from "./bootstrap/modelWarmup";
 import { shouldSpeculate } from "./bootstrap/speculation";
 import { waitForStartup } from "./bootstrap/warmupDeadline";
+
+// Bazaar's roof and street props, weathered stone and plaster, and the
+// whitewashed and ochre boundary walls use these wall-library color maps.
+// Other facade slots can be covered by authored meshes. The planters use a
+// separate stone sampler, so leave them to the assembled scene pass.
+const BAZAAR_WALL_ALBEDOS = [
+  ...STREET_PROP_MATERIAL_IDS, ...Object.values(STREET_DETAIL_MATERIAL_IDS),
+  "ph_whitewashed_brick", "ph_aged_plaster_ochre",
+];
 
 // Keep the existing slow-start signal. The overall startup deadline owns
 // cancellation, so crossing this mark never starts a competing download.
@@ -31,11 +41,10 @@ export type RuntimeWarmupAssets = {
   dispose(): void;
 };
 
-// Three's texture loader uses image elements. Starting dozens before window.load
-// can keep the browser's tab spinner active long after the menu is usable.
-// Fetch the map, manifests and models immediately, bounding the wait for slow menu art.
+// ImageBitmap uses fetch and does not hold window.load open. Only DOM
+// image fallbacks need to let the lobby finish before starting more images.
 function allowLobbyImagesToFinish(): Promise<void> {
-  if (typeof document === "undefined" || document.readyState === "complete") return Promise.resolve();
+  if (typeof document === "undefined" || document.readyState === "complete" || prefersImageBitmap()) return Promise.resolve();
   return new Promise(resolve => {
     function finish() {
       window.removeEventListener("load", finish);
@@ -65,6 +74,7 @@ export async function warmupRuntimeAssets(
   const parsed = parseRuntimeUrlParams(window.location.search);
   const mobile = isMobileDevice();
   let disposed = false;
+  let stopDistricts: (() => void) | undefined;
   let viewModel: WeaponViewModel | null = null;
   const stopped = () => disposed || signal.aborted;
   const result: RuntimeWarmupAssets = {
@@ -74,6 +84,7 @@ export async function warmupRuntimeAssets(
       disposed = true;
       clearTimeout(timeout);
       result.models?.dispose();
+      stopDistricts?.();
       viewModel?.dispose();
       viewModel = null;
     },
@@ -107,12 +118,20 @@ export async function warmupRuntimeAssets(
       .then(async ([materials, map]) => {
         if (stopped() || !map) return null;
         const wallQuality = parsed.floorQuality === "1k" ? "1k" : "2k";
-        if (atmosphereAppliesTo(map.blockout.mapId) && STREET_ATMOSPHERE.palms.length) {
+        const bazaar = atmosphereAppliesTo(map.blockout.mapId);
+        if (bazaar && modelTextures && map.blockout.traversalSurfaces?.some(s => s.zoneId === "PALM_COURT")) {
+          stopDistricts = prepareDistricts(materials, signal, () =>
+            new Worker(new URL("./map/atmosphere/districtGeometryWorker.ts", import.meta.url), { type: "module" }));
+        }
+        if (bazaar && STREET_ATMOSPHERE.palms.length) {
           preloadPalmMaterials(wallQuality);
           preloadPropMaps(QA_RENDERER_DIRECT_TEXTURE_URLS);
         }
         await materials.preloadAllTextures(wallQuality, {
           materialIds: new Set(plannedWallMaterialIds(map, null)),
+          ...(bazaar && modelTextures ? {
+            earlyAlbedo: { materialIds: BAZAAR_WALL_ALBEDOS, enqueue: modelTextures.enqueueSurface },
+          } : {}),
         });
         return materials;
       }).catch(error => failed("wall textures", error));

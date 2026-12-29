@@ -1,4 +1,4 @@
-import { loadSurfaceMap } from "../sceneDelivery";
+import { fetchSceneMetadata, loadSurfaceMap } from "../sceneDelivery";
 import {
   type PbrTextureSet,
   asRecord,
@@ -167,7 +167,7 @@ export class FloorMaterialLibrary {
     options.requestObserver?.start(requestId);
     let response: Response;
     try {
-      response = await fetch(resolvedManifestUrl.toString(), { cache: "no-cache" });
+      response = await fetchSceneMetadata(resolvedManifestUrl.toString());
       if (!response.ok) {
         throw new Error(`Failed to fetch floor manifest (${response.status} ${response.statusText})`);
       }

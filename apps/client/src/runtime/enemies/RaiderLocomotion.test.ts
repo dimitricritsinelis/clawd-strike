@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Euler, Group, Quaternion, Ray, Texture, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { WorldColliders } from "../sim/collision/WorldColliders";
 import { RaiderAnimation } from "./RaiderAnimation";
 
 async function loadRig() {
@@ -53,6 +54,139 @@ test("knees and elbows flex on their bind hinges while aiming, carrying and chan
         assert.ok(ray.distanceToPoint(target) < .06, "weight transfer pulled the barrel off target");
       }
     }
+  }
+});
+
+test("the defensive pause loads the legs toward cover without moving the boots, sights or first footfall", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const point = (name: string) => root.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const muzzle = root.getObjectByName("MuzzleSocket")!;
+  const feet = joints.slice(0, 2);
+  for (const hz of [30, 60, 120]) for (const side of [-1, 1]) {
+    const distance = side > 0 ? 4.5 : 14;
+    const sample = (anticipate: boolean) => {
+      root.position.set(0, 0, 0);
+      animation.reset();
+      const contacts: number[] = [];
+      const boots: Vector3[] = [];
+      const pose = { engaged: true, distance, aimYaw: 0, aimPitch: 0 };
+      const target = { x: side * 1.65, z: .55 };
+      const travel = new Vector3(target.x, 0, target.z).normalize();
+      const pelvis = new Vector3(), head = new Vector3();
+      for (let frame = -hz / 2; frame < hz; frame++) {
+        const time = frame / hz;
+        root.position.addScaledVector(travel, Math.min(3.2, Math.max(0, (time - .4) * 14)) / hz);
+        const waiting = time >= 0 && time < .4;
+        animation.update(root.position, 0, 1 / hz, true, undefined, distance, {
+          ...pose, dashTarget: anticipate && waiting ? target : null,
+        });
+        if (animation.stepped) contacts.push(frame);
+        if (frame === -1) for (const { tip } of feet) boots.push(point(tip.name));
+        if (waiting) {
+          assert.equal(animation.motion.phase, 0);
+          assert.ok(!animation.stepped);
+          feet.forEach(({ tip }, i) => assert.ok(point(tip.name).distanceTo(boots[i]!) < .001));
+          const ray = new Ray(point(muzzle.name), new Vector3(1, 0, 0).applyQuaternion(muzzle.getWorldQuaternion(new Quaternion())));
+          assert.ok(ray.distanceToPoint(new Vector3(0, 1.5, -distance)) < .06);
+          pelvis.copy(point("Pelvis"));
+          head.copy(point("Head"));
+        }
+      }
+      return { pelvis, head, contacts };
+    };
+    const idle = sample(false), ready = sample(true);
+    const shift = ready.pelvis.sub(idle.pelvis);
+    assert.ok(shift.y < -.025 && shift.y > -.045 && side * shift.x > .02);
+    assert.ok(side * (ready.head.x - idle.head.x) > .035 && ready.head.distanceTo(idle.head) < .08);
+    assert.ok(ready.contacts.length > 0);
+    assert.deepEqual(ready.contacts, idle.contacts);
+  }
+});
+
+test("braking into a burst settles the hips and keeps both grips through recoil", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const muzzle = root.getObjectByName("MuzzleSocket")!;
+  const pelvis = root.getObjectByName("Pelvis")!;
+  const grips = joints.slice(2).map(({ tip }) => {
+    const grip = () => muzzle.worldToLocal(tip.getWorldPosition(new Vector3()));
+    return { grip, rest: grip() };
+  });
+  for (const hz of [30, 60, 120]) {
+    animation.reset();
+    root.position.set(0, 0, 0);
+    let height = 0, peakPitch = 0;
+    for (let i = -hz; i <= hz; i++) {
+      root.position.x += Math.min(2.8, Math.max(0, -14 * i / hz)) / hz;
+      animation.update(root.position, 0, 1 / hz, true, undefined, 6,
+        { engaged: true, distance: 6, aimYaw: 0, aimPitch: 0 });
+      if (i >= 0 && i < hz * .4 && i % Math.round(hz / 8) === 0) animation.shoot();
+      if (i >= 0) {
+        const barrel = new Vector3(1, 0, 0).applyQuaternion(muzzle.getWorldQuaternion(new Quaternion()));
+        peakPitch = Math.max(peakPitch, barrel.y);
+        if (i === hz) assert.ok(peakPitch - barrel.y > .025, "missing kick or recovery");
+      }
+      const y = pelvis.getWorldPosition(new Vector3()).y;
+      if (i >= -hz / 5) {
+        assert.ok(Math.abs(y - height) * hz < 1.5, `hip snap at ${hz} Hz frame ${i}`);
+        for (const { grip, rest } of grips) assert.ok(grip().distanceTo(rest) < .001);
+      }
+      height = y;
+    }
+  }
+});
+
+test("a fatal interruption carries the radio gesture or a hit on reversal into a wall slump", async t => {
+  const { root, animation } = await loadRig();
+  t.after(() => animation.dispose());
+  const wall = new WorldColliders([{
+    id: "wall", kind: "prop", min: { x: -3, y: 0, z: .58 }, max: { x: 3, y: 2.5, z: 1.5 },
+  }], { x: -8, y: -8, w: 16, h: 16 });
+  const point = (name: string) => root.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const hand = root.getObjectByName("Hand_L")!;
+  const muzzle = root.getObjectByName("MuzzleSocket")!;
+  const foreEnd = muzzle.worldToLocal(point(hand.name));
+  // Interrupt the 1.25 s gesture on the way up, at the hood and on the
+  // way down. The fourth case takes a nonlethal hit at zero lateral speed.
+  for (const hz of [30, 60, 120]) for (const callTime of [1 / 6, .6, 1.1, 0]) {
+    animation.reset();
+    root.position.set(0, 0, 0);
+    const distance = hz === 30 ? 14 : 4.5;
+    const previous = new Vector3();
+    for (let i = -hz; i <= Math.round((callTime || .1) * hz); i++) {
+      if (callTime) root.position.x = .6 * (i / hz - callTime);
+      else {
+        root.position.x += Math.max(-2, Math.min(2, -14 * i / hz)) / hz;
+        if (i === 0) animation.hit(1, 0, 1);
+      }
+      animation.update(root.position, 0, 1 / hz, true, wall.traversalSurfaces, distance,
+        { engaged: true, distance, aimYaw: 0, aimPitch: 0, radioPhase: callTime ? Math.max(0, i / hz / 1.25) : 0 });
+      const wrist = point(hand.name);
+      if (i >= 0) assert.ok(wrist.distanceTo(previous) * hz < 6, "wrist jumped before the fatal hit");
+      previous.copy(wrist);
+    }
+    const gap = muzzle.worldToLocal(point(hand.name)).distanceTo(foreEnd);
+    assert.ok(callTime ? gap > .25 : gap < .001);
+    const tracked = ["Hand_L", "Hand_R", "Head", "Pelvis", "Foot_L", "Foot_R"];
+    const last = tracked.map(point);
+    const wrist = hand.quaternion.clone();
+    animation.die(1, 0, false, 1, 1.2, wall);
+    for (let i = 0; i <= 1.3 * hz; i++) {
+      if (i) animation.updateFall(i / hz);
+      const label = `${hz} Hz, call time ${callTime}, frame ${i}`;
+      tracked.forEach((name, j) => {
+        const now = point(name);
+        const speed = name.startsWith("Hand") ? 8 : name.startsWith("Foot") ? 6 : 5;
+        assert.ok(now.distanceTo(last[j]!) < (i ? speed / hz : .0001), `${name} jumped at ${label}`);
+        assert.ok(now.z < .58, `${name} crossed the wall at ${label}`);
+        last[j]!.copy(now);
+      });
+      assert.ok(wrist.angleTo(hand.quaternion) < (i ? 11 / hz : .0001), `wrist flipped at ${label}`);
+      wrist.copy(hand.quaternion);
+    }
+    assert.ok(point("Pelvis").y < .3 && point("Head").y > .4);
+    assert.ok(point(muzzle.name).y < .15);
   }
 });
 

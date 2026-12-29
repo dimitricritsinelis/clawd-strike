@@ -608,6 +608,14 @@ export class RaiderAnimation {
       const shift = legHit ? .048 : headHit ? .009 : .02;
       this.from.addScaledVector(this.to.crossVectors(this.flinchLeanAxis, UP), shift * flinch);
     }
+    // Once the boots stop, fold the knees and tip toward the committed
+    // exit. Let the same filter unload the hips as the first step begins.
+    const dash = pose?.dashTarget;
+    if (dash && grounded && !this.motion.moving) {
+      this.to.set(dash.x - position.x, 0, dash.z - position.z).normalize();
+      this.from.addScaledVector(this.to, .027);
+      this.from.y -= .036;
+    }
     this.weightShift.lerp(this.from, 1 - Math.exp(-dt * 16));
     for (const shadow of this.shadows) shadow.visible = grounded;
     const pivot = MathUtils.smoothstep(Math.abs(this.motion.turnRate), .4, 3.5);

@@ -74,6 +74,17 @@ test("a shared material is inspected once and promoted by any visible instance",
   assert.equal(reads, 1);
 });
 
+test("speculative templates skip wall finishes until the assembled map chooses the sampler", () => {
+  const retained = new Texture(), replaced = new Texture();
+  const scene = new Scene();
+  scene.add(new Mesh(new BoxGeometry(), [
+    new MeshBasicMaterial({ name: "ph_bz04_dark_wood.001", map: replaced }),
+    new MeshBasicMaterial({ name: "carved", map: retained }),
+  ]));
+  assert.deepEqual(collectSceneTextures(scene, undefined, true), [retained]);
+  assert.deepEqual(collectSceneTextures(scene), [replaced, retained]);
+});
+
 test("uploads stop after cancelling a preparation and keep the first texture on the normal path", async t => {
   let time = 0;
   t.mock.method(performance, "now", () => time);
@@ -124,6 +135,20 @@ test("a decoded floor can upload before any model arrives and queued work respec
   queue.dispose();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(uploaded, [floor]);
+});
+
+test("hidden uploads flush new large textures without flushing their cached reuses", async t => {
+  const map = new Texture();
+  map.image = { width: 1024, height: 1024 };
+  const memory = { textures: 0 };
+  const flush = t.mock.fn();
+  const renderer = {
+    info: { memory },
+    getContext: () => ({ flush }),
+    initTexture() { memory.textures = 1; },
+  } as unknown as WebGLRenderer;
+  assert.equal(await uploadTexturesInBatches(renderer, [map, map]), 2);
+  assert.equal(flush.mock.callCount(), 1);
 });
 
 test("the assembled root reuses queued templates and preserves distinct samplers of the same image", async () => {

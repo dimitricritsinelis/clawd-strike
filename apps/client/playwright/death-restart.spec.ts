@@ -77,6 +77,9 @@ test("death restart returns the runtime to a fresh wave-1 run", { tag: "@smoke" 
     e.type === "damage-taken" && e.direction)).toBe(true);
 
   await expect(page.getByTestId("game-over")).toBeVisible();
+  await expect(page.getByTestId("game-over")).toContainText("YOU DIED");
+  await expect(page.getByTestId("score-submission")).toHaveText("Practice run · Unranked");
+  await expect(page.getByRole("button", { name: "Return to lobby" })).toHaveCount(0);
   await page.getByTestId("play-again").click();
   // The existing restart fade is driven by simulation updates. Deterministic
   // QA has no real-time loop, so advance it through the fade-out callback.

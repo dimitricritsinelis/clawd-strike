@@ -41,6 +41,39 @@ test("ceramic detail is mipmapped for the approach and filtered at grazing angle
   assert.ok(tile.anisotropy > 1);
 });
 
+test("desktop grout is matte and pigment stays glazed in the same opaque tile texture", () => {
+  const mobile = createGlazedFountainTileTexture().image.data;
+  const desktop = createGlazedFountainTileTexture(true).image.data;
+  assert.ok(desktop && mobile);
+  let grout = 0;
+  for (let i = 0; i < desktop.length; i += 4) {
+    for (let c = 0; c < 3; ++c) assert.equal(desktop[i + c], mobile[i + c]);
+    assert.equal(mobile[i + 3], 255);
+    const roughness = desktop[i + 3]! / 255;
+    if (roughness > 0.85) grout++;
+    else assert.ok(roughness > 0.12 && roughness < 0.32);
+  }
+  assert.ok(grout > 500 && grout < desktop.length / 40);
+});
+
+test("only the inside of the desktop limestone lip catches spray, with identical profiles", () => {
+  const mobile = createModularFountainStoneGeometry();
+  const desktop = createModularFountainStoneGeometry(true);
+  assert.equal(mobile.getAttribute("color").itemSize, 3);
+  assert.deepEqual(desktop.getAttribute("position").array, mobile.getAttribute("position").array);
+  const p = desktop.getAttribute("position");
+  const c = desktop.getAttribute("color");
+  let wet = 0;
+  for (let i = 0; i < p.count; ++i) {
+    if (p.getY(i) > 1.05 || Math.hypot(p.getX(i), p.getZ(i)) > 1.08) assert.equal(c.getW(i), 1);
+    if (Math.abs(p.getY(i) - 0.394) < 0.0001) {
+      assert.ok(c.getW(i) < 0.7 && c.getX(i) < mobile.getAttribute("color").getX(i));
+      wet++;
+    }
+  }
+  assert.equal(wet, 65);
+});
+
 test("the actual rim stays over the ceramic and the turned dish has eight evenly cut flutes", () => {
   const stone = createModularFountainStoneGeometry().getAttribute("position");
   const tiles = createModularFountainTileGeometry();

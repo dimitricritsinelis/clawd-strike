@@ -14,7 +14,6 @@ export type LoadingScreenInitialNameEntry = {
 };
 
 export type LoadingScreenHandoff = {
-  onLoadingReady?: () => void;
   onMenuReady?: () => void;
   onPreviewMode?: (mode: LoadingScreenMode) => void;
   transitionToGame?: (selection: RuntimeLaunchSelection) => Promise<void> | void;

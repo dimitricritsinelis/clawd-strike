@@ -1,5 +1,6 @@
 import { parseLoadingUrlParams } from "../runtime/utils/UrlParams";
 import { RUNTIME_TEXT_API_VERSION } from "../shared/runtimeTextApi";
+import { humanMuted, setHumanMuted } from "../shared/humanSound";
 import { LoadingAmbientAudio } from "./audio";
 import {
   getLoadingScreenAmbientAudioSources,
@@ -97,6 +98,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
     onMuteToggle: () => {
       if (disposed) return;
       const nextMuted = !loadingAmbient.isMuted();
+      if (!mobileDevice) setHumanMuted(nextMuted);
       loadingAmbient.setMuted(nextMuted);
       if (!nextMuted) {
         // User gesture: attempt playback immediately (or after configured delay).
@@ -159,9 +161,11 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
   // for agent runs, so an LLM playtest never plays menu music at whoever is
   // watching. ?audio=1 forces it on, ?audio=0 forces it off. Real players match
   // none of these, so production behaviour is unchanged.
-  const ambientMuted = audioForced === "1"
+  const defaultMuted = audioForced === "1"
     ? false
     : audioForced === "0" || isAutomatedClient() || runtimeUrlIsAgent;
+  const ambientMuted = mobileDevice || runtimeUrlIsAgent
+    ? defaultMuted : humanMuted(defaultMuted, audioForced === "1" || audioForced === "0");
   loadingAmbient.setMuted(ambientMuted);
   ui.setMuteState(loadingAmbient.isMuted());
   ui.show();
@@ -261,7 +265,6 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
     });
   };
 
-  options.handoff?.onLoadingReady?.();
   return {
     teardown,
     setTransitioning(active) {

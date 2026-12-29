@@ -7,6 +7,8 @@ export type RaiderPose = {
   distance: number;
   aimPitch: number;
   aimYaw: number;
+  /** Committed world-space destination during the defensive hesitation only. */
+  dashTarget?: { x: number; z: number } | null;
   /** Progress through an assault radio call, on the same clock as its marker. */
   radioPhase?: number;
 };

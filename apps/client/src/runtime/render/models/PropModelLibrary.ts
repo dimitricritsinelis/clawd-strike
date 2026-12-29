@@ -1,9 +1,12 @@
 import { asRecord, asString } from "../materials/pbrManifest";
-import { DefaultLoadingManager, Group, type Object3D } from "three";
+import {
+  DefaultLoadingManager, Group, MeshStandardMaterial, NoColorSpace, RGBAFormat, RGFormat,
+  Texture, UnsignedByteType, type Object3D,
+} from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { disposeObjectRoot } from "../../utils/disposeObjectRoot";
 import { createSharedTextureLoadingManager } from "./sharedGltfTextures";
-import { loadSceneModel } from "../sceneDelivery";
+import { fetchSceneMetadata, loadSceneModel } from "../sceneDelivery";
 
 type PropModelManifestEntry = {
   id: string;
@@ -83,7 +86,7 @@ export class PropModelLibrary {
     options.requestObserver?.start(manifestRequestId);
     let response: Response;
     try {
-      response = await fetch(resolvedManifestUrl.toString(), { cache: "no-cache", signal: options.signal ?? null });
+      response = await fetchSceneMetadata(resolvedManifestUrl.toString(), options.signal);
       if (!response.ok) {
         throw new Error(`Failed to fetch prop manifest (${response.status} ${response.statusText})`);
       }
@@ -149,7 +152,9 @@ export class PropModelLibrary {
         }
 
         const albedoCorrection = PROP_MODEL_ALBEDO_CORRECTION[entry.id];
-        const correctedMaterials = new Set<object>();
+        const preparedMaterials = new Set<object>();
+        const twoChannel = new Set<Texture>();
+        const fullColor = new Set<Texture>();
         source.traverse((node) => {
           const mesh = node as {
             isMesh?: boolean;
@@ -163,6 +168,17 @@ export class PropModelLibrary {
           const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           for (const material of materials) {
             if (!material || typeof material !== "object") continue;
+            if (preparedMaterials.has(material)) continue;
+            preparedMaterials.add(material);
+            // Only discard B if no material using this texture needs it.
+            // Occlusion reads R, roughness reads G, metalness multiplies B.
+            for (const [key, texture] of Object.entries(material)) {
+              if (!(texture instanceof Texture) || texture.format !== RGBAFormat || texture.type !== UnsignedByteType
+                || texture.colorSpace !== NoColorSpace) continue;
+              const rg = material instanceof MeshStandardMaterial && (key === "aoMap" || key === "roughnessMap"
+                || (key === "metalnessMap" && material.metalness === 0));
+              (rg ? twoChannel : fullColor).add(texture);
+            }
             const pbrMaterial = material as {
               isMeshStandardMaterial?: boolean;
               userData?: Record<string, unknown>;
@@ -179,9 +195,6 @@ export class PropModelLibrary {
               if (texture) texture.anisotropy = 16;
             }
             if (!albedoCorrection || !pbrMaterial.color) continue;
-            // Templates are instanced, so each material is corrected once.
-            if (correctedMaterials.has(pbrMaterial)) continue;
-            correctedMaterials.add(pbrMaterial);
             pbrMaterial.color.r *= albedoCorrection[0];
             pbrMaterial.color.g *= albedoCorrection[1];
             pbrMaterial.color.b *= albedoCorrection[2];
@@ -189,6 +202,7 @@ export class PropModelLibrary {
           }
         });
 
+        for (const texture of twoChannel) if (!fullColor.has(texture)) texture.format = RGFormat;
         root.add(source);
         templatesById.set(entry.id, root);
         if (!signal?.aborted) options.onModel?.(root);

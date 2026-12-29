@@ -168,10 +168,11 @@ export class SceneDepthGtaoPass extends GTAOPass {
     });
   }
 
-  /** CSS size and device pixel ratio of the composer; AO follows `aoPixelRatio`. */
-  setDevicePixelRatio(dpr: number): void {
+  /** The composer calls setSize on addPass and setPixelRatio. Applying the new
+   * ratio to the old world dimensions first would discard an unchanged AO grid. */
+  setDevicePixelRatio(dpr: number, resize: "now" | "composer" = "now"): void {
     this.devicePixelRatio = Math.max(dpr, 1e-3);
-    this.setSize(this.width, this.height);
+    if (resize === "now") this.setSize(this.width, this.height);
   }
 
   override setSize(width: number, height: number): void {

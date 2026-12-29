@@ -1,16 +1,55 @@
 import { ImageBitmapLoader, Texture, TextureLoader } from "three";
 import type { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { sceneAssets } from "../sceneAssets";
+import { sceneAssets, sceneMetadata } from "../sceneAssets";
 import { resolveQaAssetProfile } from "../utils/UrlParams";
+import { restoreSceneModel } from "./restoreSceneModel";
+import { MARKET_AMBIENCE_URL } from "../assetManifests";
 
 // Keep QA on the authored sources. A URL outside this origin or with a
 // caller-supplied version must not silently resolve to a different file.
-export function sceneAssetUrl(original: string): string {
-  if (typeof location === "undefined") return original;
+function packedEntry(table: Readonly<Record<string, string>>, original: string): string | undefined {
+  if (typeof location === "undefined") return;
   const url = new URL(original, location.href);
-  if (url.origin !== location.origin || url.search || url.hash) return original;
-  const packed = sceneAssets[url.pathname];
-  return packed && !resolveQaAssetProfile(location.search) ? packed : original;
+  if (url.origin !== location.origin || url.search || url.hash) return;
+  const packed = table[url.pathname];
+  if (packed && !resolveQaAssetProfile(location.search)) return packed;
+}
+
+export function sceneAssetUrl(original: string): string {
+  return packedEntry(sceneAssets, original) ?? original;
+}
+
+export async function fetchSceneMetadata(original: string, signal?: AbortSignal): Promise<Response> {
+  signal?.throwIfAborted();
+  const json = packedEntry(sceneMetadata, original);
+  // Keep every parser, URL base, and validation step on the original path.
+  return json ? new Response(json) : fetch(original, { cache: "no-cache", signal: signal ?? null });
+}
+
+async function inflate(url: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const response = await fetch(url, { signal: signal ?? null });
+  if (!response.ok || !response.body) throw new Error(`Packed asset transfer failed (${response.status})`);
+  return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+}
+
+export async function loadMarketAmbience(): Promise<ArrayBuffer> {
+  const packed = sceneAssetUrl(MARKET_AMBIENCE_URL);
+  if (packed !== MARKET_AMBIENCE_URL && typeof DecompressionStream !== "undefined") {
+    try {
+      const deltas = new Uint8Array(await inflate(packed));
+      if (deltas.length < 44 || deltas.length % 4) throw new Error("Invalid audio length");
+      const wav = new ArrayBuffer(deltas.length);
+      const words = new DataView(wav);
+      for (let i = 0; i < deltas.length; i += 2) {
+        const delta = deltas[i / 2]! | (deltas[(deltas.length + i) / 2]! << 8);
+        words.setUint16(i, delta + (i < 4 ? 0 : words.getUint16(i - 4, true)), true);
+      }
+      if (words.getUint32(0) === 0x52494646 && words.getUint32(8) === 0x57415645) return wav;
+    } catch { /* Keep the original file as the fallback for a missing or corrupt derivative. */ }
+  }
+  const response = await fetch(MARKET_AMBIENCE_URL);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.arrayBuffer();
 }
 
 // A mode switch can start another rifle load while the lobby download is
@@ -22,11 +61,7 @@ function loadPackedBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer>
   const pending = transfers.get(url);
   if (pending) return pending;
 
-  const transfer = fetch(url, { signal }).then(response => {
-    if (!response.ok || !response.body) throw new Error("Model transfer failed");
-    const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
-    return new Response(stream).arrayBuffer();
-  }).finally(() => transfers.delete(url));
+  const transfer = inflate(url, signal).then(restoreSceneModel).finally(() => transfers.delete(url));
   transfers.set(url, transfer);
   modelTransfers.set(signal, transfers);
   return transfer;

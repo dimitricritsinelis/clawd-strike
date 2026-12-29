@@ -111,6 +111,7 @@ export type RenderedPropPlacement = {
 };
 
 export type BuildPropsOptions = {
+  desktopFinishes?: boolean;
   mapId: string;
   blockout: RuntimeBlockoutSpec;
   anchors: RuntimeAnchorsSpec;
@@ -532,7 +533,7 @@ function* buildCompiledDressing(
       albedoBoost: 2.3,
       vertexColors: true,
     }),
-    fountainStone: createBatch("v3-fountain-modular-stone", 0xfff9ea, "fountainStone", createModularFountainStoneGeometry, {
+    fountainStone: createBatch("v3-fountain-modular-stone", 0xfff9ea, "fountainStone", () => createModularFountainStoneGeometry(options.desktopFinishes), {
       castShadow: true,
       receiveShadow: true,
       materialId: FOUNTAIN_STONE_MATERIAL_ID,
@@ -548,7 +549,7 @@ function* buildCompiledDressing(
       castShadow: true,
       receiveShadow: true,
       textureGenerator: "glazed-fountain-tile",
-      roughness: 0.24,
+      roughness: options.desktopFinishes ? 1 : 0.24,
       albedoBoost: 1,
       vertexColors: true,
       doubleSided: true,
@@ -556,7 +557,7 @@ function* buildCompiledDressing(
     fountainDetails: createBatch("v3-fountain-damp-contact", 0xc8beaa, "fountainStone", createFountainDetailGeometry, {
       castShadow: false,
       receiveShadow: true,
-      roughness: 0.58,
+      roughness: options.desktopFinishes ? 0.29 : 0.58,
       metalness: 0,
       vertexColors: true,
     }),
@@ -567,8 +568,8 @@ function* buildCompiledDressing(
     fountainBronze: createBatch("v3-fountain-bronze-spouts", 0xb57936, "fountainTile", createFountainBronzeGeometry, {
       castShadow: true,
       receiveShadow: true,
-      roughness: 0.32,
-      metalness: 0.68,
+      roughness: options.desktopFinishes ? 0.255 : 0.32,
+      metalness: options.desktopFinishes ? 0.78 : 0.68,
       vertexColors: true,
     }),
     // Fallback splash zone underneath the textured court's raised paving.
@@ -997,7 +998,7 @@ function* buildCompiledDressing(
     const textureMap = batch.textureUrl
       ? loadTiledTexture(batch.textureUrl, batch.textureRepeat)
       : batch.textureGenerator === "glazed-fountain-tile"
-        ? createGlazedFountainTileTexture()
+        ? createGlazedFountainTileTexture(options.desktopFinishes)
         : batch.textureGenerator === "prop-ground-contact"
           ? createGroundContactTexture()
           : null;
@@ -1029,6 +1030,14 @@ function* buildCompiledDressing(
       });
     if (material instanceof MeshStandardMaterial && normalMap) {
       material.normalScale.set(batch.normalScale, batch.normalScale);
+    }
+    // Only these opaque batches store a finish in alpha. The standard
+    // shader already combines the filtered tile texel and vertex colour.
+    if (options.desktopFinishes && (batch === batches.fountainTile || batch === batches.fountainStone)) {
+      material.onBeforeCompile = shader => {
+        shader.fragmentShader = shader.fragmentShader.replace("#include <roughnessmap_fragment>",
+          "#include <roughnessmap_fragment>\nroughnessFactor *= diffuseColor.a;");
+      };
     }
     if (batch.textureGenerator === "prop-ground-contact" && material instanceof MeshStandardMaterial) {
       material.transparent = true;
