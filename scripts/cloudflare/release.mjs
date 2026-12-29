@@ -1,5 +1,5 @@
-// Run from a clean checkout with authenticated gh and cf CLIs. Staging a
-// version and promoting it are separate so a bad build never takes traffic.
+// Run from a clean checkout with authenticated gh and cf CLIs. Check the
+// candidate before promotion so a bad build never takes traffic.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -50,12 +50,18 @@ const ci = output("gh", "run", "list", "--repo", repo, "--workflow", "ci.yml", "
   "--event", "push", "--commit", sha, "--json", "conclusion", "--jq", ".[0].conclusion");
 if (ci !== "success") throw new Error("Wait for successful main CI before releasing");
 const previous = liveVersion();
-const databases = JSON.parse(output("cf", "hyperdrive", "list"))
-  .filter(db => db.name === "clawd-strike-staging" && db.caching?.disabled);
-if (databases.length !== 1) throw new Error("Expected one uncached game database");
+// Follow the current Worker's binding. Never switch databases based on a label alone.
+const active = JSON.parse(output("cf", "workers", "versions", "get", previous, "--worker", "play"));
+const scores = active.bindings.find(binding => binding.type === "hyperdrive" && binding.name === "SCORES");
+if (!scores?.id) throw new Error("Missing production SCORES binding");
+const database = JSON.parse(output("cf", "hyperdrive", "get", scores.id));
+if (database.name !== "clawd-strike-production" || database.caching?.disabled !== true
+  || database.origin?.database !== "clawdstrike_production" || database.origin.user !== "clawd_production_api") {
+  throw new Error("Check the production Hyperdrive name, database, gameplay role and caching");
+}
 console.log("Current version", previous, "candidate tag", tag);
 execFileSync("pnpm", ["cloudflare:build"], {
-  stdio: "inherit", env: { ...process.env, HYPERDRIVE_ID: databases[0].id },
+  stdio: "inherit", env: { ...process.env, HYPERDRIVE_ID: scores.id },
 });
 const upload = ["workers", "versions", "create", "--prebuilt", "--tag", tag];
 execFileSync("cf", [...upload, "--dry-run"], { stdio: "inherit" });
