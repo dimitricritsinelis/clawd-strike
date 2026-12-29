@@ -287,6 +287,36 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       assert.equal((await control.query("SELECT score FROM shared_champion_scores WHERE board_key=$1",
         [oldKey])).rows[0].score, 10);
     });
+    await t.test("staging API shares v5 state across requests and fingerprints only the edge address", async () => {
+      const { handleStagingApi } = await import("./cloudflareApi.js");
+      const mobile = GAMEPLAY_PROFILE_IDENTITIES["mobile-human"];
+      const ip = "192.0.2.88";
+      const invoke = async (req: Request) => {
+        req.headers.set("cf-connecting-ip", ip);
+        const cleanups: Promise<unknown>[] = [];
+        const response = await handleStagingApi(req, url.toString(), task => cleanups.push(task));
+        await Promise.all(cleanups);
+        return response;
+      };
+      const started = await invoke(request("/api/run/start", {
+        ...mobile, playerName: "Staging", controlMode: "human", mapId: "bazaar-map",
+      }, "192.0.2.99"));
+      assert.equal(started.status, 200);
+      const { runToken } = await started.json() as { runToken: string };
+      const token = await control.query(`
+        UPDATE shared_champion_run_tokens SET issued_at=NOW()-INTERVAL '20 seconds'
+        WHERE token_hash=$1 RETURNING created_ip_fingerprint`, [sha256Hex(runToken)]);
+      assert.equal(token.rows[0].created_ip_fingerprint, fingerprintClientIp(request("/", {}, ip)));
+      const finish = () => invoke(request("/api/run/finish", { ...mobile, runToken, summary: summary(2) }));
+      const result = parseSharedChampionRunFinishResponse(await (await finish()).json());
+      assert.equal(result?.accepted, true);
+      assert.equal(result.updated, true);
+      assert.equal((await finish()).status, 409);
+      const endpoint = "http://integration.test/api/high-score?" + new URLSearchParams({ ...mobile });
+      const champion = parseSharedChampionGetResponse(await (await invoke(new Request(endpoint))).json())?.champion;
+      assert.equal(champion?.score, 10);
+      assert.equal(champion.boardKey, deriveSharedChampionBoardKey(mobile));
+    });
     t.diagnostic(`Retained disposable database: ${database}`);
   } finally { await Promise.all([getPool("read").end(), getPool("write").end(), control.end()]); }
 });

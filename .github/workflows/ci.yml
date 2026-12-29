@@ -92,6 +92,12 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Validate staging package offline
+        run: pnpm staging:package
+        env:
+          # A placeholder exercises packaging without access to any account.
+          STAGING_HYPERDRIVE_ID: "00000000000000000000000000000000"
+
       - name: Install Playwright Chromium
         run: pnpm --filter @clawd-strike/client exec playwright install --with-deps chromium
 

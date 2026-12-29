@@ -50,6 +50,8 @@ Place a new prop through the source map’s asset registry and dressing clusters
 
 ## Production delivery
 
+Use a consistent Unix gzip header for packed models and coplanar plans. The OS marker alone changed 56 model URLs across macOS and Linux builds. Mode switches can overlap two rifle loads. Share the in-flight download and decompression within the same cancellation scope, then parse independent scenes so teardown cannot invalidate the new player's rifle. Keep the original asset retry for genuine transfer failures.
+
 The [Vite plugin](../apps/client/scripts/sceneDeliveryPlugin.ts) builds a URL table into the game bundle. Each generated file under `/build/bazaar/` is named by its content hash and can be cached for a year. Identical images share a URL across models, material packs and direct prop references. The original catalogs still revalidate. Keep the originals available for development, QA, older clients and retries.
 
 The [gameplay preload list](../apps/client/src/runtime/qa/assetReadiness.ts) follows the materials the map draws. It includes paving selected by zones, transition courses and sand. Facade profiles supply wall, trim and timber slots. An authored normal upgrade requests only relief, keeping the facade’s baked color and surface channels. QA still checks all declared slots and legacy finishes. Revisit the preload list if a builder starts sampling another slot or applying one of those finishes directly.

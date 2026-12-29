@@ -1,6 +1,8 @@
 # Files Vercel never needs to build or serve. Build inputs (apps/, api/,
 # server/, scripts/ and the map source data) must stay deployable.
 .git
+.pnpm-store
+.cloudflare
 .claude
 .codex
 .env*

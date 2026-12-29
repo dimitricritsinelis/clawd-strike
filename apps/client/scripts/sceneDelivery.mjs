@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { gzipSync } from "node:zlib";
+import { gzipAsset } from "./lib/gzipAsset.mjs";
 import sharp from "sharp";
 import { externalizeGlbImages, parseGlb, writeGlb } from "../../../scripts/assets/lib/glbTextures.mjs";
 
@@ -112,7 +112,7 @@ export async function packScene(dir, cache, paths, emit) {
   const extracted = new Map();
   // Binary extension prevents static servers from treating the gzip container
   // as a negotiated Content-Encoding and decoding the same stream twice.
-  const modelUrl = bytes => publish(gzipSync(bytes, { level: 7 }), ".bin");
+  const modelUrl = bytes => publish(gzipAsset(bytes, { level: 7 }), ".bin");
   for (const path of [paths.facades, paths.props]) {
     for (const model of JSON.parse(await read(path)).models) {
       const source = posix.join(posix.dirname(path), model.url);

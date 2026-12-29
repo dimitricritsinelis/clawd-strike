@@ -14,8 +14,8 @@ import { parseAutoStartSelection } from "./runtime/utils/UrlParams";
 const creditsLink = document.querySelector<HTMLAnchorElement>("#credits-link");
 if (creditsLink) creditsLink.href = creditsUrl;
 
-// Vercel serves analytics on deployments; local dev and preview have no endpoint.
-if (!["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) {
+// Only Vercel deployments serve the Insights endpoint.
+if (window.location.hostname.endsWith(".vercel.app")) {
   const analytics = document.createElement("script");
   analytics.defer = true;
   analytics.src = "/_vercel/insights/script.js";

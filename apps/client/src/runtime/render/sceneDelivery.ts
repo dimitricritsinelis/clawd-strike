@@ -13,6 +13,25 @@ export function sceneAssetUrl(original: string): string {
   return packed && !resolveQaAssetProfile(location.search) ? packed : original;
 }
 
+// A mode switch can start another rifle load while the lobby download is
+// still running. Share only the bytes, and only within one cancellation scope.
+const modelTransfers = new WeakMap<AbortSignal, Map<string, Promise<ArrayBuffer>>>();
+
+function loadPackedBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
+  const transfers = modelTransfers.get(signal) ?? new Map<string, Promise<ArrayBuffer>>();
+  const pending = transfers.get(url);
+  if (pending) return pending;
+
+  const transfer = fetch(url, { signal }).then(response => {
+    if (!response.ok || !response.body) throw new Error("Model transfer failed");
+    const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
+    return new Response(stream).arrayBuffer();
+  }).finally(() => transfers.delete(url));
+  transfers.set(url, transfer);
+  modelTransfers.set(signal, transfers);
+  return transfer;
+}
+
 export async function loadSceneModel(loader: GLTFLoader, original: string) {
   const packed = sceneAssetUrl(original);
   if (packed === original || typeof DecompressionStream === "undefined") return loader.loadAsync(original);
@@ -20,10 +39,7 @@ export async function loadSceneModel(loader: GLTFLoader, original: string) {
   const { signal } = manager.abortController;
   manager.itemStart(packed);
   try {
-    const response = await fetch(packed, { signal });
-    if (!response.ok || !response.body) throw new Error("Model transfer failed");
-    const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
-    const model = await new Response(stream).arrayBuffer();
+    const model = await loadPackedBytes(packed, signal);
     signal.throwIfAborted();
     return await loader.parseAsync(model, new URL(".", new URL(original, location.href)).href);
   } catch {

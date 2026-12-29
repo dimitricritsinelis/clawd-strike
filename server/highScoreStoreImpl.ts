@@ -1,8 +1,11 @@
+import { getPool } from "./store/connection.js";
+import { ensureSchemaReady } from "./store/maintenance.js";
+import { createPostgresStore } from "./store/postgres.js";
+
 export {
   type SharedChampionRunTokenRecord,
   type SharedChampionAuditEvent,
   type SharedChampionStore,
-  type RateLimit,
 } from "./store/types.js";
 export {
   resolvePgConnectionSelection,
@@ -12,9 +15,6 @@ export {
   hasConfiguredSharedChampionDatabase,
 } from "./store/connection.js";
 export {
-  getSharedChampionRunTokenProfileIdentity,
-} from "./store/records.js";
-export {
   planSharedChampionAcceptedRunBackfill,
   runSharedChampionSchemaMaintenance,
   reconcileSharedChampionStorage,
@@ -23,6 +23,7 @@ export {
 export {
   createInMemorySharedChampionStore,
 } from "./store/memory.js";
-export {
-  createPostgresSharedChampionStore,
-} from "./store/postgres.js";
+
+export function createPostgresSharedChampionStore() {
+  return createPostgresStore(getPool, ensureSchemaReady);
+}

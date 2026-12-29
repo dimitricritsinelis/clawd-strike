@@ -39,16 +39,21 @@ test("interrupted fire touches never leave a pending shot", () => {
   touch.registerButton("fire", {
     getBoundingClientRect: () => ({ left: 0, top: 0, right: 20, bottom: 20 }),
   } as HTMLElement);
-  const dispatch = (type: string) => root.dispatchEvent(Object.assign(new Event(type), {
-    changedTouches: [{ identifier: 1, clientX: 10, clientY: 10 }],
-  }));
+  const dispatch = (type: string, cancelable = false) => {
+    let prevented = false;
+    root.dispatchEvent(Object.assign(new Event(type, { cancelable }), {
+      changedTouches: [{ identifier: 1, clientX: 10, clientY: 10 }],
+      preventDefault() { prevented = true; },
+    }));
+    assert.equal(prevented, cancelable, type);
+  };
   touch.init();
   dispatch("touchstart");
   dispatch("touchcancel");
   assert.equal(touch.fireHeld, false);
   assert.equal(touch.firePressed, false);
-  dispatch("touchstart");
-  dispatch("touchend");
+  dispatch("touchstart", true);
+  dispatch("touchend", true);
   assert.equal(touch.firePressed, true);
   touch.setCaptureEnabled(false);
   assert.equal(touch.firePressed, false);

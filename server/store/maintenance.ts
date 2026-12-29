@@ -59,8 +59,9 @@ import {
   type SharedChampionConnectionEnvKey,
   resolveSharedChampionReconcileConnectionSelection,
   normalizePgConnectionString,
-  withTransaction,
+  getPool,
 } from "./connection.js";
+import { withTransaction } from "./transaction.js";
 import {
   Pool,
 } from "pg";
@@ -666,7 +667,7 @@ export async function ensureSchemaReady(): Promise<void> {
     return schemaReadyPromise;
   }
 
-  schemaReadyPromise = withTransaction(async (client) => {
+  schemaReadyPromise = withTransaction(getPool("write"), async (client) => {
     // Transaction poolers can switch backends between standalone statements.
     // Pin the lock and all DDL to one backend and release both on rollback.
     await client.query("SET LOCAL lock_timeout = '5s'");

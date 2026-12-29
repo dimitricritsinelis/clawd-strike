@@ -2,6 +2,33 @@
 
 Vercel builds the Vite client and serves the shared-champion API from the same origin. The build runs `pnpm typecheck && pnpm build` and publishes `apps/client/dist`. Node and pnpm versions come from the root package. [Build settings and headers](../vercel.json) · [Upload exclusions](../.vercelignore) · [Package](../package.json)
 
+## Parallel Cloudflare staging
+
+Vercel remains the public game. The independent `clawd-strike-staging` Worker serves the same Vite build and public gameplay handlers. Keep the canonical SDK URL, the museum, production monitoring and the Vercel promotion gates intact while comparing both sites. Staging skips Insights, performance ingestion and admin routes. There is no forwarding to Vercel.
+
+Staging uses its own Neon PostgreSQL 16 project in AWS us-east-1. Apply the shared schema to the staging database with its owner before a release that needs schema changes. Bind only the restricted gameplay role via Hyperdrive with query caching disabled. Start and finish must see current tokens and scores. The Worker creates a pool per request and closes it after responding. Schema setup stays outside the Worker. Keep `PRIVACY_HASH_SECRET` unique to staging in Worker secrets. Never use the production connection or a Vercel protection bypass when probing this site.
+
+Use a clean checkout of the release with Node 22, pnpm and the Cloudflare `cf` CLI (tested with 1.4.0). Set `STAGING_HYPERDRIVE_ID` to the ID of the staging connection. CI validates packaging offline using an unbound placeholder and cannot deploy. For an authorized staging release, run these commands at the repository root.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm staging:build
+cf deploy --prebuilt --dry-run
+cf deploy --prebuilt --tag "$(git rev-parse --short HEAD)"
+```
+
+On the first deployment only, supply `--secrets-file` with a private JSON file outside the repository containing the generated staging secret. Reuse the configured secret on updates. The build uses Cloudflare Build Output v1 so the Worker can use its own Node-compatible bundle without rebuilding the game with a different Vite version. Native static assets bypass the Worker. Security headers come from `vercel.json`.
+
+Verify `X-Clawd-Revision` against the deployed commit. Use a fresh shell without Vercel credentials and the exact approved staging origin.
+
+```sh
+env -u VERCEL_AUTOMATION_BYPASS_SECRET SKILLS_URL=/skills.md BASE_URL="${STAGING_ORIGIN:?}" pnpm smoke:public
+env -u VERCEL_AUTOMATION_BYPASS_SECRET SKILLS_URL=/skills.md BASE_URL="${STAGING_ORIGIN:?}" pnpm verify:skills
+```
+
+Verify a test run, rejected replay and the three profile reads on staging. Compare desktop, touch and agent sessions on both hosts. Retain the previous working version and verify old tabs can finish during a deployment before routing public traffic here. If needed, roll the staging Worker back separately. A code rollback does not undo schema changes.
+
 ## Database and server environment
 
 Vite's development middleware uses an in-memory store. The deployed API uses Postgres. Configure server secrets on the intended deployment. The store picks the first non-empty connection value in each list. [Connection selection](../server/store/connection.ts) · [Request security](../server/highScoreSecurity.ts)

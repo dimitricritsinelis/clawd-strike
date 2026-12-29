@@ -23,13 +23,9 @@ import {
   protectJsonWriteRequest,
   sha256Hex,
 } from "./highScoreSecurity.js";
-import {
-  getSharedChampionRunTokenProfileIdentity,
-  type RateLimit,
-  type SharedChampionAuditEvent,
-  type SharedChampionStore,
-} from "./highScoreStoreImpl.js";
-import { errorResponse, jsonResponse } from "./http.js";
+import { getSharedChampionRunTokenProfileIdentity } from "./store/records.js";
+import type { RateLimit, SharedChampionAuditEvent, SharedChampionStore } from "./store/types.js";
+import { databaseErrorCode, errorResponse, jsonResponse } from "./http.js";
 
 /**
  * Per-IP ceiling enforced in Postgres so it holds across lambda instances;
@@ -51,7 +47,7 @@ async function consumeSharedRateLimit(
  * submission still reaches the anti-cheat validator and earns its semantic
  * rejection, while a multi-megabyte body is refused before it is ever buffered.
  */
-const MAX_RUN_BODY_BYTES = 256 * 1024;
+export const MAX_RUN_BODY_BYTES = 256 * 1024;
 
 /**
  * Rejections raised before the request cleared the transport gate (wrong
@@ -126,7 +122,7 @@ async function recordAuditEvent(
   try {
     await store.recordAuditEvent(event);
   } catch (error) {
-    console.warn("[shared-champion] failed to record audit event", error);
+    console.warn("[shared-champion] failed to record audit event", databaseErrorCode(error));
   }
 }
 
@@ -263,7 +259,7 @@ export async function handleSharedChampionRunStartRequest(
 
     return jsonResponse(responseBody);
   } catch (error) {
-    console.error("[shared-champion] run-start failed", error);
+    console.error("[shared-champion] run-start failed", databaseErrorCode(error));
     return errorResponse(500, "Shared champion run start failed.");
   }
 }
@@ -531,7 +527,7 @@ export async function handleSharedChampionRunFinishRequest(
 
     return jsonResponse(responseBody);
   } catch (error) {
-    console.error("[shared-champion] run-finish failed", error);
+    console.error("[shared-champion] run-finish failed", databaseErrorCode(error));
     return errorResponse(500, "Shared champion run finish failed.");
   }
 }
