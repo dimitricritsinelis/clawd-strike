@@ -6,7 +6,6 @@ export function responseHeaders(revision: string): [string, string][] {
   if (!shared) throw new Error("Missing shared security headers");
   return [
     ...shared.headers.map(({ key, value }): [string, string] => [key, value]),
-    ["X-Robots-Tag", "noindex, nofollow"],
     ["X-Clawd-Revision", revision],
   ];
 }

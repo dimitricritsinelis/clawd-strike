@@ -1,0 +1,85 @@
+// Run from a clean checkout with authenticated gh and cf CLIs. Staging a
+// version and promoting it are separate so a bad build never takes traffic.
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+
+const origin = "https://play.clawdstrike.workers.dev";
+const repo = "dimitricritsinelis/clawd-strike";
+const sha = output("git", "rev-parse", "HEAD");
+const tag = sha.slice(0, 12) + "-" + randomUUID().slice(0, 8);
+
+function output(tool, ...args) {
+  return execFileSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+}
+
+function assertCurrent() {
+  if (output("git", "status", "--porcelain")) throw new Error("Release from a clean checkout");
+  const main = output("gh", "api", "repos/" + repo + "/commits/main", "--jq", ".sha");
+  if (main !== sha) throw new Error("Checkout differs from GitHub main");
+}
+
+function liveVersion() {
+  const result = JSON.parse(output("cf", "workers", "deployments", "list", "--worker", "play"));
+  const versions = (result.deployments ?? result)[0]?.versions;
+  if (versions?.length !== 1 || versions[0].percentage !== 100) throw new Error("Unexpected traffic split");
+  return versions[0].version_id;
+}
+
+async function checkRevision(base) {
+  for (const path of ["/", "/api/high-score"]) {
+    // Newly issued routes can briefly return stale headers or lack DNS.
+    const deadline = Date.now() + 90_000;
+    for (;;) {
+      const response = await fetch(base + path, { redirect: "error", signal: AbortSignal.timeout(10000) })
+        .catch(() => null);
+      if (response?.ok && response.headers.get("x-clawd-revision") === sha) {
+        if (path === "/") await response.body?.cancel();
+        else if (!Object.hasOwn(await response.json(), "champion")) throw new Error("Invalid leaderboard");
+        break;
+      }
+      await response?.body?.cancel();
+      if (Date.now() >= deadline) throw new Error("Revision check failed for " + base + path);
+      await delay(3000);
+    }
+  }
+}
+
+assertCurrent();
+const ci = output("gh", "run", "list", "--repo", repo, "--workflow", "ci.yml", "--branch", "main",
+  "--event", "push", "--commit", sha, "--json", "conclusion", "--jq", ".[0].conclusion");
+if (ci !== "success") throw new Error("Wait for successful main CI before releasing");
+const previous = liveVersion();
+const databases = JSON.parse(output("cf", "hyperdrive", "list"))
+  .filter(db => db.name === "clawd-strike-staging" && db.caching?.disabled);
+if (databases.length !== 1) throw new Error("Expected one uncached game database");
+console.log("Current version", previous, "candidate tag", tag);
+execFileSync("pnpm", ["cloudflare:build"], {
+  stdio: "inherit", env: { ...process.env, HYPERDRIVE_ID: databases[0].id },
+});
+const upload = ["workers", "versions", "create", "--prebuilt", "--tag", tag];
+execFileSync("cf", [...upload, "--dry-run"], { stdio: "inherit" });
+execFileSync("cf", upload, { stdio: "inherit" });
+const result = JSON.parse(output("cf", "workers", "versions", "list", "--worker", "play"));
+const candidate = (result.items ?? result).find(v => v.annotations?.["workers/tag"] === tag);
+if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(candidate?.id ?? "")) throw new Error("Uploaded version not found");
+const base = "https://" + candidate.id.slice(0, 8) + "-play.clawdstrike.workers.dev";
+if (candidate.urls && !candidate.urls.some(url => new URL(url).origin === base)) {
+  throw new Error("Check that version URLs are enabled on the play Worker");
+}
+await checkRevision(base);
+const env = { ...process.env, BASE_URL: base, SKILLS_URL: "/skills.md", LOCAL_SKILLS_PATH: "public/skills.md" };
+delete env.VERCEL_AUTOMATION_BYPASS_SECRET;
+for (const task of ["verify:skills", "smoke:public"]) execFileSync("pnpm", [task], { stdio: "inherit", env });
+assertCurrent();
+if (liveVersion() !== previous) throw new Error("Traffic changed during verification");
+const versions = JSON.stringify([{ version_id: candidate.id, percentage: 100 }]);
+execFileSync("cf", ["workers", "deployments", "create", "--worker", "play", "--strategy", "percentage",
+  "--versions", versions], { stdio: "inherit" });
+try {
+  await checkRevision(origin);
+} catch (error) {
+  console.error("Traffic changed but verification failed. Check the live game and restore version %s if needed.", previous);
+  throw error;
+}
+console.log("Live", origin, sha, candidate.id, "previous version", previous);

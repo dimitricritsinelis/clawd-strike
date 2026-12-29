@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { POST as postPerformance } from "../api/performance.js";
 import { handleSharedChampionRequest } from "./highScoreApi.js";
 import {
   handleSharedChampionRunFinishRequest,
@@ -43,14 +44,17 @@ async function prepareRunRequest(request: Request): Promise<Request | Response> 
   return new Request(request.url, { method: "POST", headers, body: bytes.subarray(0, size) });
 }
 
-export async function handleStagingApi(
+export async function handleCloudflareApi(
   request: Request,
   connectionString: string,
   waitUntil: (promise: Promise<unknown>) => void,
 ): Promise<Response> {
   const path = new URL(request.url).pathname;
-  if (path === "/api/performance" && request.method === "POST") {
-    return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+  if (path === "/api/performance") {
+    if (request.method !== "POST") return errorResponse(405, "Method not allowed.");
+    const response = await postPerformance(request);
+    response.headers.set("cache-control", "no-store");
+    return response;
   }
   const read = path === "/api/high-score";
   if (!read && path !== "/api/run/start" && path !== "/api/run/finish") {
@@ -62,25 +66,25 @@ export async function handleStagingApi(
   // Never allow pg to fall back to the host's defaults, or the development
   // fingerprint key to be used on a public Worker.
   if (!connectionString?.trim() || (process.env.PRIVACY_HASH_SECRET?.trim().length ?? 0) < 32) {
-    return errorResponse(503, "Staging scores are unavailable.");
+    return errorResponse(503, "Scores are unavailable.");
   }
   try {
     const prepared = read ? request : await prepareRunRequest(request);
     if (prepared instanceof Response) return prepared;
     // Hyperdrive pools at the origin. Worker sockets belong to one request only.
-    // The isolated staging database is migrated before the Worker is published.
+    // The database is migrated before the Worker is published.
     const pool = new Pool({ connectionString, max: 1, connectionTimeoutMillis: 5_000 });
-    pool.on("error", () => console.warn("[staging] discarded an idle database connection."));
+    pool.on("error", () => console.warn("[cloudflare] discarded an idle database connection."));
     try {
       const store = createPostgresStore(() => pool, async () => {});
       if (read) return await handleSharedChampionRequest(prepared, store);
       if (path === "/api/run/start") return await handleSharedChampionRunStartRequest(prepared, store);
       return await handleSharedChampionRunFinishRequest(prepared, store);
     } finally {
-      waitUntil(pool.end().catch(error => console.warn("[staging] database cleanup failed", databaseErrorCode(error))));
+      waitUntil(pool.end().catch(error => console.warn("[cloudflare] database cleanup failed", databaseErrorCode(error))));
     }
   } catch (error) {
-    console.error("[staging] score service failed", databaseErrorCode(error));
-    return errorResponse(503, "Staging scores are unavailable.");
+    console.error("[cloudflare] score service failed", databaseErrorCode(error));
+    return errorResponse(503, "Scores are unavailable.");
   }
 }

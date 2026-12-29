@@ -7,13 +7,13 @@ import {
   cleanBuildOutputDir, getWorkerAssetsDir, getWorkerBundleDir,
   readBuildOutput, writeAssets, writeRootConfig, writeWorkerConfig,
 } from "@cloudflare/build-output-utils";
-import { stagingConfig } from "./config.js";
+import { playConfig } from "./config.js";
 import { assetHeaders } from "./headers.js";
 
 // Keep Vite's client build byte-for-byte intact. Only the API uses the Worker runtime.
 const root = process.cwd();
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const config = WorkerConfigSchema.parse(stagingConfig(process.env.STAGING_HYPERDRIVE_ID ?? "", revision));
+const config = WorkerConfigSchema.parse(playConfig(process.env.HYPERDRIVE_ID ?? "", revision));
 await cleanBuildOutputDir(root);
 await writeRootConfig({ root, buildContext: { isPreview: false, mode: undefined } });
 const sourceDirectory = join(root, "apps/client/dist");
@@ -44,7 +44,7 @@ const { metafile } = await build({
 const inputs = Object.keys(metafile.inputs);
 if (!inputs.some(file => file.endsWith("pg-cloudflare/dist/index.js"))
   || inputs.some(file => file.includes("@vercel/functions") || file.endsWith("server/store/maintenance.ts"))) {
-  throw new Error("Invalid staging database bundle. Verify the Cloudflare socket driver and server-only imports.");
+  throw new Error("Invalid Worker database bundle. Verify the Cloudflare socket driver and server-only imports.");
 }
 await writeWorkerConfig({
   root, config,

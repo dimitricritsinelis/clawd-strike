@@ -1,5 +1,5 @@
 {
-  "git": { "deploymentEnabled": { "**": false, "main": true } },
+  "git": { "deploymentEnabled": false },
   "buildCommand": "pnpm typecheck && pnpm build",
   "outputDirectory": "apps/client/dist",
   "headers": [

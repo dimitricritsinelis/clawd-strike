@@ -6,7 +6,11 @@ import { canReportPlay, PlayPerformance } from "./playPerformance";
 
 test("only normal production menu visits are eligible, with both privacy signals honored", () => {
   const empty = new URLSearchParams();
-  for (const origin of ["http://localhost:5174", "https://preview.vercel.app", PLAY_ORIGIN + ".example.org"]) {
+  assert.equal(canReportPlay("https://play.clawdstrike.workers.dev", empty, {}), true);
+  for (const origin of [
+    "http://localhost:5174", "https://preview.vercel.app", "https://clawd-strike.vercel.app",
+    "https://preview.clawdstrike.workers.dev", PLAY_ORIGIN + ".example.org",
+  ]) {
     assert.equal(canReportPlay(origin, empty, {}), false);
   }
   for (const browser of [{ globalPrivacyControl: true }, { doNotTrack: "1" }, { webdriver: true }, { userAgent: "Claude/1" }]) {

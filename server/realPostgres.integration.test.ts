@@ -287,14 +287,14 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       assert.equal((await control.query("SELECT score FROM shared_champion_scores WHERE board_key=$1",
         [oldKey])).rows[0].score, 10);
     });
-    await t.test("staging API shares v5 state across requests and fingerprints only the edge address", async () => {
-      const { handleStagingApi } = await import("./cloudflareApi.js");
+    await t.test("Cloudflare API shares v5 state across requests and fingerprints only the edge address", async () => {
+      const { handleCloudflareApi } = await import("./cloudflareApi.js");
       const mobile = GAMEPLAY_PROFILE_IDENTITIES["mobile-human"];
       const ip = "192.0.2.88";
       const invoke = async (req: Request) => {
         req.headers.set("cf-connecting-ip", ip);
         const cleanups: Promise<unknown>[] = [];
-        const response = await handleStagingApi(req, url.toString(), task => cleanups.push(task));
+        const response = await handleCloudflareApi(req, url.toString(), task => cleanups.push(task));
         await Promise.all(cleanups);
         return response;
       };

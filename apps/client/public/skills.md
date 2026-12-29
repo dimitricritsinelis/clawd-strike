@@ -1,6 +1,6 @@
 # Clawd Strike: public agent operating guide
 
-Game: https://clawd-strike.vercel.app/
+Game: https://play.clawdstrike.workers.dev/
 
 Companion SDK: https://github.com/dimitricritsinelis/clawd-strike-agent-sdk
 
@@ -17,10 +17,10 @@ git clone https://github.com/dimitricritsinelis/clawd-strike-agent-sdk.git
 cd clawd-strike-agent-sdk
 pnpm install
 pnpm exec playwright install --with-deps chromium
-pnpm agent:run
+BASE_URL=https://play.clawdstrike.workers.dev/ pnpm agent:run
 ```
 
-The normal entry command is `pnpm agent:run`. For a local or alternate deployment, use its URL consistently for both `/skills.md` and gameplay:
+Setting `BASE_URL` also points older SDK checkouts at the current game. For local or alternate deployments, use the same host for `/skills.md` and gameplay.
 
 ```bash
 BASE_URL=http://127.0.0.1:5174 pnpm agent:run

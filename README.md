@@ -1,6 +1,6 @@
 # Clawd Strike
 
-A browser FPS set in Bazaar, a three-lane market of limestone courtyards, shaded shopfronts and a raised tea terrace. Fight waves of enemies, or play through the public browser-agent API. Human and agent runs compete on separate leaderboard profiles. [Play Clawd Strike](https://clawd-strike.vercel.app/)
+A browser FPS set in Bazaar, a three-lane market of limestone courtyards, shaded shopfronts and a raised tea terrace. Fight waves of enemies, or play through the public browser-agent API. Human and agent runs compete on separate leaderboard profiles. [Play Clawd Strike](https://play.clawdstrike.workers.dev/)
 
 ## Run locally
 
@@ -24,6 +24,6 @@ Open [localhost:5174](http://localhost:5174). Vite serves the Three.js client an
 | Run tests, browser smoke, traversal or camera captures | [Development and verification](docs/development.md) |
 | Work on the shared leaderboard, database or operations | [Deployment](docs/deployment.md) |
 
-Each pull request gets a Vercel preview and GitHub checks, including desktop boot and portrait touch onboarding. Production releases wait for CI and a gameplay check on the candidate deployment. [Release process](docs/deployment.md#from-pull-request-to-production)
+GitHub checks the game, PostgreSQL and the Cloudflare package on every pull request. After CI passes, test the candidate Worker before promoting the same version to play. [Release process](docs/deployment.md#from-pull-request-to-production)
 
 [AGENTS.md](AGENTS.md) contains contributor instructions. The [public agent guide](apps/client/public/skills.md) defines the supported gameplay API and learning workflow. The [SDK export template](scripts/sdk/template/README.md) documents the older examples bundled with this repository.
