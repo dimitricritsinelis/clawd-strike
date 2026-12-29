@@ -3,11 +3,13 @@ import {
   parseStoredPlayerName,
 } from "./playerName.js";
 import {
+  AGENT_ASSAULT_SEASON,
   getGameplayProfileIdentity,
   isGameplayProfileId,
   type GameplayProfileIdentity,
   type GameplayProfileId,
 } from "./gameplayProfile.js";
+import { ASSAULT_DURATION_S } from "./agentAssault.js";
 import { parseBuffUsage, type BuffUsageSummary } from "./buffUsage.js";
 
 export const HIGH_SCORE_MAP_ID_MAX_LENGTH = 64;
@@ -27,7 +29,7 @@ export const SHARED_CHAMPION_FIRE_INTERVAL_S = 60 / 1200;
 const SHARED_CHAMPION_KILL_SCORE = 5;
 const SHARED_CHAMPION_WAVE_SCORE_INCREMENT = 2;
 // Human runs have unlimited waves. Their wall clock also includes every
-// intermission and pause. Keep the existing deadline for Agent Mode.
+// intermission and pause. Keep the shorter deadline for timed agent play.
 export const SHARED_CHAMPION_RUN_TOKEN_TTL_MS = {
   human: 6 * 60 * 60 * 1000,
   agent: 30 * 60 * 1000,
@@ -279,7 +281,7 @@ export function getWaveKillValue(wave: number): number {
   return SHARED_CHAMPION_KILL_SCORE + (Math.max(1, wave) - 1) * SHARED_CHAMPION_WAVE_SCORE_INCREMENT;
 }
 
-/** Wave-scaled score from kills + per-wave headshot distribution. */
+/** Human waves and continuous Agent kill brackets use the same point schedule. */
 export function calculateSharedChampionScore(
   kills: number,
   headshotsPerWave: readonly number[],
@@ -517,7 +519,13 @@ export function validateSharedChampionRunSummary(
   summary: SharedChampionRunSummary,
   wallElapsedMs: number,
   ruleset: SharedChampionScoreRuleset = SHARED_CHAMPION_SCORE_RULESET,
+  identity: GameplayProfileIdentity | null = null,
 ): SharedChampionRunValidation {
+  // The server supplies the issued token identity, including for a finish
+  // received after a deployment. Never select the rules from client stats.
+  const assault = ruleset === SHARED_CHAMPION_SCORE_RULESET
+    && identity?.profileId === "desktop-agent"
+    && identity.balanceSeason === AGENT_ASSAULT_SEASON;
   const normalizedWallElapsedMs = Number.isFinite(wallElapsedMs)
     ? Math.max(0, Math.round(wallElapsedMs))
     : 0;
@@ -540,7 +548,8 @@ export function validateSharedChampionRunSummary(
     };
   }
 
-  if (activeElapsedMs > normalizedWallElapsedMs + SHARED_CHAMPION_ACTIVE_TIME_TOLERANCE_MS) {
+  if ((assault && summary.survivalTimeS > ASSAULT_DURATION_S)
+    || activeElapsedMs > normalizedWallElapsedMs + SHARED_CHAMPION_ACTIVE_TIME_TOLERANCE_MS) {
     return {
       ok: false,
       reason: "survival-time-out-of-range",
@@ -596,7 +605,9 @@ export function validateSharedChampionRunSummary(
       };
     }
     headshotsPerWaveSum += hsInWave;
-    minimumKillingShots += Math.max(Math.ceil(killsInWave / SHARED_CHAMPION_WAVE_ENEMY_COUNT), hsInWave);
+    if (!assault) {
+      minimumKillingShots += Math.max(Math.ceil(killsInWave / SHARED_CHAMPION_WAVE_ENEMY_COUNT), hsInWave);
+    }
   }
 
   if (headshotsPerWaveSum !== summary.headshots) {
@@ -637,8 +648,11 @@ export function validateSharedChampionRunSummary(
     };
   }
 
-  // A bullet can kill only the live enemies, earn at most one headshot and
-  // cannot hit another wave or reinforcements spawned after the shot.
+  // Only real wave breaks separate shots. An assault bullet can straddle a
+  // scoring bracket, but still kills at most ten and earns at most one headshot.
+  if (assault) {
+    minimumKillingShots = Math.max(Math.ceil(summary.kills / SHARED_CHAMPION_WAVE_ENEMY_COUNT), summary.headshots);
+  }
   const extraKills = summary.extraKills ?? 0;
   const killingShots = summary.kills - extraKills;
   if (!Number.isSafeInteger(extraKills) || extraKills < 0

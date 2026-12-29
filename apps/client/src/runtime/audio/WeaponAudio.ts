@@ -1184,6 +1184,39 @@ export class WeaponAudio {
     source.connect(filter).connect(gain).connect(pan).connect(this.compressor);
   }
 
+  /** A short double squelch. Use the same master mute and limiter as the squad. */
+  playBackupRadio(): void {
+    const ctx = this.ensureAudioGraph();
+    if (!ctx || !this.compressor || ctx.state !== "running") return;
+    const now = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.fallbackNoiseBuffer ??= this.createNoiseBuffer(ctx, FALLBACK_NOISE_SECONDS);
+    noise.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = 1680;
+    const hiss = ctx.createGain();
+    hiss.gain.setValueAtTime(.042, now);
+    hiss.gain.exponentialRampToValueAtTime(.0001, now + .26);
+    noise.connect(filter).connect(hiss).connect(this.compressor);
+    noise.start(now);
+    noise.stop(now + .27);
+    for (const offset of [0, .105]) {
+      const start = now + offset;
+      const chirp = ctx.createOscillator();
+      chirp.type = "triangle";
+      chirp.frequency.setValueAtTime(1150, start);
+      chirp.frequency.exponentialRampToValueAtTime(1020, start + .06);
+      const volume = ctx.createGain();
+      volume.gain.setValueAtTime(0, start);
+      volume.gain.linearRampToValueAtTime(.055, start + .005);
+      volume.gain.exponentialRampToValueAtTime(.0001, start + .09);
+      chirp.connect(volume).connect(this.compressor);
+      chirp.start(start);
+      chirp.stop(start + .095);
+    }
+  }
+
   playEnemyCall(kind: SquadCue, options: EnemyAk47ShotOptions) {
     const ctx = this.audioContext;
     if (!ctx || ctx.state === "suspended" || !this.squadVoices) return;

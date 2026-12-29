@@ -1,3 +1,4 @@
+import type { HitDirection } from "../../../../shared/agentAssault";
 import type { Game } from "../game/Game";
 import type { RuntimeControlMode } from "../utils/UrlParams";
 import type { RuntimeLaunchSelection } from "../../loading-screen/types";
@@ -9,7 +10,8 @@ import type { PlayPerformance } from "./playPerformance";
 export type RevealPhase = "warming" | "ready" | "revealing" | "active";
 
 export type PublicAgentFeedbackEventInput =
-  | { type: "damage-taken"; amount?: number }
+  | { type: "damage-taken"; amount?: number; direction?: HitDirection }
+  | { type: "backup-started" | "backup-interrupted" | "backup-completed" }
   | { type: "enemy-hit" }
   | { type: "kill" }
   | { type: "wave-complete" }
@@ -321,6 +323,7 @@ export type PublicAgentRunSummary = {
   finalScore: number;
   bestScore: number;
   deathCause?: "enemy-fire" | "unknown";
+  endReason?: "death" | "time-up";
 };
 
 export type PublicAgentObserveState = {
@@ -349,6 +352,7 @@ export type PublicAgentObserveState = {
   };
   sharedChampion: SharedChampion | null;
   lastRunSummary: PublicAgentRunSummary | null;
+  assault?: { stage: number; remainingS: number; enemiesAlive: number; callRemainingS: number };
   feedback?: PublicAgentFeedback | null;
   perception: ReturnType<Game["getPublicPerception"]>;
 };

@@ -33,6 +33,15 @@ export class TimerHud {
     this.root.style.scale = "";
   }
 
+  /** The official active-combat clock is also the spectator countdown. */
+  countdown(remainingS: number): void {
+    const seconds = Math.ceil(remainingS);
+    if (this.lastDisplaySecs === seconds) return;
+    this.lastDisplaySecs = seconds;
+    this.root.textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+    this.root.style.color = seconds <= 10 ? "#ff6459" : seconds <= 30 ? "#ffcd73" : "";
+  }
+
   /** Called every frame from bootstrap step(). */
   update(deltaSeconds: number): void {
     if (!this.running) return;

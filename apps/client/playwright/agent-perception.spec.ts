@@ -177,7 +177,12 @@ test("public perception runs with real-time SDK cadence on the full map", async 
     expect(Object.keys(state.perception).sort()).toEqual(["movementBlocked", "visibleTargets"]);
     expect(state.perception.movementBlocked).toBe(false);
     for (const target of state.perception.visibleTargets) {
-      expect(Object.keys(target).sort()).toEqual(["id", "pitchOffsetDeg", "yawOffsetDeg"]);
+      if ("callingBackup" in target) {
+        expect(target.callingBackup).toBe(true);
+        expect(state.assault.callRemainingS).toBeGreaterThan(0);
+      }
+      expect(Object.keys(target).sort()).toEqual(target.callingBackup
+        ? ["callingBackup", "id", "pitchOffsetDeg", "yawOffsetDeg"] : ["id", "pitchOffsetDeg", "yawOffsetDeg"]);
       expect(typeof target.id).toBe("string");
       expect(Number.isFinite(target.yawOffsetDeg)).toBe(true);
       expect(Number.isFinite(target.pitchOffsetDeg)).toBe(true);

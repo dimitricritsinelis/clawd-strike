@@ -71,6 +71,10 @@ test("death restart returns the runtime to a fresh wave-1 run", { tag: "@smoke" 
   const deadPublicState = await readDocumentedAgentState(page);
   expect(deadPublicState.score?.lastRun).not.toBeNull();
   expect(deadPublicState.lastRunSummary).not.toBeNull();
+  expect(deadPublicState.lastRunSummary.endReason).toBe("death");
+  expect(deadPublicState.assault.remainingS).toBeGreaterThan(0);
+  expect(deadPublicState.feedback.recentEvents.some((e: { type: string; direction?: string }) =>
+    e.type === "damage-taken" && e.direction)).toBe(true);
 
   await expect(page.getByTestId("game-over")).toBeVisible();
   await page.getByTestId("play-again").click();

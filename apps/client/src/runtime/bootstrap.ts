@@ -1,3 +1,4 @@
+import { ASSAULT_DURATION_S, getHitDirection, type HitDirection } from "../../../shared/agentAssault";
 import { PointLight, Vector3 } from "three";
 import { RUNTIME_TEXT_API_VERSION } from "../shared/runtimeTextApi";
 import { Game } from "./game/Game";
@@ -18,6 +19,7 @@ import { Renderer } from "./render/Renderer";
 import { createGraphicsContext } from "./render/graphicsContext";
 import { warmupRuntimeAssets } from "./warmup";
 import { GRAPHICS_FAILED, GRAPHICS_LOST, LaunchError } from "./bootstrap/launchError";
+import { AgentClock } from "./bootstrap/AgentClock";
 import { waitForStartup, waitForWarmupBeforeDeadline } from "./bootstrap/warmupDeadline";
 import {
   collectSceneTextures,
@@ -43,6 +45,7 @@ import { GodShield } from "./ui/GodShield";
 import { KillFeed } from "./ui/KillFeed";
 import { HitMarker } from "./ui/HitMarker";
 import { ScoreHud } from "./ui/ScoreHud";
+import { AgentProgressHud } from "./ui/AgentProgressHud";
 import "./ui/combatHud.css";
 import { RoundEndScreen } from "./ui/RoundEndScreen";
 import { TimerHud } from "./ui/TimerHud";
@@ -129,7 +132,7 @@ const PERF_SCENE_SAMPLE_INTERVAL_MS = 300;
 const PERF_CPU_FRAME_SAMPLE_LIMIT = 120;
 const POINTER_LOCK_BANNER_GRACE_MS = 2600;
 const AGENT_VISIBLE_RENDER_INTERVAL_MS = 1000 / 30;
-const AGENT_BACKGROUND_STEP_INTERVAL_MS = 500;
+const AGENT_WAKE_INTERVAL_MS = 125;
 /** Frames that may throw back-to-back before the loop stops trying. */
 const MAX_CONSECUTIVE_FRAME_ERRORS = 10;
 const TEXTURE_STABLE_WINDOW_MS = 500;
@@ -220,6 +223,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const qaTelemetryTargets = new Set(parsedUrlParams.qaTargets);
   const shadowsEnabled = parsedUrlParams.shadows;
   const controlMode = options.controlMode ?? parsedUrlParams.controlMode;
+  const assault = controlMode === "agent";
+  const agentClock = assault && !deterministicQa ? new AgentClock() : null;
   const playerName = options.playerName ?? parsedUrlParams.playerName ?? "";
   if (!playerName && !options.player) {
     throw new Error("Runtime requires a validated player name.");
@@ -338,6 +343,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const hitMarker = own(new HitMarker(crosshair));
   let runStats = new LocalRunStats();
   const scoreHud = own(new ScoreHud(runtimeRoot, mobile));
+  const agentProgress = controlMode === "agent" ? own(new AgentProgressHud(runtimeRoot)) : null;
   const killFeed = own(new KillFeed(scoreHud.root));
   const roundEndScreen = own(new RoundEndScreen(runtimeRoot, mobile));
   const timerHud = own(new TimerHud(runtimeRoot));
@@ -406,6 +412,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     ? false
     : audioForced === "0" || audioSuppressedByDefault;
   weaponAudio.setMuted(audioMuted);
+  if (assault) {
+    timerHud.countdown(ASSAULT_DURATION_S);
+    scoreHud.enableAssault(audioMuted, enabled => {
+      weaponAudio.setMuted(!enabled);
+      if (enabled) weaponAudio.ensureResumedFromGesture();
+    });
+  }
   if (audioMuted) {
     console.info("[runtime:audio] muted (automated or agent-driven session)");
   }
@@ -701,7 +714,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
   // Wire enemy gunshot audio (quiet distant shots from AI enemies)
   game.setEnemyAudio(weaponAudio);
+  let incomingDirection: HitDirection | undefined;
   game.setPlayerHitCallback((bearing, kind) => {
+    if (assault && (kind === "damage" || kind === "break")) {
+      incomingDirection = getHitDirection(bearing + game.camera.rotation.y);
+    }
     if (kind === "shield" || kind === "break") buffVignette.armorHit(kind === "break");
     if (kind === "god") godShield.hit(bearing);
     else hitVignette.indicate(bearing, kind);
@@ -810,6 +827,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     ) {
       pointerLock?.requestLock();
     }
+    // Time spent reviewing the score must never run down the next life.
+    agentClock?.reset(performance.now());
     respawnInProgress = true;
     fadeOverlay.fadeOut(0.18, () => {
       // Reset happens while the screen is black so the restart feels atomic.
@@ -833,9 +852,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       damageNumbers.clear();
       bulletHoles?.clear();
       scoreHud.reset();
+      agentProgress?.start();
       sharedChampionFinalizedForCurrentRun = false;
       waveElapsedS = 0;
       timerHud.reset();
+      if (assault) timerHud.countdown(ASSAULT_DURATION_S);
       timerHud.start();
       runStats = new LocalRunStats();
       runActiveTimeS = 0;
@@ -1033,9 +1054,10 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     game.setWeaponDebugSnapshot(false, -1, 180);
   }
 
-  // Preserve opt-in compilation on automated runs. A human launch always
-  // needs a completed world draw, including automation without ?bootGate=1.
-  const shouldVerifyDraw = !deterministicQa && controlMode === "human";
+  // Finish the first GPU submission before activating the combat clock.
+  // Otherwise shader setup can consume seconds of the agent's opening life.
+  // The fence polls independently of rAF, including during a minimized boot.
+  const shouldVerifyDraw = !deterministicQa;
   const software = renderer.softwareRendering;
   const prepareScene = humanBootGateEligible || software;
   const disposeWarmupOrb = buffManager.warmupOrbRenderer(game.camera);
@@ -1293,7 +1315,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         })
       : Promise.resolve(null), () => buffManager.getActiveBuffs());
   };
-  const finalizeSharedChampionForDeath = async (input: {
+  const finalizeSharedChampionRun = async (input: {
     sharedChampionRunSummary: SharedChampionRunSummary;
     runCompletion: SharedChampionRunCompletion<SharedChampionRunSession> | null;
   }): Promise<void> => {
@@ -1312,6 +1334,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let lastRunScore: number | null = null;
   let lastRunSummary: PublicAgentRunSummary | null = null;
   let runActiveTimeS = 0;
+  const assaultExpired = () => assault && runActiveTimeS >= ASSAULT_DURATION_S;
+  const runEnded = () => game.getIsDead() || assaultExpired();
   let lastDamageCause: PublicAgentRunSummary["deathCause"] | null = null;
   let wasAlive = !game.getIsDead();
   let feedbackEpisodeId = 1;
@@ -1331,6 +1355,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     };
     recentPublicFeedbackEvents = [...recentPublicFeedbackEvents, nextEvent].slice(-PUBLIC_AGENT_FEEDBACK_MAX_EVENTS);
   };
+  if (assault) {
+    game.setAssaultCallCallback(event => {
+      pushPublicFeedback({ type: `backup-${event}` });
+      scoreHud.reportCall(event);
+      if (event === "started") weaponAudio.playBackupRadio();
+    });
+  }
   const applyQueuedAgentActions = (): void => {
     if (pendingAgentActions.length === 0) return;
     if (runtimeParams.controlMode === "agent") {
@@ -1462,7 +1493,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
           shotCameraPosition.z,
         )
       : null;
-    const alive = !game.getIsDead();
+    const alive = !runEnded();
     const pointerLocked = game.isPointerLocked();
     const currentScore = runStats.score;
     const finalScore = lastRunScore ?? currentScore;
@@ -1643,10 +1674,17 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   };
 
   const publicObserveState = (): PublicAgentObserveState => {
-    const alive = !game.getIsDead();
+    const alive = !runEnded();
     const ammoSnapshot = game.getAmmoSnapshot();
+    const status = assault ? game.getAssaultStatus() : null;
     return {
       apiVersion: PUBLIC_AGENT_API_VERSION,
+      ...(status ? { assault: {
+        stage: status.stage,
+        remainingS: Math.ceil((ASSAULT_DURATION_S - runActiveTimeS) * 100) / 100,
+        enemiesAlive: status.alive,
+        callRemainingS: alive ? Math.ceil(status.callRemainingS * 100) / 100 : 0,
+      } } : {}),
       contract: PUBLIC_AGENT_CONTRACT,
       mode: "runtime",
       profile: gameplayProfileIdentity,
@@ -1673,7 +1711,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         episodeId: feedbackEpisodeId,
         recentEvents: recentPublicFeedbackEvents.map((event) => ({ ...event })),
       },
-      perception: runtimeActive ? game.getPublicPerception() : { visibleTargets: [], movementBlocked: false },
+      perception: runtimeActive && alive ? game.getPublicPerception() : { visibleTargets: [], movementBlocked: false },
     };
   };
 
@@ -1731,7 +1769,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       && gameplayTuning.flow.freezeSimulationDuringIntermission;
     if (startCountdownS > 0 && !overlaySuspended) startCountdownS = Math.max(0, startCountdownS - dt);
     countdownHud.update(startCountdownS);
-    const simulationSuspended = overlaySuspended || intermissionSuspended || game.getIsDead() || startCountdownS > 0;
+    const simulationSuspended = overlaySuspended || intermissionSuspended || runEnded() || startCountdownS > 0;
     // The weapon's reload timer only advances on simDt, so the scheduled reload
     // foley has to hold and resume with it or it runs ahead of the hand.
     weaponAudio.setReloadPaused(simulationSuspended);
@@ -1773,9 +1811,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // timers and buff durations run off the simulation clock, so a paused game
     // has to advance that clock by zero or the player is shot dead while the
     // pause menu is up. UI/overlay animation keeps the real dt below.
-    const simDt = simulationSuspended ? 0 : dt;
+    // Count active combat only. Never process a shot beyond the official deadline.
+    const simDt = simulationSuspended ? 0 : assault ? Math.min(dt, ASSAULT_DURATION_S - runActiveTimeS) : dt;
     if (simDt > 0 && !game.getIsDead() && !roundEndShowing) {
       runActiveTimeS += simDt;
+      if (assault && ASSAULT_DURATION_S - runActiveTimeS < 1e-8) runActiveTimeS = ASSAULT_DURATION_S;
       sharedChampionRunLifecycle.beginActiveFrame(simDt);
     } else {
       sharedChampionRunLifecycle.endActiveFrame();
@@ -1787,6 +1827,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const debrisDt = visualDt * (buffManager.isBuffActive("bullet_time") ? gameplayTuning.buffs.enemyTimeScale : 1);
     buffImpactFx.update(visualDt, debrisDt);
     if (!buffManager.isBuffActive("vampire")) previousHealth -= game.decayOverheal(simDt);
+    incomingDirection = undefined;
     game.update(simDt);
     if (renderFrame && !shotActive && projectiles) incoming.draw(projectiles.active, game.camera, reducedMotion.matches);
     if (!deterministicQa && !shotActive && !mobile && !reducedMotion.matches) {
@@ -1825,12 +1866,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     drainCombatFeedback();
     sharedChampionRunLifecycle.endActiveFrame();
 
-    const aliveNow = !game.getIsDead();
+    const aliveNow = !runEnded();
+    const survived = assaultExpired() && !game.getIsDead();
     if (!aliveNow && wasAlive) {
       siphon.clear();
       lastRunScore = normalizeScoreValue(runStats.score);
       const nextBestScore = buffTest ? bestScore : Math.max(bestScore, lastRunScore);
-      const deathCause = lastDamageCause ?? "unknown";
+      const deathCause = survived ? "unknown" : lastDamageCause ?? "unknown";
       const publicRunActiveTimeS = Math.round(Math.max(0, runActiveTimeS) * 10) / 10;
       const sharedChampionRunCompletion = sharedChampionFinalizedForCurrentRun
         ? null
@@ -1848,7 +1890,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         accuracy: runStats.accuracy,
         finalScore: lastRunScore,
         bestScore: normalizeScoreValue(nextBestScore),
-        deathCause,
+        ...(assault ? { endReason: survived ? "time-up" : "death" } as const : {}),
+        ...(!survived ? { deathCause } : {}),
       };
       if (nextBestScore > bestScore) {
         bestScore = lastRunScore;
@@ -1857,7 +1900,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       }
       if (!sharedChampionFinalizedForCurrentRun) {
         sharedChampionFinalizedForCurrentRun = true;
-        void finalizeSharedChampionForDeath({
+        void finalizeSharedChampionRun({
           sharedChampionRunSummary,
           runCompletion: sharedChampionRunCompletion,
         });
@@ -1874,6 +1917,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       pushPublicFeedback({
         type: "damage-taken",
         amount: Math.max(1, Math.round(previousHealth - currentHealth)),
+        ...(incomingDirection ? { direction: incomingDirection } : {}),
       });
     }
     previousHealth = currentHealth;
@@ -1912,7 +1956,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     if (simDt > 0 && !game.getIsDead() && !roundEndShowing && !waveTransitionedThisFrame) {
       waveElapsedS += simDt;
     }
-    const allDead = game.getAllEnemiesDead();
+    const allDead = !assault && game.getAllEnemiesDead();
     if (allDead && !roundEndShowing && !game.getIsDead()) {
       // First frame all enemies are dead — show the round-end screen with stats
       roundEndShowing = true;
@@ -1934,14 +1978,17 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       );
     }
 
-    // ── Death detection ──────────────────────────────────────────────────────
-    if (game.getIsDead() && !deathScreen.isVisible() && !respawnInProgress) {
+    const assaultStatus = assault ? game.getAssaultStatus() : null;
+    if (!aliveNow && !deathScreen.isVisible() && !respawnInProgress) {
+      agentProgress?.stop();
       if (gameplayTuning.flow.deathRestart.releasePointerLock) pointerLock?.release();
       deathScreen.show({
         playerName: runtimeParams.playerName,
         finalScore: runStats.score,
-        waveReached: game.getWaveNumber(),
-        wavesCleared: Math.max(0, game.getWaveNumber() - 1),
+        ...(assaultStatus ? { stage: assaultStatus.stage, survived } : {
+          waveReached: game.getWaveNumber(),
+          wavesCleared: Math.max(0, game.getWaveNumber() - 1),
+        }),
         kills: lastRunSummary?.kills ?? runStats.kills,
         headshots: lastRunSummary?.headshots ?? runStats.headshots,
         accuracy: lastRunSummary?.accuracy ?? 0,
@@ -1952,7 +1999,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const overviewCamera = game.camera.position.y > OVERVIEW_VIEWMODEL_DISABLE_HEIGHT_M;
     viewModelVisible = Boolean(viewModelEnabled && viewModel && !overviewCamera);
     crosshair.classList.toggle("precise", game.hasFirstShotAccuracy());
-    scoreHud.setWave(game.getWaveNumber(), game.getRemainingEnemies());
+    if (assaultStatus) scoreHud.setAssault(assaultStatus.stage, assaultStatus.alive, assaultStatus.callRemainingS);
+    else scoreHud.setWave(game.getWaveNumber(), game.getRemainingEnemies());
     crosshair.style.display = overviewCamera ? "none" : "block";
     ammoHud.setVisible(!overviewCamera);
     healthHud.setVisible(!overviewCamera);
@@ -2038,7 +2086,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const fullscreenElement = document.fullscreenElement ?? docWithWebkitFullscreen.webkitFullscreenElement ?? null;
     const chromeBannerLikelyVisible = pointerLockBannerGraceMs > 0 || Boolean(fullscreenElement);
     timerHud.setChromeBannerClearance(chromeBannerLikelyVisible);
-    timerHud.update(dt);
+    if (assault) timerHud.countdown(ASSAULT_DURATION_S - runActiveTimeS);
+    else timerHud.update(dt);
 
     // ── Always-on effects ────────────────────────────────────────────────────
     fadeOverlay.update(dt);
@@ -2169,24 +2218,32 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     return next;
   };
   let consecutiveFrameErrors = 0;
-  let hiddenAgentTimerId: number | null = null;
-  const isAgentHiddenLowPowerMode = (): boolean =>
-    runtimeParams.controlMode === "agent" && document.visibilityState === "hidden";
-  const stopHiddenAgentLoop = (): void => {
-    if (hiddenAgentTimerId === null) return;
-    window.clearTimeout(hiddenAgentTimerId);
-    hiddenAgentTimerId = null;
+  let agentTimerId: number | null = null;
+  let agentMinimized = false;
+  const stepAgent = (ms: number, renderFrame: boolean) => step(ms, { renderFrame, live: true });
+  const wakeAgent = (draw: boolean): boolean => {
+    if (!agentClock || !runtimeLoopStarted || disposed || consecutiveFrameErrors >= MAX_CONSECUTIVE_FRAME_ERRORS) return false;
+    const render = draw && !agentMinimized && document.visibilityState === "visible";
+    // A strategy edit can leave the result on screen for minutes. Only
+    // redraw on resize or restore, never replay elapsed review time.
+    if (deathScreen.isSettled()) {
+      if (!render || pausedFramePresented) return false;
+      step(0, { renderFrame: true });
+      return true;
+    }
+    return agentClock.advance(performance.now(), render, stepAgent);
   };
-  const scheduleHiddenAgentLoop = (): void => {
-    stopHiddenAgentLoop();
-    if (!isAgentHiddenLowPowerMode() || disposed) return;
-
-    hiddenAgentTimerId = window.setTimeout(() => {
-      hiddenAgentTimerId = null;
-      if (disposed || !isAgentHiddenLowPowerMode()) return;
-      advanceSimulation(AGENT_BACKGROUND_STEP_INTERVAL_MS, { renderFrame: false });
-      scheduleHiddenAgentLoop();
-    }, AGENT_BACKGROUND_STEP_INTERVAL_MS);
+  // A minimized Chromium window can keep reporting "visible". This optional
+  // SDK hint only suppresses GPU submissions. It cannot pause or step the game.
+  const onAgentMinimized = (event: Event): void => {
+    if (!(event instanceof CustomEvent) || typeof event.detail !== "boolean" || event.detail === agentMinimized) return;
+    agentMinimized = event.detail;
+    pausedFramePresented = false;
+    renderer.resetFrameTiming();
+    lastSubmittedAtMs = null;
+    perfMsPerFrame = 0;
+    perfFps = 0;
+    lastAgentRenderTime = 0;
   };
   // Losing the window can leave the scene visible and ticking. This also
   // covers a launch that finished while the player was on another tab.
@@ -2208,31 +2265,21 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     lastAgentRenderTime = 0;
     // Reset mobile touch state — browser drops touch events when app is backgrounded
     touchInput?.resetState();
-    if (isAgentHiddenLowPowerMode()) {
-      scheduleHiddenAgentLoop();
-      return;
-    }
-    stopHiddenAgentLoop();
+    // Never reset the agent simulation clock at a visibility transition.
+    wakeAgent(false);
   };
 
   const animate = (time: number): void => {
     if (disposed) return;
     // isContextLost can turn true before the browser posts the loss event.
     if (renderer.isContextLost()) return onGraphicsLost();
-    if (isAgentHiddenLowPowerMode()) {
-      previousFrameTime = time;
-      rafId = window.requestAnimationFrame(animate);
-      return;
-    }
-
     const deltaMs = time - previousFrameTime;
     previousFrameTime = time;
     // Draw once without nameplates behind the pause menu. The DOM, input
     // and UI timers still run, and resizing invalidates the frozen canvas.
-    const paused = runtimeParams.controlMode === "human" && pauseMenu.isVisible();
-    const shouldRender = runtimeParams.controlMode === "agent"
-      ? lastAgentRenderTime === 0 || time - lastAgentRenderTime >= AGENT_VISIBLE_RENDER_INTERVAL_MS
-      : !paused || !pausedFramePresented;
+    const paused = assault ? deathScreen.isSettled() : pauseMenu.isVisible();
+    const shouldRender = (!paused || !pausedFramePresented)
+      && (!assault || lastAgentRenderTime === 0 || time - lastAgentRenderTime >= AGENT_VISIBLE_RENDER_INTERVAL_MS);
     // The frame is re-armed in `finally`. Re-arming only after step() returned
     // meant a single uncaught exception anywhere in the simulation permanently
     // killed the loop: the game froze mid-run with no message and no recovery.
@@ -2241,9 +2288,10 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     try {
       // Keep simulation/UI updates running while a software GPU completes its
       // previous draw. Submitting more frames can wedge the browser command queue.
-      const renderFrame = shouldRender && manualRenderPending === 0 && renderer.isFrameReady();
-      step(deltaMs, { renderFrame, live: true });
-      if (renderFrame) {
+      const renderFrame = shouldRender && !agentMinimized && manualRenderPending === 0 && renderer.isFrameReady();
+      const drawn = agentClock ? wakeAgent(renderFrame) : renderFrame;
+      if (!agentClock) step(deltaMs, { renderFrame, live: true });
+      if (drawn) {
         lastAgentRenderTime = time;
         pausedFramePresented = paused;
         if (paused) {
@@ -2348,6 +2396,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     syncViewportIfChanged();
     requireGraphics();
     runtimeActive = true;
+    agentProgress?.start();
     runtimeRoot.inert = false;
     runtimeRoot.style.visibility = "visible";
     runtimeRoot.style.pointerEvents = "auto";
@@ -2370,16 +2419,31 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     timerHud.start();
     if (!runtimeLoopStarted && !deterministicQa) {
       runtimeLoopStarted = true;
+      if (agentClock) {
+        agentClock.reset(performance.now());
+        window.addEventListener("clawd:agent-minimized", onAgentMinimized);
+        // A browser may suspend rAF while still reporting "visible". The
+        // timer keeps unassisted games running; SDK wakes cover timer throttling.
+        agentTimerId = window.setInterval(() => {
+          if (!deathScreen.isSettled()) wakeAgent(false);
+        }, AGENT_WAKE_INTERVAL_MS);
+      }
       rafId = window.requestAnimationFrame(animate);
     }
   };
 
   window.agent_apply_action = (action: AgentAction) => {
+    // Settle elapsed time with the previous held inputs before queueing a change.
+    wakeAgent(false);
+    if (runEnded()) return;
     const normalized = normalizeAgentAction(action);
     if (!normalized) return;
     pendingAgentActions.push(normalized);
   };
-  window.agent_observe = () => JSON.stringify(publicObserveState());
+  window.agent_observe = () => {
+    wakeAgent(false);
+    return JSON.stringify(publicObserveState());
+  };
   window.render_game_to_text = () => {
     qaStateSerializationInProgress = true;
     try {
@@ -2447,7 +2511,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         playerPosition.z,
       );
       return {
-        gameplay: { alive: !game.getIsDead() },
+        gameplay: { alive: !runEnded() },
         player: {
           pos: playerPosition,
           withinPlayableBounds: game.isPlayerWithinPlayableBounds(),
@@ -2556,7 +2620,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     if (document.pointerLockElement === renderer.canvas) document.exitPointerLock();
 
     window.cancelAnimationFrame(rafId);
-    stopHiddenAgentLoop();
+    if (agentTimerId !== null) window.clearInterval(agentTimerId);
+    window.removeEventListener("clawd:agent-minimized", onAgentMinimized);
     window.removeEventListener("resize", onResize);
     window.removeEventListener("pagehide", teardown);
     window.removeEventListener("beforeunload", teardown);

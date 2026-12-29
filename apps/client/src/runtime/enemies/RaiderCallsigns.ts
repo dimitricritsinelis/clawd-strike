@@ -25,6 +25,15 @@ export class RaiderCallsigns {
     this.rng = new DeterministicRng(seed);
   }
 
+  nextReserve(inUse: readonly string[]): string {
+    if (!this.remaining.some(name => !inUse.includes(name))) this.remaining = [...CALLSIGNS];
+    const choices = this.remaining.filter(name => !inUse.includes(name));
+    const name = choices[this.rng.int(0, choices.length)]!;
+    this.remaining.splice(this.remaining.indexOf(name), 1);
+    this.previous = [name];
+    return name;
+  }
+
   nextWave(size: number): readonly string[] {
     if (!Number.isInteger(size) || size > CALLSIGNS.length / 2 || size < 1) throw new Error("Invalid callsign count");
     const names: string[] = [];

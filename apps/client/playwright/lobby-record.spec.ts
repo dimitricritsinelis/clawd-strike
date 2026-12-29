@@ -145,6 +145,7 @@ test.describe("mobile lobby", () => {
     await page.route("**/api/high-score*", route => route.fulfill({ json: { champion: mobile } }));
     await page.goto("/?qa=1", { waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("agent-mode")).toBeHidden();
+    await expect(page.locator("#copy-agent-prompt")).toBeHidden();
     for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
       await page.setViewportSize(viewport);
       await expectRecord(page, "Mobile champion", name, "123,456");
@@ -205,7 +206,8 @@ test("secondary artwork stays off the launch path and Info preserves the current
   await back.click();
 
   await page.getByTestId("agent-mode").click();
-  await expect(page.locator('[data-action-set="agent"].has-art')).toHaveCount(2);
+  await expect(page.locator("#copy-agent-prompt")).toBeFocused();
+  await expect(page.locator("#skills-md-btn")).toHaveAttribute("href", "/skills.md");
   await page.getByTestId("play").click();
   await expect(form).toHaveValue("");
   await form.fill("Bot");
@@ -216,6 +218,7 @@ test("secondary artwork stays off the launch path and Info preserves the current
   await page.locator("#single-player-btn").click();
   await expect(form).toHaveValue("Runner");
   expect(paths.filter(p => p.includes("nameplate-callsign"))).toHaveLength(1);
+  expect(paths.filter(p => /button-skill-md|button-enter-agent-mode/.test(p))).toEqual([]);
 });
 
 test("slow optional art does not delay instructions or Agent controls", async ({ page }) => {
@@ -240,5 +243,8 @@ test("slow optional art does not delay instructions or Agent controls", async ({
     release();
   }
   await expect(page.locator("#start")).toHaveAttribute("data-info-ready", "true");
-  await expect(page.locator('[data-action-set="agent"].has-art')).toHaveCount(2);
+  await page.locator("#lobby-back").click();
+  await expect(page.getByTestId("play")).toBeFocused();
+  await expect(page.locator("#copy-agent-prompt")).toBeEnabled();
+  await expect(page.locator("#skills-md-btn")).toBeVisible();
 });

@@ -85,7 +85,7 @@ function createDirective(
   };
 }
 
-test("all profiles use the canonical wave and elapsed-time tier and pressure schedules", () => {
+test("human profiles keep the wave schedule and agents use the assault stage schedule", () => {
   const baseline = DESKTOP_HUMAN_GAMEPLAY_TUNING;
   const sampledWaves = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99];
 
@@ -101,6 +101,16 @@ test("all profiles use the canonical wave and elapsed-time tier and pressure sch
 
   for (const tuning of Object.values(GAMEPLAY_TUNINGS)) {
     for (const wave of sampledWaves) {
+      if (tuning.identity.profileId === "desktop-agent") {
+        // Assault progression already combines kills and elapsed time. Never
+        // add the per-wave time bonus a second time.
+        assert.equal(resolveEnemyTierForTuning(wave, 0, tuning), Math.min(5, wave));
+        assert.equal(resolveEnemyTierForTuning(wave, 3_600, tuning), Math.min(5, wave));
+        assert.deepEqual(resolveEnemyPressureTiming(wave, tuning), {
+          searchStartS: 2, fullPressureS: wave === 1 ? 20 : wave === 2 ? 16 : 12,
+        });
+        continue;
+      }
       const expectedTier = resolveEnemyTierForTuning(wave, 0, baseline);
       assert.equal(resolveEnemyTierForTuning(wave, 0, tuning), expectedTier);
       assert.equal(

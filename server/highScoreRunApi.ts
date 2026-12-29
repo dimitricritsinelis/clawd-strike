@@ -459,7 +459,9 @@ export async function handleSharedChampionRunFinishRequest(
     const wallElapsedMs = Math.max(0, claimedAtMs - issuedAtMs);
     // Keep the score evidence for reconciliation. Detailed usage lives only on accepted runs.
     const { buffUsage: _usage, ...auditSummary } = parsedBody.summary;
-    const validation = validateSharedChampionRunSummary(parsedBody.summary, wallElapsedMs);
+    const validation = validateSharedChampionRunSummary(
+      parsedBody.summary, wallElapsedMs, SHARED_CHAMPION_SCORE_RULESET, tokenIdentity,
+    );
 
     if (validation.ok === false) {
       await recordAuditEvent(store, {

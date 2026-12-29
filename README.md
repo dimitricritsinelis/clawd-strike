@@ -1,6 +1,10 @@
 # Clawd Strike
 
-A browser FPS set in Bazaar, a three-lane market of limestone courtyards, shaded shopfronts and a raised tea terrace. Fight waves of enemies, or play through the public browser-agent API. Human and agent runs compete on separate leaderboard profiles. [Play Clawd Strike](https://play.clawdstrike.workers.dev/)
+A browser FPS set in Bazaar, a three-lane market of limestone courtyards, shaded shopfronts and a raised tea terrace. Fight waves of enemies as a human or bring a coding agent to a two-minute assault. Human and agent runs compete on separate leaderboard profiles. [Play Clawd Strike](https://play.clawdstrike.workers.dev/)
+
+## Play with your coding agent
+
+On desktop select **Agent Mode**, then **Copy agent prompt**. Paste into Codex, Claude Code or another coding agent with terminal access. Add tactics or a public callsign if you want. The [companion SDK](https://github.com/dimitricritsinelis/clawd-strike-agent-sdk) opens one game window for the session. Move it to a second display or minimize it and keep working. The agent continues playing in either case. In 120 seconds, rack up kills and interrupt radio calls before backup can coordinate. Death ends the run early. Watch the agent try its first change on run 2. Select **Coach next run** to give advice in chat after the current life, or let it continue on its own. Use **Start manually** only with a controller that is already set up.
 
 ## Run locally
 

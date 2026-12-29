@@ -310,6 +310,43 @@ test("the barrel tracks height and heading and drops on patrol with a permanent 
   animation.dispose();
 });
 
+test("a moving caller signals at the hood, keeps the trigger hand seated and regains the fore-end", async t => {
+  const { scene, animations } = await loadRaider();
+  const root = new Group();
+  root.rotation.y = Math.PI / 2;
+  root.add(scene);
+  const animation = new RaiderAnimation(scene, animations);
+  t.after(() => animation.dispose());
+  const muzzle = scene.getObjectByName("MuzzleSocket")!;
+  const left = scene.getObjectByName("Hand_L")!;
+  const right = scene.getObjectByName("Hand_R")!;
+  const head = scene.getObjectByName("Head")!;
+  const grip = (hand: Object3D) => muzzle.worldToLocal(hand.getWorldPosition(new Vector3()));
+  const trigger = grip(right), foreEnd = grip(left);
+  for (const [hz, distance] of [[30, 16], [60, 4], [120, 4]] as const) {
+    animation.reset();
+    let previous: Vector3 | undefined;
+    for (let frame = -hz / 2; frame <= Math.ceil(hz * 1.25); frame++) {
+      const s = frame / hz, yaw = .2 * Math.sin(s * 3);
+      root.position.set(.2 * Math.sin(s * 4), 0, -s * 1.8);
+      root.rotation.y = yaw + Math.PI / 2;
+      animation.update(root.position, yaw, 1 / hz, true, undefined, distance, {
+        engaged: s < .7, distance, aimPitch: .22 * Math.cos(s * 4), aimYaw: .32 * Math.sin(s * 3),
+        radioPhase: Math.max(0, s / 1.25),
+      });
+      const wrist = head.worldToLocal(left.getWorldPosition(new Vector3()));
+      if (s >= .4 && s <= .8) {
+        assert.ok(wrist.distanceTo(new Vector3(.144, -.014, -.252)) < .002);
+        assert.ok(grip(left).distanceTo(foreEnd) > .25);
+      }
+      if (previous && s >= 0) assert.ok(wrist.distanceTo(previous) * hz < 3, "wrist jumped during call");
+      previous = wrist;
+      assert.ok(grip(right).distanceTo(trigger) < .001);
+    }
+    assert.ok(grip(left).distanceTo(foreEnd) < .001);
+  }
+});
+
 test("rifle, barrel and both grips stay aligned as the shoulders turn and absorb bursts", async t => {
   const { scene, animations } = await loadRaider();
   const root = new Group();

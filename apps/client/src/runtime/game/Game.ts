@@ -1137,6 +1137,14 @@ export class Game {
     return this.trackingHead ? this.aimTarget : null;
   }
 
+  getAssaultStatus() {
+    return this.enemyManager?.getAssaultStatus();
+  }
+
+  setAssaultCallCallback(cb: Parameters<EnemyManager["setAssaultCallCallback"]>[0]): void {
+    this.enemyManager?.setAssaultCallCallback(cb);
+  }
+
   setEnemyKillCallback(cb: EnemyKillCallback): void {
     this.enemyManager?.setKillCallback(cb);
   }

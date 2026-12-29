@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  AGENT_ASSAULT_SEASON,
   GAMEPLAY_BALANCE_SEASON,
   GAMEPLAY_PROFILE_IDENTITIES,
   GAMEPLAY_PROFILE_IDS,
@@ -23,11 +24,13 @@ test("declares the three durable gameplay profile ids", () => {
 
 test("profile identities have stable unique revisions and are immutable", () => {
   const revisions = new Set<string>();
+  assert.equal(GAMEPLAY_BALANCE_SEASON, "preseason-2026-08");
+  assert.equal(AGENT_ASSAULT_SEASON, "assault-120-v1");
 
   for (const profileId of GAMEPLAY_PROFILE_IDS) {
     const identity = getGameplayProfileIdentity(profileId);
     assert.equal(identity.profileId, profileId);
-    assert.equal(identity.balanceSeason, GAMEPLAY_BALANCE_SEASON);
+    assert.equal(identity.balanceSeason, profileId === "desktop-agent" ? AGENT_ASSAULT_SEASON : GAMEPLAY_BALANCE_SEASON);
     assert.match(identity.tuningRevision, /^[a-z0-9-]+-r\d+$/);
     assert.equal(Object.isFrozen(identity), true);
     revisions.add(identity.tuningRevision);
@@ -45,7 +48,7 @@ test("profile identities have stable unique revisions and are immutable", () => 
     {
       "mobile-human": "mobile-human-baseline-20b39e4fb1b7-r18",
       "desktop-human": "desktop-human-baseline-20b39e4fb1b7-r18",
-      "desktop-agent": "desktop-agent-baseline-20b39e4fb1b7-r18",
+      "desktop-agent": "desktop-agent-assault-baseline-20b39e4fb1b7-r19",
     },
   );
 });

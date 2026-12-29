@@ -395,7 +395,7 @@ test("all profiles use the same drop sequence without automatic activations", ()
     ));
 
     if (profileId === "desktop-agent") {
-      assert.deepEqual(tuning, { ...baselineTuning, fixedBerserker: false });
+      assert.deepEqual(tuning, { ...baselineTuning, fixedBerserker: false, killExtensionS: 0.5 });
     } else {
       assert.equal(tuning, baselineTuning);
     }
@@ -531,18 +531,18 @@ test("Berserker expires and retries without leaking partial or pending bonus pro
   assert.deepEqual(manager.getWaveCarryoverSnapshot(), { activeBuffs: [], orbCount: 0, pendingOrbCount: 0 });
 });
 
-test("only Agent Berserker can extend and refresh itself, preserving banked time", () => {
+test("only assault Berserker can extend and refresh itself, preserving banked time", () => {
   for (const profile of ["desktop-agent", "desktop-human", "mobile-human"] as const) {
     const manager = new BuffManager(new Scene(), { tuning: getGameplayTuning(profile).buffs });
     manager.debugActivateBuff("one_tap");
     manager.debugActivateBuff("berserker");
     for (let kill = 0; kill < 3; kill++) manager.onEnemyDeath(kill, DROP_POSITION);
-    const agent = profile === "desktop-agent";
-    const expected = agent ? 18 : 12;
+    const assault = profile === "desktop-agent";
+    const expected = assault ? 13.5 : 12;
     assert.deepEqual(manager.getActiveBuffs().map(buff => buff.remainingS), [expected, expected]);
     assert.equal(manager.getBerserkerKills(), 3);
-    assert.equal(manager.debugActivateBuff("berserker"), agent ? "refreshed" : "ignored");
-    assert.equal(manager.getBerserkerKills(), agent ? 0 : 3);
+    assert.equal(manager.debugActivateBuff("berserker"), assault ? "refreshed" : "ignored");
+    assert.equal(manager.getBerserkerKills(), assault ? 0 : 3);
     assert.deepEqual(manager.getActiveBuffs().map(buff => buff.remainingS), [expected, expected]);
     manager.dispose();
   }

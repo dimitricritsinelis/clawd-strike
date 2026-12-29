@@ -7,10 +7,16 @@ export type RaiderPose = {
   distance: number;
   aimPitch: number;
   aimYaw: number;
+  /** Progress through an assault radio call, on the same clock as its marker. */
+  radioPhase?: number;
 };
 
 const UP = new Vector3(0, 1, 0);
 const IDENTITY = new Quaternion();
+// Head-local fit on the installed rig. The curled fingertips meet the hood
+// above the left ear, even as the caller turns or loses sight.
+const RADIO_WRIST = new Vector3(.144, -.014, -.252);
+const RADIO_ROTATION = new Quaternion(.175, -.22, .236, .925).normalize();
 const { clamp } = MathUtils;
 
 // Fast barrel impulse, followed by slower shoulder absorption. Evaluate both
@@ -130,7 +136,10 @@ export class RaiderPosture {
     const kick = shotAge < .6 ? impulse(shotAge, .032) : 0;
     const absorb = shotAge < .6 ? impulse(shotAge, .055) : 0;
 
-    // Sight determines the ready pose. An ammo timer never releases a grip.
+    // Lower the muzzle slightly while the support hand signals. Ease back
+    // to a full grip by the time the caller can resume firing.
+    const phase = pose?.radioPhase ?? 0;
+    const radio = MathUtils.smoothstep(Math.min(phase / .28, (1 - phase) / .25), 0, 1);
     const tracking = pose?.engaged;
     const response = pose ? 1 - Math.exp(-dt * (tracking ? 24 : 7)) : 0;
     this.ready += (Number(!!tracking) - this.ready) * response;
@@ -159,7 +168,7 @@ export class RaiderPosture {
     // Walk at low ready. Tuck the stock closer and lower the muzzle
     // further when running, releasing the carry as sight is acquired.
     const walk = (1 - this.ready) * (moving - run);
-    const carry = (1 - this.ready) * (.2 + .28 * run) + .062 * walk;
+    const carry = (1 - this.ready) * (.2 + .28 * run) + .062 * walk + .16 * radio;
     // Let the shoulders finish the turn. Keep the chest and head upright
     // when the arms lower the muzzle into a running carry.
     // On the move let the arms carry the rifle across the chest. Keep
@@ -207,7 +216,17 @@ export class RaiderPosture {
       this.correction.setFromAxisAngle(this.lateral, arm.side * (.018 * inhale - .042 * absorb));
       this.rotateWorld(arm.shoulder, this.correction);
       this.chest.getWorldQuaternion(this.rotation).multiply(this.weaponTurn).multiply(arm.rotation);
-      arm.limb.solveArm(this.wrist, this.rotation, arm.side * (.10 * run + .055 * absorb + .045 * brake + .07 * brace));
+      let swivel = arm.side * (.10 * run + .055 * absorb + .045 * brake + .07 * brace);
+      if (radio && arm.side === 1 && this.head) {
+        // Clear the handguard before lifting. Carry the elbow out on the
+        // existing hinge and blend the same path in reverse on return.
+        const arc = 4 * radio * (1 - radio);
+        this.wrist.lerp(this.aim.copy(RADIO_WRIST).applyMatrix4(this.head.matrixWorld), radio)
+          .addScaledVector(this.lateral, -.165 * arc).addScaledVector(UP, -.044 * arc);
+        this.rotation.slerp(this.head.getWorldQuaternion(this.correction).multiply(RADIO_ROTATION), radio);
+        swivel += .59 * radio;
+      }
+      arm.limb.solveArm(this.wrist, this.rotation, swivel);
     }
   }
 

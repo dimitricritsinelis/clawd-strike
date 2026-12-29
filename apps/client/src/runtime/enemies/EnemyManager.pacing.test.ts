@@ -5,6 +5,7 @@ import { PerspectiveCamera, Scene } from "three";
 import { createLineOfSightScratch, hasLineOfSight } from "./enemyLineOfSight";
 import { parseAnchorsSpec, parseBlockoutSpec } from "../map/spec/parseMapSpec";
 import { WorldColliders, type WorldColliderKind } from "../sim/collision/WorldColliders";
+import { DESKTOP_AGENT_GAMEPLAY_TUNING } from "../tuning/gameplayTuning";
 import { EnemyManager } from "./EnemyManager";
 import { setEnemyVisualModelStreamingEnabled } from "./EnemyVisual";
 import { findTacticalPath, findZoneForPoint, type TacticalGraph } from "./TacticalGraph";
@@ -627,4 +628,143 @@ test("a fresh clue behind the last raider cuts out a needless round trip on the 
   // Let acceleration brake the outward stride before it reverses.
   for (let i = 0; i < 18; i++) tick();
   assert.ok(last!.getPosition().x < approaching, "turn before the far waypoint");
+});
+
+function assault(side: "A" | "B" = "A") {
+  const manager = new EnemyManager(new Scene(), DESKTOP_AGENT_GAMEPLAY_TUNING);
+  const player = { ...start, z: side === "A" ? 7 : 85 };
+  manager.setTacticalContext(map, anchors);
+  manager.spawn(world, { mode: "initial", playerPos: player, playerSpawnId: side });
+  return { manager, player };
+}
+
+test("assault stages hidden attackers at both starts, engages immediately and escalates by elapsed time", () => {
+  for (const side of ["A", "B"] as const) {
+    const { manager, player } = assault(side);
+    assert.deepEqual(manager.getAssaultStatus(), { stage: 1, alive: 10, callRemainingS: 0 });
+    const exposed = new Set<string>();
+    const canShoot = (p: typeof start) => hasLineOfSight(player, PLAYER_EYE_HEIGHT_M, p, 1.45, world, [], createLineOfSightScratch());
+    for (const bot of manager.getDebugSnapshot().enemies) {
+      assert.ok(bot.spawnValidation?.valid);
+      assert.ok(!canShoot(bot.position));
+      assert.ok(Math.hypot(bot.position.x - player.x, bot.position.z - player.z) >= 18);
+    }
+    for (let i = 1; i <= 60; i++) {
+      const snap = advance(manager, .1, player);
+      if (i === 1) assert.equal(snap.enemies.filter(e => e.debugReason === "opening patrol").length, 6);
+      for (const enemy of snap.enemies) if (canShoot(enemy.position)) exposed.add(enemy.id);
+      if (i === 25) assert.ok(exposed.size >= 1, side);
+    }
+    assert.ok(exposed.size >= 4, side);
+    assert.equal(manager["closingWave"], false);
+    advance(manager, 24.1, player);
+    assert.equal(manager.getAssaultStatus().stage, 2);
+    assert.equal(manager.getDebugSnapshot().tier, 2);
+    assert.equal(manager.getWaveCountdownS(), null);
+  }
+});
+
+test("a surviving witness coordinates a concealed pair via distinct entrances to the reported room", () => {
+  const { manager } = assault();
+  const events: string[] = [];
+  manager.setAssaultCallCallback(e => events.push(e));
+  advance(manager, 3.4);
+  const slots = manager["controllers"].slice(-2);
+  for (const bot of slots) {
+    manager["publicTargetIds"].set(bot, "old-id");
+    manager.applyDamageToEnemy(bot.id, 999);
+  }
+  advance(manager, 1/30);
+  const call = manager["assaultCall"];
+  assert.ok(call);
+  assert.ok(call.caller.hasDirectSight());
+  assert.equal(call.zoneId, "SPAWN_A_COURTYARD");
+  assert.deepEqual(manager.getAssaultStatus(), { stage: 1, alive: 8, callRemainingS: 1.25 });
+  const ammo = call.caller.getMag();
+  const otherRoom = { x: 28, y: 0, z: 40 };
+  advance(manager, 1.2, otherRoom);
+  assert.deepEqual(events, ["started"]);
+  assert.equal(call.caller.getMag(), ammo);
+  advance(manager, 2/30, otherRoom);
+  assert.deepEqual(events, ["started", "completed"]);
+  assert.equal(manager.getRemainingCount(), 10);
+  const targets = slots.map(c => manager["openingOrders"].get(c.id)!.target);
+  assert.notEqual(targets[0]!.id, targets[1]!.id);
+  for (const [index, bot] of slots.entries()) {
+    assert.equal(targets[index]!.zoneId, "SPAWN_A_COURTYARD");
+    assert.equal(manager["publicTargetIds"].has(bot), false);
+    assert.equal(manager["localKnowledgeByEnemyId"].has(bot.id), false);
+    assert.equal(bot.isFiring(), false);
+    const pos = bot.getPosition();
+    assert.ok(Math.hypot(pos.x - otherRoom.x, pos.z - otherRoom.z) >= 18);
+    assert.equal(hasLineOfSight(otherRoom, PLAYER_EYE_HEIGHT_M, pos, 1.6, world, [], createLineOfSightScratch()), false);
+  }
+});
+
+test("interrupting a transmission preserves arrivals, loses the coordinated order and resets on retry", () => {
+  const { manager } = assault();
+  const events: string[] = [];
+  manager.setAssaultCallCallback(e => events.push(e));
+  advance(manager, 3.4);
+  const slots = manager["controllers"].slice(-2);
+  for (const bot of slots) manager.applyDamageToEnemy(bot.id, 999);
+  advance(manager, .3);
+  const call = manager["assaultCall"];
+  assert.ok(call);
+  manager.applyDamageToEnemy(call.caller.id, 999);
+  advance(manager, 1.4);
+  assert.deepEqual(events, ["started", "interrupted"]);
+  assert.equal(manager.getAssaultStatus().callRemainingS, 0);
+  assert.equal(manager.getRemainingCount(), 9);
+  for (const bot of slots) assert.equal(manager["openingOrders"].has(bot.id), false);
+  manager.spawn(world, { mode: "initial", playerPos: start, playerSpawnId: "A" });
+  assert.deepEqual(manager.getAssaultStatus(), { stage: 1, alive: 10, callRemainingS: 0 });
+  assert.equal(manager["assaultKills"], 0);
+  assert.equal(manager["assaultArrivals"], 0);
+  assert.equal(manager["reserveIndexByEnemyId"].size, 0);
+});
+
+test("assault waves never freeze, even after squad wipes, and kill milestones escalate ahead of the clock", () => {
+  const { manager } = assault();
+  const callbacks: number[] = [];
+  const calls: string[] = [];
+  manager.setKillCallback((_n, _h, _p, i) => callbacks.push(i));
+  manager.setAssaultCallCallback(event => calls.push(event));
+  manager.suppressPlayerIntelForDebug(120_000);
+  manager.setNewWaveCallback(() => assert.fail("No intermission during assault"));
+  const pool = [...manager["visuals"]];
+  for (let cycle = 1; cycle <= 13; cycle++) {
+    assert.equal(manager.eliminateAllForDebug(), 10);
+    assert.equal(manager.allDead(), false);
+    assert.equal(manager.updateWaveTransition(3), false);
+    const snap = advance(manager, 1/30);
+    assert.equal(snap.aliveCount, 2);
+    assert.equal(snap.remainingCount, 2);
+    assert.equal(manager.getWaveCountdownS(), null);
+    const after = advance(manager, 2.4);
+    assert.equal(after.aliveCount, 10);
+    assert.equal(new Set(after.enemies.map(b => b.name)).size, 10);
+    assert.equal(after.tier, [0, 2, 3, 3, 4][cycle] ?? 5);
+    assert.equal(manager["assaultArrivals"], cycle * 10);
+    assert.deepEqual(calls, []);
+    assert.ok(pool.every((visual, i) => manager["visuals"][i] === visual));
+  }
+  assert.deepEqual(callbacks.sort((a, b) => a - b), Array.from({ length: 130 }, (_, i) => i));
+});
+
+test("a rush of casualties keeps reinforcements moving between radio calls", () => {
+  const { manager } = assault();
+  const events: string[] = [];
+  manager.setAssaultCallCallback(event => events.push(event));
+  advance(manager, 3.4);
+  for (const bot of manager["controllers"].slice(-2)) manager.applyDamageToEnemy(bot.id, 999);
+  advance(manager, 1 / 30);
+  const caller = manager["assaultCall"]!.caller;
+  const other = manager["controllers"].find(bot => !bot.isDead() && bot !== caller)!;
+  manager.applyDamageToEnemy(caller.id, 999);
+  manager.applyDamageToEnemy(other.id, 999);
+  advance(manager, 2);
+  assert.deepEqual(events, ["started", "interrupted"]);
+  assert.equal(manager.getRemainingCount(), 10);
+  assert.equal(manager["assaultArrivals"], 4);
 });

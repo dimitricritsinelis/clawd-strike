@@ -50,10 +50,17 @@ function expectFeedbackShape(feedback: unknown) {
       "enemy-hit",
       "kill",
       "wave-complete",
+      "backup-started",
+      "backup-interrupted",
+      "backup-completed",
       "reload-start",
       "reload-end",
     ]).toContain(event.type);
-    expect(Object.keys(event).every((key) => key === "id" || key === "type" || key === "amount")).toBe(true);
+    expect(Object.keys(event).every((key) => key === "id" || key === "type" || key === "amount" || key === "direction")).toBe(true);
+    if ("direction" in event) {
+      expect(event.type).toBe("damage-taken");
+      expect(["front", "front-right", "right", "back-right", "back", "back-left", "left", "front-left"]).toContain(event.direction);
+    }
     if (event.type === "damage-taken" && "amount" in event && event.amount !== undefined) {
       expect(typeof event.amount).toBe("number");
     } else {
@@ -567,6 +574,11 @@ test("keeps the public agent payload fair and minimal in runtime", async ({ page
   expect(state.runtimeReady).toBe(true);
   expect(state.gameplay?.alive).toBe(true);
   expect(state.health).toBeGreaterThan(0);
+  expect(state.assault).toEqual({
+    remainingS: expect.any(Number), stage: 1, enemiesAlive: 10, callRemainingS: 0,
+  });
+  expect(state.assault.remainingS).toBeGreaterThan(115);
+  expect(state.assault.remainingS).toBeLessThanOrEqual(120);
   expect(state.ammo).toEqual({
     mag: expect.any(Number),
     reserve: expect.any(Number),

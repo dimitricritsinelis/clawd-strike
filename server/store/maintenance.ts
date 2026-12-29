@@ -19,6 +19,7 @@ import {
   LEGACY_FIXED_WAVE_RULESET,
   SHARED_CHAMPION_SCORE_RULESET,
   normalizeSharedChampionRunSummary,
+  parseStoredGameplayProfileIdentity,
   validateSharedChampionRunSummary,
   SITEWIDE_CHAMPION_BOARD_KEY,
 } from "../../apps/shared/highScore.js";
@@ -200,18 +201,17 @@ function createBackfilledRunRecord(
   // Pre-profile accepted runs used the fixed ten-enemy schedule.
   const ruleset = tokenRow.ruleset ?? LEGACY_FIXED_WAVE_RULESET;
   if (ruleset !== LEGACY_FIXED_WAVE_RULESET && ruleset !== SHARED_CHAMPION_SCORE_RULESET) return null;
-  const validation = validateSharedChampionRunSummary(
-    parsedPayload.summary,
-    parsedPayload.wallElapsedMs,
-    ruleset,
-  );
-  if (validation.ok === false) {
-    return null;
-  }
-
   try {
+    const tokenRecord = mapRunTokenRow(tokenRow);
+    const validation = validateSharedChampionRunSummary(
+      parsedPayload.summary,
+      parsedPayload.wallElapsedMs,
+      ruleset,
+      parseStoredGameplayProfileIdentity(tokenRecord),
+    );
+    if (validation.ok === false) return null;
     return normalizeRunRecord({
-      tokenRecord: mapRunTokenRow(tokenRow),
+      tokenRecord,
       summary: parsedPayload.summary,
       elapsedMs: validation.elapsedMs,
       score: validation.computedScore,

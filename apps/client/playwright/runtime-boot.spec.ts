@@ -142,7 +142,7 @@ test("boots runtime in agent mode without console errors", { tag: "@smoke" }, as
   expect(state.map?.loaded).toBe(true);
   expect(state.player?.pos).toBeTruthy();
   expect(state.gameplay?.health).toBe(100);
-  expect(state.bots).toMatchObject({ waveNumber: 1, tier: 0, aliveCount: 10 });
+  expect(state.bots).toMatchObject({ waveNumber: 1, tier: 1, aliveCount: 10 });
   const publicState = await readDocumentedAgentState(page);
   expect(publicState.profile).toEqual(DESKTOP_AGENT_IDENTITY);
   expect(publicState.ammo).toMatchObject({ mag: 30, reserve: 120, reloading: false });

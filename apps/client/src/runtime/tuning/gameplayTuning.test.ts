@@ -204,15 +204,12 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   });
 });
 
-test("only the Agent Berserker window differs from the Desktop Human balance baseline", () => {
-  for (const tuning of Object.values(GAMEPLAY_TUNINGS)) {
-    const expectedBuffs = tuning === DESKTOP_AGENT_GAMEPLAY_TUNING
-      ? { ...DESKTOP_HUMAN_BALANCE_BASELINE.buffs, fixedBerserker: false }
-      : DESKTOP_HUMAN_BALANCE_BASELINE.buffs;
+test("human profiles share the exact Desktop Human balance baseline", () => {
+  for (const tuning of [DESKTOP_HUMAN_GAMEPLAY_TUNING, MOBILE_HUMAN_GAMEPLAY_TUNING]) {
     assert.equal(tuning.waves, DESKTOP_HUMAN_BALANCE_BASELINE.waves);
     assert.equal(tuning.enemy, DESKTOP_HUMAN_BALANCE_BASELINE.enemy);
     assert.equal(tuning.player, DESKTOP_HUMAN_BALANCE_BASELINE.player);
-    if (tuning !== DESKTOP_AGENT_GAMEPLAY_TUNING) assert.equal(tuning.buffs, expectedBuffs);
+    assert.equal(tuning.buffs, DESKTOP_HUMAN_BALANCE_BASELINE.buffs);
     assert.equal(tuning.flow, DESKTOP_HUMAN_BALANCE_BASELINE.flow);
     assert.deepEqual(
       {
@@ -222,7 +219,7 @@ test("only the Agent Berserker window differs from the Desktop Human balance bas
         buffs: tuning.buffs,
         flow: tuning.flow,
       },
-      { ...DESKTOP_HUMAN_BALANCE_BASELINE, buffs: expectedBuffs },
+      DESKTOP_HUMAN_BALANCE_BASELINE,
     );
   }
 
@@ -282,4 +279,18 @@ test("validation reports unsafe numeric changes", () => {
   assert.ok(errors.includes("flow.skipAvailableAfterS must be within the intermission"));
   assert.ok(errors.includes("touch.aimAssist.enabled is unsupported by the runtime"));
   assert.equal(Object.isFrozen(errors), true);
+});
+
+test("assault accelerates search and limits Berserker sustain without changing damage or human waves", () => {
+  const a = DESKTOP_AGENT_GAMEPLAY_TUNING;
+  const h = DESKTOP_HUMAN_GAMEPLAY_TUNING;
+  assert.equal(a.enemy, h.enemy);
+  assert.deepEqual(a.buffs, { ...h.buffs, fixedBerserker: false, killExtensionS: 0.5 });
+  assert.deepEqual(a.player.economy, { ...h.player.economy, killHeal: 4, resetHealthEachWave: false, resetAmmoEachWave: false });
+  assert.equal(a.flow.intermissionDurationS, 0);
+  assert.equal(a.flow.autoAdvance, false);
+  assert.equal(a.flow.showRoundSummary, false);
+  assert.equal(a.waves.pressure.waveBands[0]?.searchStartS, 2);
+  assert.deepEqual(a.waves.tierProgression.waveBands.map(band => band.tier), [1, 2, 3, 4, 5]);
+  assert.deepEqual(a.waves.simultaneousAttackerLimitByTier.slice(1), [2, 3, 3, 4, 5]);
 });

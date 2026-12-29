@@ -1,3 +1,4 @@
+import { ASSAULT_CALL_S } from "../../../../shared/agentAssault";
 import type { RunScore } from "../game/LocalRunStats";
 
 export class ScoreHud {
@@ -11,6 +12,9 @@ export class ScoreHud {
   private readonly headshotsEl = document.createElement("span");
   private readonly scoreEl = document.createElement("span");
   private flashTimerS = 0;
+  private radio?: HTMLDivElement;
+  private radioMeter?: HTMLDivElement;
+  private radioNoticeS = 0;
 
   constructor(mountEl: HTMLElement, private readonly mobile: boolean) {
     this.root.dataset.testid = "score-hud";
@@ -34,6 +38,55 @@ export class ScoreHud {
     mountEl.append(this.root, this.wave);
   }
 
+  enableAssault(muted: boolean, setSound: (enabled: boolean) => void): void {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "hud-agent-sound";
+    button.setAttribute("aria-label", "Agent sound");
+    const show = (enabled: boolean) => {
+      button.setAttribute("aria-pressed", String(enabled));
+      button.textContent = enabled ? "Sound on" : "Sound off";
+    };
+    show(!muted);
+    button.onclick = () => {
+      const enabled = button.getAttribute("aria-pressed") !== "true";
+      setSound(enabled);
+      show(enabled);
+    };
+    this.radio = document.createElement("div");
+    this.radio.className = "hud-radio";
+    this.radio.dataset.testid = "assault-radio";
+    this.radio.setAttribute("role", "status");
+    this.radio.hidden = true;
+    this.radioMeter = document.createElement("div");
+    this.radioMeter.className = "hud-radio-meter";
+    this.radioMeter.hidden = true;
+    this.wave.append(button, this.radio, this.radioMeter);
+  }
+
+  reportCall(result: "started" | "completed" | "interrupted"): void {
+    if (!this.radio || !this.radioMeter) return;
+    this.radio.dataset.state = result;
+    this.radio.textContent = result === "started" ? "Calling backup" : result === "interrupted" ? "Call cut" : "Backup inbound";
+    this.radio.hidden = false;
+    this.radioMeter.hidden = result !== "started";
+    this.radioNoticeS = result === "started" ? 0 : 1.15;
+  }
+
+  setAssault(stage: number, alive: number, callRemainingS: number): void {
+    if (this.lastWave !== stage) {
+      this.waveLabel.textContent = "Stage " + stage;
+      this.lastWave = stage;
+    }
+    if (this.lastCount !== alive) {
+      this.remaining.textContent = alive + " active";
+      this.lastCount = alive;
+    }
+    if (this.radioMeter && !this.radioMeter.hidden) {
+      this.radioMeter.style.transform = `scaleX(${callRemainingS / ASSAULT_CALL_S})`;
+    }
+  }
+
   setWave(wave: number, remaining: number): void {
     if (this.lastWave !== wave) {
       this.waveLabel.textContent = "Wave " + wave;
@@ -55,6 +108,9 @@ export class ScoreHud {
   }
 
   reset(): void {
+    this.radioNoticeS = 0;
+    if (this.radio) this.radio.hidden = true;
+    if (this.radioMeter) this.radioMeter.hidden = true;
     this.flashTimerS = 0;
     this.killsEl.textContent = "0";
     this.headshotsEl.textContent = "0";
@@ -63,6 +119,10 @@ export class ScoreHud {
   }
 
   update(deltaSeconds: number): void {
+    if (this.radioNoticeS > 0 && this.radio) {
+      this.radioNoticeS -= deltaSeconds;
+      if (this.radioNoticeS <= 0) this.radio.hidden = true;
+    }
     if (this.flashTimerS <= 0) return;
     this.flashTimerS = Math.max(0, this.flashTimerS - deltaSeconds);
     if (!this.flashTimerS) this.root.classList.remove("scored", "headshot");

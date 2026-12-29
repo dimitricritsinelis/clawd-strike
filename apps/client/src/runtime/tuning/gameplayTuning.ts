@@ -614,22 +614,50 @@ export const DESKTOP_HUMAN_GAMEPLAY_TUNING = defineBaselineProfile({
   touchEnabled: false,
 });
 
+// The assault shares the human rifle, health, enemy combat tiers and pickups.
+// Kill/time milestones select tiers directly. No lull or refill between stages.
 export const DESKTOP_AGENT_GAMEPLAY_TUNING = defineGameplayTuning({
   ...DESKTOP_HUMAN_GAMEPLAY_TUNING,
   identity: GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"],
-  displayName: "Desktop Agent (Shared Baseline)",
-  // Only human runs use the fixed window. Agent kills still extend every timer.
-  buffs: { ...DESKTOP_HUMAN_BALANCE_BASELINE.buffs, fixedBerserker: false },
+  displayName: "Agent Assault",
+  // Assault already has a hard end. Keep its smaller, self-extending bonus.
+  buffs: { ...DESKTOP_HUMAN_BALANCE_BASELINE.buffs, fixedBerserker: false, killExtensionS: 0.5 },
+  waves: {
+    ...DESKTOP_HUMAN_BALANCE_BASELINE.waves,
+    tierProgression: {
+      waveBands: [1, 2, 3, 4, 5].map(tier => ({ minWave: tier, maxWaveInclusive: tier === 5 ? null : tier, tier })),
+      elapsedTierBonusThresholdsS: [],
+      maxTier: 5,
+    },
+    pressure: {
+      basis: "wave-elapsed",
+      waveBands: [
+        { minWave: 1, maxWaveInclusive: 1, searchStartS: 2, fullPressureS: 20 },
+        { minWave: 2, maxWaveInclusive: 2, searchStartS: 2, fullPressureS: 16 },
+        { minWave: 3, maxWaveInclusive: null, searchStartS: 2, fullPressureS: 12 },
+      ],
+    },
+  },
+  player: {
+    // Rapid kills on rolling pairs should not erase every hit. Five normal
+    // kills restore one 20 HP hit. Vampire retains its 30 HP payout.
+    economy: {
+      ...DESKTOP_HUMAN_BALANCE_BASELINE.player.economy,
+      killHeal: 4,
+      resetHealthEachWave: false,
+      resetAmmoEachWave: false,
+    },
+  },
+  flow: {
+    ...DESKTOP_HUMAN_BALANCE_BASELINE.flow,
+    intermissionDurationS: 0,
+    skipAvailableAfterS: null,
+    autoAdvance: false,
+    showRoundSummary: false,
+    freezeSimulationDuringIntermission: false,
+  },
 });
 
-/*
- * Historical legacy values intentionally do not remain as live profile
- * defaults. A future profile divergence must start from the baseline above,
- * override only approved fields, bump that profile's revision, and document
- * the reason in a code comment beside the override.
- */
-
-/** Deeply frozen profiles share one immutable baseline; no mutable runtime inheritance occurs. */
 export const GAMEPLAY_TUNINGS = deepFreeze({
   "mobile-human": MOBILE_HUMAN_GAMEPLAY_TUNING,
   "desktop-human": DESKTOP_HUMAN_GAMEPLAY_TUNING,

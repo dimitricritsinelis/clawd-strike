@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { GAMEPLAY_PROFILE_IDENTITIES, GAMEPLAY_BALANCE_SEASON } from "./gameplayProfile.js";
 import {
   calculateSharedChampionScore,
   getWaveEnemyCount,
   getWavesCleared,
   LEGACY_FIXED_WAVE_RULESET,
+  SHARED_CHAMPION_SCORE_RULESET,
   normalizeSharedChampionRunSummary,
   parseSharedChampionGetResponse,
   parseSharedChampionRunFinishResponse,
@@ -68,6 +70,52 @@ test("multi-kills cannot hit reinforcements that have yet to spawn", () => {
   const impossible = validateSharedChampionRunSummary({ ...summary, extraKills: 51 }, 10_000);
   assert.ok(!impossible.ok);
   assert.equal(impossible.reason, "extra-kills-out-of-range");
+});
+
+test("only continuous assault allows a bullet to span scoring brackets", () => {
+  const agent = GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"];
+  const oldAgent = { ...agent, balanceSeason: GAMEPLAY_BALANCE_SEASON };
+  // Headshot one Raider, then a second headshot plus nine secondary kills.
+  // Kill 11 earns seven points without needing a third bullet after a break.
+  const summary = {
+    survivalTimeS: 30, kills: 11, extraKills: 9, shotsHit: 2, shotsFired: 2,
+    headshots: 2, headshotsPerWave: [2, 0], accuracy: 100, finalScore: 67,
+  };
+  const validate = (input: typeof summary) => validateSharedChampionRunSummary(
+    input, 30_000, SHARED_CHAMPION_SCORE_RULESET, agent,
+  );
+  assert.equal(validate(summary).ok, true);
+  for (const identity of [oldAgent, GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]]) {
+    const result = validateSharedChampionRunSummary(summary, 30_000, SHARED_CHAMPION_SCORE_RULESET, identity);
+    assert.ok(!result.ok);
+    assert.equal(result.reason, "extra-kills-out-of-range");
+  }
+  for (const invalid of [
+    { ...summary, headshots: 3, headshotsPerWave: [3, 0], finalScore: 72 },
+    { ...summary, extraKills: 10, headshots: 0, headshotsPerWave: [0, 0], finalScore: 57 },
+  ]) {
+    const result = validate(invalid);
+    assert.ok(!result.ok);
+    assert.equal(result.reason, "extra-kills-out-of-range");
+  }
+  assert.equal(validate({ ...summary, headshotsPerWave: [0, 2], finalScore: 71 }).ok, false);
+  assert.equal(validate({ ...summary, finalScore: 100 }).ok, false);
+});
+
+test("the assault clock and token wall clock apply independently", () => {
+  const agent = GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"];
+  const summary = {
+    survivalTimeS: 120, kills: 2, shotsHit: 2, shotsFired: 2, accuracy: 100,
+    headshots: 1, headshotsPerWave: [1], finalScore: 15, deathCause: "unknown" as const,
+  };
+  const validate = (seconds: number, wallMs: number) => validateSharedChampionRunSummary(
+    { ...summary, survivalTimeS: seconds }, wallMs, SHARED_CHAMPION_SCORE_RULESET, agent,
+  );
+  assert.equal(validate(120, 120_000).ok, true);
+  assert.equal(validate(119.7, 120_000).ok, true);
+  assert.equal(validate(120, 114_000).ok, false);
+  assert.equal(validate(120.1, 180_000).ok, false);
+  assert.equal(validateSharedChampionRunSummary({ ...summary, survivalTimeS: 180 }, 180_000).ok, true);
 });
 
 test("stale reflected kills cannot substitute for player hits", () => {

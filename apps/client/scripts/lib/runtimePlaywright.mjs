@@ -1802,6 +1802,19 @@ export async function runAgentRoute(page, route, options = {}) {
   if (Array.isArray(route?.waypoints)) {
     return runWaypointRoute(page, route, options);
   }
+  return runSegmentRoute(page, route, options, (action, context) => evaluateRuntimeState(
+    page,
+    (nextAction) => {
+      window.agent_apply_action?.(nextAction);
+      return true;
+    },
+    action,
+    context,
+  ));
+}
+
+/** Keep human keyboard and agent routes on the same QA clock and movement checks. */
+export async function runSegmentRoute(page, route, options, applyAction) {
   const tickMs = options.tickMs ?? DEFAULT_ROUTE_TICK_MS;
   const stateOptions = {
     routeId: route.id,
@@ -1830,18 +1843,10 @@ export async function runAgentRoute(page, route, options = {}) {
     const tickCount = Math.max(1, Math.ceil(segment.durationMs / tickMs));
 
     for (let index = 0; index < tickCount; index += 1) {
-      await evaluateRuntimeState(
-        page,
-        (action) => {
-          window.agent_apply_action?.(action);
-          return true;
-        },
-        segment.action,
-        {
-          ...stateOptions,
-          operation: `route-action segment=${segmentIndex} tick=${index}`,
-        },
-      );
+      await applyAction(segment.action, {
+        ...stateOptions,
+        operation: `route-action segment=${segmentIndex} tick=${index}`,
+      });
 
       const advanced = await advanceRuntime(page, tickMs);
       usedAdvanceTime = usedAdvanceTime || advanced;

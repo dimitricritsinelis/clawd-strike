@@ -49,6 +49,14 @@ Accepted finishes include these values in the same insert as the score. Private 
 
 New human tokens last six hours from issue. Previously issued sessions retain their original expiry. Deploy the server and matching client together to keep profile validation in sync. A rejected finish with no stored summary cannot be reconstructed from the token.
 
+## Agent assault records
+
+The [profile registry](../apps/shared/gameplayProfile.ts) assigns desktop agents to `assault-120-v1`. This opens a fresh Agent board using the existing schema. Both Human boards and earlier Agent seasons keep their records. On rollout a previously issued token can still finish under its original rules and board. New starts require the current profile.
+
+The [score validator](../apps/shared/highScore.ts) and audit backfill use the season on the issued token. Assaults allow at most 120 seconds of active combat, including a valid finish at the clock limit. Competitive telemetry may cover less time if the start response arrived late. Clock finishes use `unknown` in the existing death-cause column. Filter stats by `profileId=desktop-agent` and `balanceSeason=assault-120-v1` to isolate this competition.
+
+The v5 scoring schedule remains based on kill count. In assault records, `headshotsPerWave`, `wavesCleared` and `waveReached` describe kill brackets independently of elapsed-time pressure stages. A multi-kill bullet can cross brackets during continuous play. The ten-live-enemy limit and single headshot per bullet still apply. Start another Agent season if future changes make the timed challenge incomparable.
+
 ## Desktop performance
 
 Filter runtime logs for `[play-performance]` on `/api/performance` and compare equal time windows by deployment. Count `ready` lines by `preparation`, `submit` and `fps` separately. For example, the share waiting at least 10 seconds after submitting is the sum of the three largest `submit` buckets divided by all `ready` lines. Count `failed` lines by `stage`. A retry can succeed on the same page, so these counts can overlap.

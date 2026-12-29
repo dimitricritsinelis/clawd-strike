@@ -1,5 +1,6 @@
 import type { LoadingScreenInitialNameEntry, LoadingScreenMode, RuntimeLaunchSelection } from "./types";
 import { prepareNameplate } from "./assets";
+import { createAgentPrompt } from "./agentPrompt";
 import { isMobileDevice } from "../runtime/input/MobileDetect";
 import {
   clampPlayerNameInput,
@@ -41,7 +42,6 @@ export type LoadingScreenUI = {
   };
 };
 
-const SKILLS_MD_PLACEHOLDER_URL = "/skills.md";
 const AGENT_NAME_STORAGE_KEY = "clawd-strike:last-agent-name";
 const NAME_INPUT_DEFAULT_PLACEHOLDER = "Enter your name";
 const MENU_ART_FAILURE_BANNER = "Menu art unavailable";
@@ -166,7 +166,11 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   const singlePlayerBtn = getRequiredEl<HTMLButtonElement>("#single-player-btn");
   const multiPlayerBtn = getRequiredEl<HTMLButtonElement>("#multi-player-btn");
   const infoBtn = getRequiredEl<HTMLButtonElement>("#info-btn");
-  const skillsMdBtn = getRequiredEl<HTMLButtonElement>("#skills-md-btn");
+  const copyAgentPromptBtn = getRequiredEl<HTMLButtonElement>("#copy-agent-prompt");
+  const agentHelp = getRequiredEl<HTMLElement>("#agent-help");
+  const defaultAgentHelp = agentHelp.textContent;
+  const promptDialog = getRequiredEl<HTMLDialogElement>("#agent-prompt-dialog");
+  const promptField = getRequiredEl<HTMLTextAreaElement>("#agent-prompt-dialog textarea");
   const enterAgentModeBtn = getRequiredEl<HTMLButtonElement>("#enter-agent-mode-btn");
   const infoScreen = getRequiredEl<HTMLDivElement>("#info-screen");
   const infoClose = getRequiredEl<HTMLButtonElement>("#info-close");
@@ -266,9 +270,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   function prepareMainMenuSurface(): Promise<boolean> {
     if (mainMenuSurfacePromise) return mainMenuSurfacePromise;
 
-    // A restored lobby may still contain images from a previous submenu.
-    const overlayImages = hydrateDeferredSources(loadingScreenOverlay)
-      .filter(image => !image.closest('[data-action-set="agent"]'));
+    const overlayImages = hydrateDeferredSources(loadingScreenOverlay);
     mainMenuSurfacePromise = waitForHydratedImages(overlayImages);
     return mainMenuSurfacePromise;
   }
@@ -290,18 +292,6 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       return ready;
     });
     return nameEntrySurfacePromise;
-  }
-
-  // Secondary art belongs to its own screen. Keep it out of the first
-  // paint gate and leave text controls usable even if that art fails.
-  function prepareAgentButtons() {
-    for (const template of start.querySelectorAll<HTMLTemplateElement>('[data-action-set="agent"] template')) {
-      const container = template.parentElement!;
-      const img = template.content.querySelector("img")!;
-      img.addEventListener("load", () => container.classList.add("has-art"), { once: true });
-      template.replaceWith(template.content);
-      hydrateDeferredSources(container);
-    }
   }
 
   function prepareInfoSurface() {
@@ -327,7 +317,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   }
 
   function allowNativeSelection(target: EventTarget | null): boolean {
-    return targetIsWithinInput(target, playerNameInput);
+    return target === promptField || targetIsWithinInput(target, playerNameInput);
   }
 
   function onStartPointerDown(event: PointerEvent) {
@@ -442,8 +432,9 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     cancelPendingSurfaceReveal();
     const open = start.dataset.infoVisible !== "true";
     if (open) {
+      infoScreen.dataset.assault = String(pendingMode === "agent" || start.dataset.agentSubmenu === "true");
       infoOpener = pendingMode ? playerNameInput
-        : start.dataset.agentSubmenu === "true" ? enterAgentModeBtn : singlePlayerBtn;
+        : start.dataset.agentSubmenu === "true" ? copyAgentPromptBtn : singlePlayerBtn;
       prepareInfoSurface();
     }
     start.dataset.infoVisible = String(open);
@@ -494,14 +485,14 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       return;
     }
     callbacks.onPreviewMode("agent");
-    prepareAgentButtons();
+    agentHelp.textContent = defaultAgentHelp;
     cancelPendingSurfaceReveal();
     pendingMode = null;
     playerNameInput.placeholder = NAME_INPUT_DEFAULT_PLACEHOLDER;
     setNameInputValidationState("valid");
     start.dataset.nameEntryVisible = "false";
     start.dataset.agentSubmenu = "true";
-    skillsMdBtn.focus({ preventScroll: true });
+    copyAgentPromptBtn.focus({ preventScroll: true });
   }
 
   function onNameInputKeyDown(event: KeyboardEvent) {
@@ -526,10 +517,24 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     syncNameInputValidationState();
   }
 
-  function onOpenSkillsMd() {
+  async function onCopyAgentPrompt() {
     if (disposed) return;
-    showBanner("Opening skills.md");
-    window.open(SKILLS_MD_PLACEHOLDER_URL, "_blank", "noopener,noreferrer");
+    const prompt = createAgentPrompt();
+    const token = surfaceRequestToken;
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      // Clipboard access may be denied or unavailable on ordinary HTTP hosts.
+      if (disposed || token !== surfaceRequestToken) return;
+      agentHelp.textContent = defaultAgentHelp;
+      promptField.value = prompt;
+      promptDialog.showModal();
+      promptField.select();
+      promptField.scrollTop = 0;
+      return;
+    }
+    if (disposed || token !== surfaceRequestToken) return;
+    agentHelp.textContent = "Copied. Paste into Codex or Claude Code to start.";
   }
 
   function onEnterAgentMode() {
@@ -543,9 +548,10 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   }
 
   function onGlobalKeyDown(event: KeyboardEvent) {
-    if (disposed || start.dataset.transitioning === "true" || event.key !== "Escape") return;
+    if (disposed || promptDialog.open || start.dataset.transitioning === "true" || event.key !== "Escape") return;
     event.preventDefault();
     if (start.dataset.infoVisible === "true") toggleInfoScreen();
+    else if (start.dataset.agentSubmenu === "true") onBack();
     else hideNameEntry();
   }
 
@@ -561,7 +567,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   back.addEventListener("click", onBack);
   singlePlayerBtn.addEventListener("click", onSelectHuman);
   multiPlayerBtn.addEventListener("click", onSelectAgent);
-  skillsMdBtn.addEventListener("click", onOpenSkillsMd);
+  copyAgentPromptBtn.addEventListener("click", onCopyAgentPrompt);
   enterAgentModeBtn.addEventListener("click", onEnterAgentMode);
   playerNameInput.addEventListener("input", onNameInput);
   playerNameInput.addEventListener("keydown", onNameInputKeyDown);
@@ -616,6 +622,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     dispose() {
       if (disposed) return;
       disposed = true;
+      promptDialog.close();
       clearBannerTimer();
 
       start.removeEventListener("pointerdown", onStartPointerDown);
@@ -630,7 +637,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       back.removeEventListener("click", onBack);
       singlePlayerBtn.removeEventListener("click", onSelectHuman);
       multiPlayerBtn.removeEventListener("click", onSelectAgent);
-      skillsMdBtn.removeEventListener("click", onOpenSkillsMd);
+      copyAgentPromptBtn.removeEventListener("click", onCopyAgentPrompt);
       enterAgentModeBtn.removeEventListener("click", onEnterAgentMode);
       enterGameBtn.removeEventListener("click", submitPendingModeSelection);
       playerNameInput.removeEventListener("input", onNameInput);

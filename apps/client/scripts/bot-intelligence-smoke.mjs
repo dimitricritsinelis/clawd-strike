@@ -9,15 +9,15 @@ import {
   captureRuntimeSnapshot,
   DEFAULT_RUNTIME_READY_TIMEOUT_MS,
   ensureDir,
-  gotoAgentRuntime,
   launchBrowser,
   parseBaseUrl,
   parseBooleanEnv,
   readRuntimeState,
-  runAgentRoute,
+  runSegmentRoute,
   SHIP_QA_SEARCH_PARAMS,
   startTracing,
   stopTracing,
+  waitForRuntimeReady,
   writeJson,
 } from "./lib/runtimePlaywright.mjs";
 
@@ -25,7 +25,7 @@ const { getGameplayTuning } = await tsImport(
   "../src/runtime/tuning/gameplayTuning.ts",
   import.meta.url,
 );
-const GAMEPLAY_TUNING = getGameplayTuning("desktop-agent");
+const GAMEPLAY_TUNING = getGameplayTuning("desktop-human");
 const { DIRECTIVE_PLAN_INTERVAL_S } = await tsImport("../src/runtime/enemies/EnemyManager.ts", import.meta.url);
 
 function resolveExpectedTier(waveNumber, elapsedS = 0) {
@@ -54,6 +54,8 @@ const SEARCH_START_S = WAVE_ONE_PRESSURE.searchStartS;
 // plus one simulation frame before demanding every bot has its search task.
 const SEARCH_TASK_READY_S = SEARCH_START_S + DIRECTIVE_PLAN_INTERVAL_S + 1 / 60;
 const FULL_PRESSURE_S = WAVE_ONE_PRESSURE.fullPressureS;
+// The scouts leave first. Five outer patrols start between 0.5 and 1.5s.
+const SCOUT_ONLY_S = 0.4;
 const PRE_SEARCH_S = Math.min(15, SEARCH_START_S / 2);
 const SWEEP_PRESSURE_S = SEARCH_START_S + ((FULL_PRESSURE_S - SEARCH_START_S) * 2 / 3);
 const POST_FULL_PRESSURE_S = FULL_PRESSURE_S + 15;
@@ -540,15 +542,41 @@ async function enforceHiddenPlayerPose(page, options = {}) {
     if (suppressIntel > 0) {
       window.__debug_suppress_bot_intel_ms?.(suppressIntel);
     }
-    window.agent_apply_action?.({
-      moveX: 0,
-      moveZ: 0,
-      lookYawDelta: 0,
-      lookPitchDelta: 0,
-      fire: false,
-      crouch: true,
-    });
   }, { pose: HIDDEN_PLAYER_POSE, suppressIntel: suppressIntelMs });
+  await page.keyboard.down("ShiftLeft");
+}
+
+// These scenarios exercise discrete Human waves. Agent Mode has a continuous
+// assault and its own opening routes, pressure schedule and reinforcement rules.
+async function openWaveRuntime(page, name, unlimitedHealth = false) {
+  const url = buildRuntimeUrl(BASE_URL, {
+    mapId: MAP_ID,
+    autostart: "human",
+    agentName: name,
+    spawn: "A",
+    extraSearchParams: { ...SHIP_QA_SEARCH_PARAMS, unlimitedHealth: unlimitedHealth ? 1 : null, debug: 1 },
+  });
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  const state = await waitForRuntimeReady(page, { routeId: name });
+  if (state.profile?.profileId !== GAMEPLAY_TUNING.identity.profileId) fail(`Wrong profile for ${name}: ${state.profile?.profileId}`);
+  // Engage the desktop controls without firing or alerting the opening squad.
+  await page.getByTestId("game-canvas").click({ button: "right" });
+}
+
+async function runHiddenRoute(page) {
+  // Like held agent axes, a movement key persists across subsequent segments.
+  const held = new Set();
+  try {
+    return await runSegmentRoute(page, HIDDEN_PLAYER_ROUTE, { tickMs: 100 }, async action => {
+      const key = action.moveX === 1 ? "KeyD" : "KeyW";
+      if (!held.has(key)) {
+        await page.keyboard.down(key);
+        held.add(key);
+      }
+    });
+  } finally {
+    for (const key of held) await page.keyboard.up(key);
+  }
 }
 
 const outputDir = path.resolve(process.cwd(), `../../artifacts/playwright/completion-gate/bot-intelligence/${timestampId()}`);
@@ -594,21 +622,9 @@ try {
   tracing = true;
   // Bot behavior uses the existing deterministic QA clock. Rendering and
   // screenshot latency must not advance AI between timed checkpoints.
-  const url = buildRuntimeUrl(BASE_URL, {
-    mapId: MAP_ID,
-    autostart: "human",
-    spawn: "A",
-    extraSearchParams: {
-      ...SHIP_QA_SEARCH_PARAMS,
-      unlimitedHealth: 1,
-      debug: 1,
-    },
-  });
+  await openWaveRuntime(page, "BotSmoke", true);
 
-  await page.goto(url, { waitUntil: "domcontentloaded" });
-  await waitForRuntimeState(page);
-
-  const checkpointTargets = [0, PRE_SEARCH_S, SEARCH_START_S, SWEEP_PRESSURE_S, FULL_PRESSURE_S];
+  const checkpointTargets = [0, SCOUT_ONLY_S, PRE_SEARCH_S, SEARCH_START_S, SWEEP_PRESSURE_S, FULL_PRESSURE_S];
   const checkpoints = checkpointTargets.map((targetS) => ({
     id: checkpointId(targetS),
     targetS,
@@ -626,18 +642,7 @@ try {
   }
 
   consoleRecorder.clear();
-  const longSightUrl = buildRuntimeUrl(BASE_URL, {
-    mapId: MAP_ID,
-    autostart: "human",
-    spawn: "A",
-    extraSearchParams: {
-      ...SHIP_QA_SEARCH_PARAMS,
-      unlimitedHealth: 1,
-      debug: 1,
-    },
-  });
-  await page.goto(longSightUrl, { waitUntil: "domcontentloaded" });
-  await waitForRuntimeState(page);
+  await openWaveRuntime(page, "LongSight", true);
   await advanceRuntime(page, 4_000);
   summary.longSightline = await captureCheckpoint(page, outputDir, consoleRecorder, "long-sightline");
   summary.longSightline.id = "spawn-a-long-los";
@@ -647,16 +652,7 @@ try {
   await page.close();
   page = await context.newPage();
   consoleRecorder = attachConsoleRecorder(page);
-  await gotoAgentRuntime(page, {
-    baseUrl: BASE_URL,
-    mapId: MAP_ID,
-    agentName: "ZeroContact",
-    spawn: "A",
-    extraSearchParams: {
-      ...SHIP_QA_SEARCH_PARAMS,
-      debug: 1,
-    },
-  });
+  await openWaveRuntime(page, "ZeroContact");
   const zeroContactOutputDir = path.join(outputDir, "zero-contact");
   await enforceHiddenPlayerPose(page, { suppressIntelMs: 55_000 });
   summary.zeroContact.checkpoints.push(await captureCheckpoint(page, zeroContactOutputDir, consoleRecorder, "post-teleport"));
@@ -692,18 +688,9 @@ try {
   summary.zeroContact.deathAtS = zeroContactDeathAtS;
 
   consoleRecorder.clear();
-  await gotoAgentRuntime(page, {
-    baseUrl: BASE_URL,
-    mapId: MAP_ID,
-    agentName: "BotSmoke",
-    spawn: "A",
-    extraSearchParams: {
-      ...SHIP_QA_SEARCH_PARAMS,
-      debug: 1,
-    },
-  });
+  await openWaveRuntime(page, "BotSmoke");
   const hiddenOutputDir = path.join(outputDir, "hidden-search");
-  const hiddenRoute = await runAgentRoute(page, HIDDEN_PLAYER_ROUTE, { tickMs: 100 });
+  const hiddenRoute = await runHiddenRoute(page);
   await enforceHiddenPlayerPose(page);
   summary.hiddenSearch.route = hiddenRoute;
   consoleRecorder.clear();
@@ -730,17 +717,7 @@ try {
   summary.hiddenSearch.deathAtS = hiddenDeathAtS;
 
   consoleRecorder.clear();
-  await gotoAgentRuntime(page, {
-    baseUrl: BASE_URL,
-    mapId: MAP_ID,
-    agentName: "TerraceCombat",
-    spawn: "A",
-    extraSearchParams: {
-      ...SHIP_QA_SEARCH_PARAMS,
-      unlimitedHealth: 1,
-      debug: 1,
-    },
-  });
+  await openWaveRuntime(page, "TerraceCombat", true);
   await page.evaluate((pose) => window.__debug_set_player_pose?.(pose), TERRACE_PLAYER_POSE);
   const terraceOutputDir = path.join(outputDir, "terrace-combat");
   summary.terraceCombat.checkpoints.push(await captureCheckpoint(page, terraceOutputDir, consoleRecorder, "terrace-t0"));
@@ -755,18 +732,8 @@ try {
   await page.close();
   page = await context.newPage();
   consoleRecorder = attachConsoleRecorder(page);
-  await gotoAgentRuntime(page, {
-    baseUrl: BASE_URL,
-    mapId: MAP_ID,
-    agentName: "RespawnCheck",
-    spawn: "A",
-    extraSearchParams: {
-      ...SHIP_QA_SEARCH_PARAMS,
-      unlimitedHealth: 1,
-      debug: 1,
-    },
-  });
-  summary.respawnScenario.route = await runAgentRoute(page, HIDDEN_PLAYER_ROUTE, { tickMs: 100 });
+  await openWaveRuntime(page, "RespawnCheck", true);
+  summary.respawnScenario.route = await runHiddenRoute(page);
   const respawnRouteState = await readRuntimeState(page);
   if (!respawnRouteState?.gameplay?.alive) {
     fail("Adaptive respawn route died before wave clear");
@@ -798,6 +765,7 @@ try {
   const zeroContactCheckpointMap = new Map(summary.zeroContact.checkpoints.map((checkpoint) => [checkpoint.id, checkpoint.state]));
   const hiddenCheckpointMap = new Map(summary.hiddenSearch.checkpoints.map((checkpoint) => [checkpoint.id, checkpoint.state]));
   const t0 = checkpointMap.get(checkpointId(0));
+  const scouts = checkpointMap.get(checkpointId(SCOUT_ONLY_S));
   const preSearch = checkpointMap.get(checkpointId(PRE_SEARCH_S));
   const searchStart = checkpointMap.get(checkpointId(SEARCH_START_S));
   const pressureSweep = checkpointMap.get(checkpointId(SWEEP_PRESSURE_S));
@@ -812,7 +780,7 @@ try {
   const hiddenEnd = hiddenCheckpointMap.get(checkpointId(POST_FULL_PRESSURE_S));
   const respawnState = summary.respawnScenario.checkpoint?.state ?? null;
   const respawnTelemetry = respawnState?.bots?.lastSpawn ?? null;
-  if (!t0 || !preSearch || !searchStart || !pressureSweep || !fullPressure || !zeroContactPostTeleport || !zeroContactPreSearch || !zeroContactSearchStart || !zeroContactEnd || !hiddenPostRoute || !hiddenSearchStart || !hiddenSweep || !hiddenEnd || !respawnState || !respawnTelemetry) {
+  if (!t0 || !scouts || !preSearch || !searchStart || !pressureSweep || !fullPressure || !zeroContactPostTeleport || !zeroContactPreSearch || !zeroContactSearchStart || !zeroContactEnd || !hiddenPostRoute || !hiddenSearchStart || !hiddenSweep || !hiddenEnd || !respawnState || !respawnTelemetry) {
     fail("Missing one or more checkpoint states");
   }
   const initialTelemetry = t0.bots.lastSpawn ?? null;
@@ -820,7 +788,12 @@ try {
   const settledAtSweep = countSettledEnemies(pressureSweep);
   const stableAimAtSweep = countStableAimEnemies(pressureSweep);
   const respawnMinDistance = minimumDistanceToPlayer(respawnState);
-  const activeStates = [t0, preSearch, searchStart, pressureSweep, fullPressure];
+  const patrolDestinations = (state) => state.bots.enemies
+    .filter(enemy => enemy.debugReason === "opening patrol")
+    .map(enemy => enemy.targetNodeId).sort();
+  const scoutRoutes = ["edge:FOUNTAIN_COURT->LINK_EAST_MID", "edge:FOUNTAIN_COURT->LINK_WEST_MID"];
+  const patrolRoutes = [...scoutRoutes, "zone:BATH_COURT", "zone:DYERS_DOGLEG", "zone:INDIGO_YARD", "zone:LOOM_HALL", "zone:PALM_COURT"];
+  const activeStates = [t0, scouts, preSearch, searchStart, pressureSweep, fullPressure];
   const persistentStuckIds = findPersistentlyStuckEnemies([preSearch, searchStart, pressureSweep, fullPressure]);
   const terraceStates = summary.terraceCombat.checkpoints.map((checkpoint) => checkpoint.state);
 
@@ -903,11 +876,19 @@ try {
       detail: `counts=${activeStates.map((state) => state.bots.preventedFriendlyFireCount).join("/")}`,
     },
     {
-      label: "tier-zero bots avoid a premature pre-search collapse",
-      passed:
-        preSearch.bots.searchPhase === "caution"
-        && countMovedEnemies(t0, preSearch, 0.75) <= 4,
-      detail: `phase=${preSearch.bots.searchPhase} moved=${countMovedEnemies(t0, preSearch, 0.75)} elapsed=${PRE_SEARCH_S}`,
+      label: "only the two opposing scouts take opening routes before the outer patrols leave",
+      passed: scouts.bots.searchPhase === "caution"
+        && countMovedEnemies(t0, scouts, 0.75) <= 4
+        && patrolDestinations(scouts).join() === scoutRoutes.join(),
+      detail: `routes=${patrolDestinations(scouts)} moved=${countMovedEnemies(t0, scouts, 0.75)} elapsed=${SCOUT_ONLY_S}`,
+    },
+    {
+      label: "the opening patrols follow authored routes without a premature search or collapse",
+      passed: preSearch.bots.searchPhase === "caution"
+        && preSearch.bots.squadTasks.length === 0
+        && preSearch.bots.lastSeenPlayer === null && preSearch.bots.lastHeardPlayer === null
+        && patrolDestinations(preSearch).join() === patrolRoutes.join(),
+      detail: `phase=${preSearch.bots.searchPhase} routes=${patrolDestinations(preSearch)} elapsed=${PRE_SEARCH_S}`,
     },
     {
       label: "active-wave checkpoints avoid bot overlap",

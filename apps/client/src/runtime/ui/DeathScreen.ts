@@ -11,6 +11,8 @@ export type DeathScreenSummary = {
   playerName: string;
   finalScore: number;
   waveReached?: number;
+  stage?: number;
+  survived?: boolean;
   wavesCleared?: number;
   kills?: number;
   headshots?: number;
@@ -174,12 +176,17 @@ export class DeathScreen {
     this.countdownEl.textContent = this.autoRespawnS === null
       ? ""
       : String(Math.ceil(this.autoRespawnS));
+    const survived = summary?.survived === true;
+    this.youDiedEl.textContent = survived ? "TIME'S UP" : "YOU DIED";
+    this.youDiedEl.style.color = survived ? "#ffda80" : "#cc2222";
+    this.youDiedEl.style.textShadow = survived ? "0 0 34px #ffbc4066" : "0 0 40px rgba(200, 0, 0, 0.6), 0 0 80px rgba(160, 0, 0, 0.3)";
     this.subtitleEl.textContent = summary?.playerName
-      ? `${summary.playerName.toUpperCase()} ELIMINATED`
+      ? `${summary.playerName.toUpperCase()} ${survived ? "SURVIVED THE ASSAULT" : "ELIMINATED"}`
       : "Run ended";
     const finalScore = normalizeScore(summary?.finalScore ?? 0);
     this.finalScoreEl.textContent = `Final Score ${this.formatScore(finalScore)}`;
     const statParts: string[] = [];
+    if (summary?.stage) statParts.push(`Stage ${summary.stage}`);
     if (typeof summary?.waveReached === "number") statParts.push(`Wave ${Math.max(1, Math.floor(summary.waveReached))}`);
     if (typeof summary?.wavesCleared === "number") statParts.push(`${Math.max(0, Math.floor(summary.wavesCleared))} cleared`);
     if (typeof summary?.kills === "number") statParts.push(`${Math.max(0, Math.floor(summary.kills))} kills`);
@@ -216,6 +223,10 @@ export class DeathScreen {
 
   isVisible(): boolean {
     return this.visible;
+  }
+
+  isSettled(): boolean {
+    return this.visible && this.autoRespawnS === null && this.fadeTimerS >= FADE_IN_S;
   }
 
   dispose(): void {

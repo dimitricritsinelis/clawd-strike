@@ -8,7 +8,7 @@ const V_TOP = 52;
 const V_BOTTOM = 18;
 const V_HALF_WIDTH = 28;
 
-function drawLabel(name?: string): CanvasTexture {
+function drawLabel(name?: string, calling = false): CanvasTexture {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   if (ctx) {
@@ -29,7 +29,7 @@ function drawLabel(name?: string): CanvasTexture {
       ctx.shadowBlur = 7;
       ctx.strokeText(name, x, 58);
       ctx.shadowColor = "transparent";
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = calling ? "#ffe269" : "#ffffff";
       ctx.fillText(name, x, 58);
     }
 
@@ -45,7 +45,7 @@ function drawLabel(name?: string): CanvasTexture {
     ctx.lineWidth = 4;
     ctx.strokeStyle = "rgba(35,22,19,0.8)";
     ctx.stroke();
-    ctx.fillStyle = "#ff4237";
+    ctx.fillStyle = calling ? "#ffdc4a" : "#ff4237";
     ctx.fill();
   }
   const map = new CanvasTexture(canvas);
@@ -59,6 +59,9 @@ export type OverlapsHud = (x: number, y: number, halfWidth: number, halfHeight: 
 export class EnemyNameplate extends Sprite {
   private full: CanvasTexture;
   private readonly marker = drawLabel();
+  private callLabel?: CanvasTexture;
+  private callMarker?: CanvasTexture;
+  private calling = false;
   private x = 0;
   private crownX = 0;
   private crownY = 0;
@@ -78,10 +81,26 @@ export class EnemyNameplate extends Sprite {
   }
 
   get nameVisible(): boolean {
-    return this.visible && this.material.map === this.full;
+    return this.visible && this.material.map === (this.calling ? this.callLabel : this.full);
+  }
+
+  // Only a visible witness may advertise the call. The marker remains gold
+  // when the overlap pass suppresses the text. Reuse the same sprite.
+  setCallingBackup(calling: boolean): void {
+    if (this.calling === calling) return;
+    this.calling = calling;
+    if (calling) {
+      this.callLabel ??= drawLabel("RADIO", true);
+      this.callMarker ??= drawLabel(undefined, true);
+    }
+    // Called between projection and collision layout.
+    const width = (calling ? this.callLabel! : this.full).image.width;
+    this.scale.x = this.scale.y * width / HEIGHT;
+    this.halfWidth = width * this.px / 2;
   }
 
   rename(name: string): void {
+    this.calling = false;
     const previous = this.full;
     this.full = drawLabel(name);
     this.material.map = this.full;
@@ -92,6 +111,8 @@ export class EnemyNameplate extends Sprite {
   disposeTextures(): void {
     this.full.dispose();
     this.marker.dispose();
+    this.callLabel?.dispose();
+    this.callMarker?.dispose();
   }
 
   // Project every living head before resolving collisions, in CSS pixels.
@@ -112,7 +133,7 @@ export class EnemyNameplate extends Sprite {
     const em = Math.max(11, screenScale * Math.min(24, 12 + 36 / depth));
     const unitsPerPx = 2 * depth / (height * camera.projectionMatrix.elements[5]);
     this.px = em / EM;
-    this.halfWidth = this.full.image.width * this.px / 2;
+    this.halfWidth = (this.calling ? this.callLabel! : this.full).image.width * this.px / 2;
     this.height = HEIGHT * this.px;
     this.crownX = (point.x + 1) * width / 2;
     this.crownY = (1 - point.y) * height / 2;
@@ -139,7 +160,7 @@ export class EnemyNameplate extends Sprite {
     }
 
     this.visible = true;
-    this.material.map = named ? this.full : this.marker;
+    this.material.map = this.calling ? (named ? this.callLabel! : this.callMarker!) : (named ? this.full : this.marker);
     if (named) {
       this.center.x = 0.5;
       return;

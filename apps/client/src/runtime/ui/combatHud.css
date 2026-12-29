@@ -232,6 +232,81 @@
 .hud-score.scored .hud-counts span:first-child,
 .hud-score.headshot .hud-counts span:last-child { color: var(--hud-gold); }
 .hud-score.scored .hud-points span { color: white; }
+
+/* Agent spectators get a short caption in the space between health and ammo. */
+.hud-agent-progress:not([hidden]) {
+  left: 50%;
+  bottom: clamp(14px, 2.4vw, 23px);
+  translate: -50% 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1em;
+  width: min(620px, 46vw);
+  padding: .48em 1em;
+  text-align: center;
+  font-size: clamp(14px, 1.25vw, 19px);
+  line-height: 1.2;
+  font-weight: 680;
+  background: linear-gradient(90deg, transparent, #100e11de 12% 88%, transparent);
+  filter: none;
+  text-shadow: 0 1px 3px #0c0b0b, 0 0 4px #0c0b0b;
+}
+.hud-agent-progress > div { min-width: 0; }
+.hud-agent-progress > div > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-progress-details {
+  margin-bottom: .32em;
+  font-size: max(11px, .7em);
+  font-weight: 720;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.hud-agent-progress strong { color: var(--hud-gold); }
+.hud-agent-progress[data-role="trial"] strong { color: #88f5c1; }
+.agent-progress-details span:not(:empty)::before { content: "·"; padding: 0 .65em; color: #e1d8cc; }
+.hud-agent-progress button {
+  pointer-events: auto;
+  cursor: pointer;
+  font: 680 clamp(12px, 1vw, 15px)/1 var(--hud-font);
+  width: 10em;
+  min-height: 2.6em;
+  flex-shrink: 0;
+  color: #fff0cf;
+  background: #101616eb;
+  border: 1px solid #ffcd7399;
+  border-radius: 4px;
+}
+.hud-agent-progress button:hover { border-color: #ffcd73; }
+.hud-agent-progress button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.hud-agent-progress button[aria-pressed="true"] { background: #88f5c1; color: #0e2827; border-color: #88f5c1; }
+.agent-coach-tip { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+@media (max-width: 1000px) {
+  #runtime-root:has(> .hud-agent-progress:not([hidden])) .hud-ammo.reloading::before {
+    top: auto;
+    bottom: 105%;
+    right: 0;
+  }
+}
+@media (max-width: 900px) {
+  .agent-progress-details span:last-child { display: none; }
+}
+@media (max-width: 790px) {
+  .hud-agent-progress:not([hidden]) {
+    flex-direction: column;
+    gap: 5px;
+    padding: 0;
+    bottom: 10px;
+    width: clamp(176px, 100% - 410px, 320px);
+  }
+  .hud-agent-progress > div { max-width: 100%; }
+}
+@media (max-width: 600px) and (min-height: 450px) {
+  .hud-agent-progress:not([hidden]) { width: min(78%, 320px); bottom: 75px; }
+}
 /* Keep status clear of the existing touch controls and notch. */
 .hud-touch { --hud-top: calc(9px + env(safe-area-inset-top, 0px)); transition: opacity .3s ease; }
 .hud-touch:is(.hud-health, .hud-ammo) {
@@ -531,4 +606,34 @@
   width: 62%;
   opacity: var(--slow, 0);
   transform: var(--drift);
+}
+
+/* Assault callouts share the stage stack so they never hide the reticle. */
+.hud-agent-sound {
+  justify-self: start;
+  pointer-events: auto;
+  padding: .45em .65em;
+  border: 1px solid #ffdc9580;
+  background: #180f09bb;
+  color: #fff1d2;
+  border-radius: 4px;
+  font: 650 clamp(12px, .95vw, 15px)/1.1 var(--hud-font);
+  cursor: pointer;
+}
+.hud-agent-sound:hover, .hud-agent-sound:focus-visible { border-color: #ffdc95; }
+.hud-radio {
+  margin-top: .25em;
+  padding: .42em .7em;
+  background: #241707da;
+  font-size: .94em;
+  color: #ffdf6b;
+  border-left: .22em solid currentColor;
+}
+.hud-radio[data-state="interrupted"] { color: #8bf6c2; }
+.hud-radio[data-state="completed"] { color: #ffab7f; }
+.hud-radio-meter {
+  margin-top: -.35em;
+  height: 3px;
+  background: #ffdf6b;
+  transform-origin: left;
 }

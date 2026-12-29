@@ -800,6 +800,47 @@ test("revisions share a champion but keep strict run identity and season boundar
   assert.equal((await response.json() as { reason: string }).reason, "profile-identity-mismatch");
 });
 
+test("timed agent records stay separate from wave runs, including finishes during rollout", async () => {
+  const current = GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"];
+  const previous = {
+    ...current, tuningRevision: "desktop-agent-baseline-9083f7b44dfa-r17", balanceSeason: "preseason-2026-08",
+  };
+  const store = createInMemorySharedChampionStore();
+  const finish = (identity: GameplayProfileIdentity, runId: string, summary: unknown) =>
+    handleSharedChampionRunFinishRequest(createRunFinishRequest({ identity, summary }), {
+      ...store,
+      async consumeRunToken() {
+        return {
+          status: "consumed", record: createRunTokenRecord({
+            identity, runId, playerName: "Scout", controlMode: "agent", claimedAt: "2026-03-08T00:05:00.000Z",
+          }),
+        };
+      },
+    });
+
+  const waves = { ...createValidRunFinishSummary(), survivalTimeS: 280 };
+  assert.equal((await finish(previous, "previous", waves)).status, 200);
+  assert.equal((await store.getChampion(previous))?.score, 5);
+  assert.equal(await store.getChampion(current), null);
+
+  const overTime = await finish(current, "too-long", { ...waves, survivalTimeS: 120.1 });
+  assert.equal(overTime.status, 422);
+  assert.deepEqual(await overTime.json(), {
+    accepted: false, updated: false, champion: null, reason: "survival-time-out-of-range",
+  });
+  assert.equal(await store.getChampion(current), null);
+
+  const assault = {
+    survivalTimeS: 120, kills: 11, headshots: 2, headshotsPerWave: [2, 0],
+    shotsHit: 2, shotsFired: 2, extraKills: 9, accuracy: 100, finalScore: 67, deathCause: "unknown",
+  };
+  assert.equal((await finish(current, "survived", assault)).status, 200);
+  assert.equal((await store.getChampion(current))?.score, 67);
+  assert.equal((await store.getChampion(previous))?.score, 5);
+  assert.equal((await finish(previous, "cross-wave", assault)).status, 422);
+  assert.equal(await store.getChampion(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]), null);
+});
+
 test("previous rules and mixed board keys cannot submit to a current board", async () => {
   const identity = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
   const token = createRunTokenRecord({
@@ -871,6 +912,43 @@ test("accepted audits retain their original rules, board, revision, score and wa
     rows.slice(0, 3));
   assert.deepEqual(plan.inserts.map(r => [r.score, r.wavesCleared, r.waveReached]),
     [[221, 3, 4], [221, 3, 4], [219, 2, 3]]);
+  assert.ok(plan.inserts.every(r => r.buffUsage === null && r.extraKills === null));
+});
+
+test("audit backfill checks assault time and multi-kills against the issued season", () => {
+  const current = GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"];
+  const previous = {
+    ...current, tuningRevision: "desktop-agent-baseline-9083f7b44dfa-r17", balanceSeason: "preseason-2026-08",
+  };
+  const start = new Date("2026-03-08T00:00:00.000Z");
+  const finish = new Date(start.getTime() + 300_000);
+  const assault = {
+    survivalTimeS: 120, kills: 11, headshots: 2, headshotsPerWave: [2, 0],
+    shotsHit: 2, shotsFired: 2, extraKills: 9, accuracy: 100, finalScore: 67, deathCause: "unknown",
+  };
+  const waves = { ...createValidRunFinishSummary(), survivalTimeS: 280 };
+  const rows = [
+    ["waves", previous, waves], ["assault", current, assault],
+    ["too-long", current, waves], ["cross-wave", previous, assault],
+  ] as const;
+  const report = planSharedChampionAcceptedRunBackfill({
+    acceptedAudits: rows.map(([run_id, , summary]) => ({
+      id: run_id, run_id, created_at: finish, payload: { wallElapsedMs: 300_000, summary },
+    })),
+    runTokensByRunId: new Map(rows.map(([run_id, identity]) => [run_id, {
+      run_id, ruleset: SHARED_CHAMPION_SCORE_RULESET, board_key: deriveSharedChampionBoardKey(identity),
+      tuning_revision: identity.tuningRevision, profile_id: identity.profileId, balance_season: identity.balanceSeason,
+      issued_at: start, claimed_at: finish, expires_at: new Date(start.getTime() + 1_800_000),
+      player_name: "Scout", control_mode: "agent", map_id: "bazaar-map",
+      claim_ip_fingerprint: null, claim_user_agent_fingerprint: null,
+      created_ip_fingerprint: null, created_user_agent_fingerprint: null,
+    }])),
+    existingRunIds: new Set(),
+  });
+  assert.deepEqual(report.inserts.map(run => [run.runId, run.score, run.balanceSeason]), [
+    ["waves", 5, previous.balanceSeason], ["assault", 67, current.balanceSeason],
+  ]);
+  assert.deepEqual(report.malformedRunIds, ["too-long", "cross-wave"]);
 });
 
 test("run finish consumes but cannot switch a token to another profile board", async () => {

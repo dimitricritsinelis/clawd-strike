@@ -152,7 +152,7 @@ export class BuffTextHud {
         entry.bar.style.setProperty("--refill", (entry.shine / .4).toFixed(2));
       }
       if (type === "god_mode") entry.el.classList.toggle("ending", buff.remainingS <= 1);
-      // Agent mode can still extend a timer past its original duration.
+      // Assault can still extend a timer past its original duration.
       entry.durationS = Math.max(entry.durationS, buff.durationS, buff.remainingS);
       const fraction = buff.persistent ? shield / this.shieldCapacity : buff.remainingS / entry.durationS;
       const fill = Math.round(BAR_STEPS * clamp01(fraction));
@@ -163,7 +163,7 @@ export class BuffTextHud {
       const time = buffTimeLabel(buff);
       if (entry.timer.textContent !== time) entry.timer.textContent = time;
       if (type === "berserker") {
-        // Only Agent mode grants the full amount to Berserker itself.
+        // Only Assault grants the full amount to Berserker itself.
         if (!tuning.fixedBerserker && extension > 0) {
           this.gain.textContent = `+${extension}s`;
           entry.el.append(this.gain);

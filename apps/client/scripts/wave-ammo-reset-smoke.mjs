@@ -2,7 +2,7 @@ import path from "node:path";
 import { tsImport } from "tsx/esm/api";
 import {
   DEFAULT_BASE_URL,
-  DEFAULT_RUNTIME_READY_TIMEOUT_MS,
+  waitForRuntimeReady,
   attachConsoleRecorder,
   buildRuntimeUrl,
   ensureDir,
@@ -10,6 +10,8 @@ import {
   parseBaseUrl,
   parseBooleanEnv,
   advanceRuntime,
+  renderRuntimeFrame,
+  SHIP_QA_SEARCH_PARAMS,
   writeJson,
 } from "./lib/runtimePlaywright.mjs";
 
@@ -17,7 +19,11 @@ const { getGameplayTuning } = await tsImport(
   "../src/runtime/tuning/gameplayTuning.ts",
   import.meta.url,
 );
-const PROFILE_ID = "desktop-agent";
+const { AK47_RELOAD_DURATION_S, AK47_RELOAD_MARKS } = await tsImport(
+  "../src/runtime/weapons/ak47ReloadMarks.ts",
+  import.meta.url,
+);
+const PROFILE_ID = "desktop-human";
 const GAMEPLAY_TUNING = getGameplayTuning(PROFILE_ID);
 const PLAYER_ECONOMY = GAMEPLAY_TUNING.player.economy;
 
@@ -41,17 +47,6 @@ async function stepFrames(page, count, stepMs) {
   }
 }
 
-async function waitForRuntimeState(page) {
-  await page.waitForFunction(() => {
-    try {
-      const ready = window.__runtime_ready_state?.();
-      return ready?.mapLoaded === true && ready?.revealPhase === "active";
-    } catch {
-      return false;
-    }
-  }, undefined, { timeout: DEFAULT_RUNTIME_READY_TIMEOUT_MS });
-}
-
 async function waitFor(page, predicate, message, options = {}) {
   const timeoutMs = options.timeoutMs ?? 15_000;
   const stepMs = options.stepMs ?? 1000 / 60;
@@ -64,12 +59,6 @@ async function waitFor(page, predicate, message, options = {}) {
   }
 
   throw new Error(message);
-}
-
-async function applyAction(page, action) {
-  await page.evaluate((nextAction) => {
-    window.agent_apply_action?.(nextAction);
-  }, action);
 }
 
 async function readAmmoWaveState(page) {
@@ -167,7 +156,6 @@ const OUTPUT_DIR = path.resolve(
   process.env.OUTPUT_DIR ?? `../../artifacts/playwright/wave-ammo-reset/${timestampId()}`,
 );
 const FRAME_STEP_MS = 1000 / 60;
-const FAST_RELOAD_ASSERTION_WINDOW_S = 1.35;
 
 await ensureDir(OUTPUT_DIR);
 
@@ -185,15 +173,16 @@ const summary = {
 try {
   await page.goto(
     buildRuntimeUrl(BASE_URL, {
-      autostart: "agent",
+      autostart: "human",
       agentName: "AmmoSmoke",
       extraSearchParams: {
+        ...SHIP_QA_SEARCH_PARAMS,
         debug: 1,
       },
     }),
     { waitUntil: "domcontentloaded" },
   );
-  await waitForRuntimeState(page);
+  await waitForRuntimeReady(page, { routeId: "wave-ammo-reset" });
   const initialState = await readAmmoWaveState(page);
   await page.screenshot({ path: path.join(OUTPUT_DIR, "runtime-start.png") });
 
@@ -212,14 +201,16 @@ try {
     `Expected initial reserve to be ${PLAYER_ECONOMY.waveStartReserve}, got ${initialAmmo?.reserve ?? "n/a"}`,
   );
 
-  await applyAction(page, { fire: true });
+  // Human QA enables controls on a canvas press and only advances on demand.
+  await page.getByTestId("game-canvas").click({ button: "right" });
+  await page.mouse.down();
   const spentAmmoState = await waitFor(
     page,
     (state) => (state.ammo?.mag ?? PLAYER_ECONOMY.magazineCapacity)
       <= PLAYER_ECONOMY.magazineCapacity - 6,
     "Timed out waiting for ammo to drop below the initial magazine",
   );
-  await applyAction(page, { fire: false });
+  await page.mouse.up();
   await stepFrames(page, 2, FRAME_STEP_MS);
 
   assert(
@@ -227,35 +218,55 @@ try {
     `Expected spent mag < ${PLAYER_ECONOMY.magazineCapacity}, got ${spentAmmoState.ammo?.mag ?? "n/a"}`,
   );
 
-  await applyAction(page, { reload: true, fire: false });
+  await page.keyboard.press("KeyR");
   const reloadStartedState = await waitFor(
     page,
     (state) => state.ammo?.reloading === true,
     "Timed out waiting for reload to start",
   );
-  await stepFrames(page, Math.ceil(FAST_RELOAD_ASSERTION_WINDOW_S / (FRAME_STEP_MS / 1000)), FRAME_STEP_MS);
+  // The magazine latches before the hand returns. Check both transitions
+  // against the authored marks, with one simulation frame on either side.
+  await advanceRuntime(page, AK47_RELOAD_MARKS.latch * 1000 - FRAME_STEP_MS);
+  const beforeLatch = await readAmmoWaveState(page);
+  assert(beforeLatch.ammo?.mag === spentAmmoState.ammo.mag && beforeLatch.ammo?.reloading,
+    "The magazine refilled before the latch");
+  await stepFrames(page, 2, FRAME_STEP_MS);
+  const latched = await readAmmoWaveState(page);
+  assert(latched.ammo?.mag === PLAYER_ECONOMY.magazineCapacity && latched.ammo.reloading
+    && latched.ammo.reserve === spentAmmoState.ammo.reserve - (PLAYER_ECONOMY.magazineCapacity - spentAmmoState.ammo.mag),
+    "Expected the new rounds to count at the latch while the reload was still active");
+  await advanceRuntime(page, (AK47_RELOAD_DURATION_S - AK47_RELOAD_MARKS.latch) * 1000 - 2 * FRAME_STEP_MS);
+  assert((await readAmmoWaveState(page)).ammo?.reloading, "Reload ended before the hand returned");
+  await stepFrames(page, 2, FRAME_STEP_MS);
   const reloadCompletedState = await readAmmoWaveState(page);
   assert(
     reloadCompletedState.ammo?.reloading === false &&
       (reloadCompletedState.ammo?.reserve ?? PLAYER_ECONOMY.waveStartReserve)
         < PLAYER_ECONOMY.waveStartReserve &&
       reloadCompletedState.ammo?.mag === PLAYER_ECONOMY.magazineCapacity,
-    `Expected reload to finish within ${FAST_RELOAD_ASSERTION_WINDOW_S}s, got ` +
+    `Expected reload to finish at ${AK47_RELOAD_DURATION_S}s, got ` +
       `${reloadCompletedState.ammo?.mag ?? "n/a"}/${reloadCompletedState.ammo?.reserve ?? "n/a"} ` +
       `reloading=${reloadCompletedState.ammo?.reloading ?? "n/a"}`,
   );
 
-  await applyAction(page, { fire: true });
+  await page.mouse.down();
   const secondSpendState = await waitFor(
     page,
     (state) => (state.ammo?.mag ?? PLAYER_ECONOMY.magazineCapacity)
       <= PLAYER_ECONOMY.magazineCapacity - 3,
     "Timed out waiting for second ammo spend",
   );
-  await applyAction(page, { fire: false });
+  await page.mouse.up();
   await stepFrames(page, 2, FRAME_STEP_MS);
 
-  await applyAction(page, { reload: true, fire: false });
+  // Take damage first so the probe cannot finish the reload before we
+  // clear the wave. Both the missing health and the reload must be live.
+  const damagedState = await takeDamageBeforeWaveReset(page, initialState);
+  assert(
+    (damagedState.health ?? PLAYER_ECONOMY.waveStartHealth) < PLAYER_ECONOMY.waveStartHealth,
+    `Expected player health to drop below ${PLAYER_ECONOMY.waveStartHealth}, got ${damagedState.health ?? "n/a"}`,
+  );
+  await page.keyboard.press("KeyR");
   const partialReloadState = await waitFor(
     page,
     (state) => state.ammo?.reloading === true,
@@ -264,12 +275,6 @@ try {
   await stepFrames(page, 20, FRAME_STEP_MS);
   const duringReloadState = await readAmmoWaveState(page);
   assert(duringReloadState.ammo?.reloading === true, "Expected reload to still be active before the wave reset");
-
-  const damagedState = await takeDamageBeforeWaveReset(page, initialState);
-  assert(
-    (damagedState.health ?? PLAYER_ECONOMY.waveStartHealth) < PLAYER_ECONOMY.waveStartHealth,
-    `Expected player health to drop below ${PLAYER_ECONOMY.waveStartHealth}, got ${damagedState.health ?? "n/a"}`,
-  );
 
   const eliminatedBots = await page.evaluate(() => window.__debug_eliminate_all_bots?.() ?? 0);
   assert(eliminatedBots > 0, `Expected debug bot clear to eliminate enemies, got ${eliminatedBots}`);
@@ -283,6 +288,7 @@ try {
       stepMs: 100,
     },
   );
+  await renderRuntimeFrame(page);
   await page.screenshot({ path: path.join(OUTPUT_DIR, "next-wave-ammo-reset.png") });
 
   assert(
@@ -316,6 +322,7 @@ try {
     reloadStarted: {
       ammo: reloadStartedState.ammo ?? null,
     },
+    latched: { ammo: latched.ammo },
     reloadCompleted: {
       ammo: reloadCompletedState.ammo ?? null,
     },
