@@ -157,6 +157,8 @@ export type GameplayTuning = DeepReadonly<{
     enemyTimeScale: number;
     slowBulletSpeedMps: number;
     berserkerBonusKills: number;
+    /** Fixed windows cannot refresh themselves or bank other timers beyond their base duration. */
+    fixedBerserker: boolean;
     killExtensionS: number;
     shieldHealth: number;
     /** Iron Skin: the shield stays until damage breaks it instead of expiring on a timer. */
@@ -367,6 +369,7 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
   if (buffs.rapidFireMaxRpm < 60 / buffs.rapidFireIntervalS) errors.push("Bloodlust's cap is below its starting rate");
   if (buffs.rushKillMultiplier < buffs.speedMultiplier) errors.push("Adrenaline kill speed is below its base speed");
   if (!Number.isInteger(buffs.berserkerBonusKills)) errors.push("Berserker bonus requires a whole number of kills");
+  if (typeof buffs.fixedBerserker !== "boolean") errors.push("buffs.fixedBerserker must be boolean");
   if (buffs.enemyTimeScale >= 1) errors.push("buffs.enemyTimeScale must be less than 1");
   if (buffs.waveStartMinimumS > buffs.standardDurationS) errors.push("buffs.waveStartMinimumS cannot exceed standardDurationS");
   if (buffs.pity.enabled) {
@@ -554,6 +557,7 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
     enemyTimeScale: .25,
     slowBulletSpeedMps: 10,
     berserkerBonusKills: 3,
+    fixedBerserker: true,
     killExtensionS: 2,
     shieldHealth: 30,
     shieldPersistsUntilBroken: true,
@@ -610,10 +614,12 @@ export const DESKTOP_HUMAN_GAMEPLAY_TUNING = defineBaselineProfile({
   touchEnabled: false,
 });
 
-export const DESKTOP_AGENT_GAMEPLAY_TUNING = defineBaselineProfile({
+export const DESKTOP_AGENT_GAMEPLAY_TUNING = defineGameplayTuning({
+  ...DESKTOP_HUMAN_GAMEPLAY_TUNING,
   identity: GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"],
   displayName: "Desktop Agent (Shared Baseline)",
-  touchEnabled: false,
+  // Only human runs use the fixed window. Agent kills still extend every timer.
+  buffs: { ...DESKTOP_HUMAN_BALANCE_BASELINE.buffs, fixedBerserker: false },
 });
 
 /*

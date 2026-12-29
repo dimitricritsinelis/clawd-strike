@@ -103,16 +103,18 @@ test("Berserker lights every extended timer while the shield stays unchanged and
     const hud = new BuffTextHud(document.body, getGameplayTuning("desktop-human"));
     const ammo = new AmmoHud(document.body, 30);
     const state = { mag: 30, reserve: 120, reloading: false, reloadT01: 0 };
-    const timers = ["berserker", "unlimited_ammo", "god_mode"].map(type =>
-      ({ type, persistent: false, remainingS: 8, durationS: 10 }));
+    const timers = ["berserker", "unlimited_ammo", "god_mode", "one_tap"].map(type =>
+      ({ type, persistent: false, remainingS: type === "one_tap" ? 12 : 8, durationS: 12 }));
     const shield = { type: "health_boost", persistent: true, durationS: 0, remainingS: 0 };
     const stack = [...timers, shield];
     ammo.update(state, true);
     const glyph = () => getComputedStyle(ammo.root.querySelector(".hud-cartridges")!, "::before").content;
     const lock = glyph();
     hud.update(stack, 18, .01);
-    timers.forEach(t => { t.remainingS += 2; });
+    timers[1]!.remainingS += 2;
+    timers[2]!.remainingS += 2;
     hud.update(stack, 18, .01, 2);
+    const humanGain = document.querySelector(".hud-buff-extension")?.textContent ?? null;
     const flashes = () => [...document.querySelectorAll(".hud-buff-captions .refill")]
       .map(bar => bar.parentElement!.textContent!.split(/\d/)[0]!.trim()).sort();
     const extended = flashes();
@@ -126,11 +128,12 @@ test("Berserker lights every extended timer while the shield stays unchanged and
     const cleared = glyph();
     hud.dispose();
     ammo.dispose();
-    return { lock, cleared, extended, paused, finished, warning };
+    return { lock, cleared, extended, paused, finished, warning, humanGain };
   });
   expect(result.lock).toContain("∞");
   expect(result.cleared).not.toContain("∞");
-  expect(result.extended).toEqual(["Berserker", "Bottomless Mag", "God Mode"]);
+  expect(result.extended).toEqual(["Bottomless Mag", "God Mode"]);
+  expect(result.humanGain).toBeNull();
   expect(result.paused).toEqual(result.extended);
   expect(result.finished).toEqual([]);
   expect(result.warning).toContain("God Mode");

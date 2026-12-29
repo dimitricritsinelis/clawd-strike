@@ -317,6 +317,43 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       assert.equal(champion?.score, 10);
       assert.equal(champion.boardKey, deriveSharedChampionBoardKey(mobile));
     });
+    await t.test("a 30:33 run persists buff usage once in history and retains multi-kills", async () => {
+      const { parseRunStatsFilters } = await import("./highScoreStats.js");
+      const start = await handleSharedChampionRunStartRequest(request("/api/run/start", {
+        ...human, playerName: "Long Run", controlMode: "human", mapId: "bazaar-map",
+      }), store);
+      assert.equal(start.status, 200);
+      const { runToken } = await start.json() as { runToken: string };
+      await control.query(`
+        UPDATE shared_champion_run_tokens
+        SET issued_at=issued_at-INTERVAL '1833 seconds', expires_at=expires_at-INTERVAL '1833 seconds'
+        WHERE token_hash=$1`, [sha256Hex(runToken)]);
+      const buffUsage = {
+        maxStack: 2, fivePlusMs: 0, longestFivePlusMs: 0, fivePlusKills: 0, fivePlusBerserkerMs: 0, bonusOrbs: 1,
+        byType: {
+          berserker: { activations: 1, refreshes: 0, activeMs: 12000, longestMs: 12000, kills: 6 },
+          chain_lightning: { activations: 2, refreshes: 1, activeMs: 30000, longestMs: 18000, kills: 8 },
+        },
+      };
+      const finish = await handleSharedChampionRunFinishRequest(request("/api/run/finish", {
+        ...human, runToken, summary: {
+          survivalTimeS: 1677, kills: 702, extraKills: 4, headshots: 0, headshotsPerWave: Array(51).fill(0),
+          shotsFired: 1404, shotsHit: 702, accuracy: 50, finalScore: 39182, buffUsage,
+        },
+      }), store);
+      assert.equal(finish.status, 200);
+      const history = await store.listRuns(parseRunStatsFilters(new URL("http://integration.test/?playerName=Long+Run")));
+      assert.equal(history.items.length, 1);
+      const run = history.items[0]!;
+      assert.equal(run.elapsedMs, 1677000);
+      assert.equal(run.extraKills, 4);
+      assert.deepEqual(run.buffUsage, buffUsage);
+      const audit = await control.query(`
+        SELECT payload->'summary' AS summary FROM shared_champion_run_audit
+        WHERE run_id=$1 AND event_type='run-finish' AND outcome='accepted'`, [run.runId]);
+      assert.equal(audit.rows[0].summary.extraKills, 4);
+      assert.equal("buffUsage" in audit.rows[0].summary, false);
+    });
     t.diagnostic(`Retained disposable database: ${database}`);
   } finally { await Promise.all([getPool("read").end(), getPool("write").end(), control.end()]); }
 });

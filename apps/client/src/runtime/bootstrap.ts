@@ -661,6 +661,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         break;
     }
     if (context !== "reapplied") {
+      sharedChampionRunLifecycle.recordBuffPickup(type, orb?.berserkerBonus === true);
       buffVignette.activate(type, orb?.berserkerBonus);
       if (orb) {
         buffTransfer?.start(type, orb);
@@ -672,6 +673,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   });
 
   buffManager.setOnBuffExpired((type) => {
+    sharedChampionRunLifecycle.recordBuffExpiry(type);
     switch (type) {
       case "speed_boost":
         game.setAdrenalineRush(false);
@@ -1289,7 +1291,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
           mapId: runtimeParams.mapId,
           ...gameplayProfileIdentity,
         })
-      : Promise.resolve(null));
+      : Promise.resolve(null), () => buffManager.getActiveBuffs());
   };
   const finalizeSharedChampionForDeath = async (input: {
     sharedChampionRunSummary: SharedChampionRunSummary;

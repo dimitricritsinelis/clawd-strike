@@ -275,7 +275,7 @@ test("active buffs and dropped-orb state carry across a wave boundary", () => {
   assert.deepEqual(manager.getWaveCarryoverSnapshot(), before);
 });
 
-test("a new wave lifts only short active timers to six seconds and preserves Berserker progress", () => {
+test("a new wave lifts short timers to six seconds but leaves the Berserker clock and progress intact", () => {
   const { manager, activations, expiries } = makeManager(2);
   manager.debugActivateBuff("one_tap");
   manager.update(4, PLAYER_POSITION);
@@ -283,7 +283,7 @@ test("a new wave lifts only short active timers to six seconds and preserves Ber
   manager.debugActivateBuff("berserker");
   manager.debugActivateBuff("health_boost");
   manager.onEnemyDeath(0, DROP_POSITION);
-  manager.update(9, PLAYER_POSITION);
+  manager.update(7, PLAYER_POSITION);
   manager.debugActivateBuff("rapid_fire");
   manager.update(3, PLAYER_POSITION);
   const remaining = () => manager.getActiveBuffs().map(b => [b.type, b.remainingS]);
@@ -291,7 +291,7 @@ test("a new wave lifts only short active timers to six seconds and preserves Ber
   assert.deepEqual(remaining(), [["god_mode", 2], ["berserker", 2], ["health_boost", 0], ["rapid_fire", 9]]);
 
   manager.onNewWave();
-  assert.deepEqual(remaining(), [["god_mode", 6], ["berserker", 6], ["health_boost", 0], ["rapid_fire", 9]]);
+  assert.deepEqual(remaining(), [["god_mode", 6], ["berserker", 2], ["health_boost", 0], ["rapid_fire", 9]]);
   assert.equal(manager.getBerserkerKills(), 1);
   assert.deepEqual(activations, ["one_tap", "god_mode", "berserker", "health_boost", "rapid_fire"]);
   manager.update(6, PLAYER_POSITION);
@@ -394,7 +394,11 @@ test("all profiles use the same drop sequence without automatic activations", ()
       manager.onEnemyDeath(enemyIndex, DROP_POSITION)
     ));
 
-    assert.equal(tuning, baselineTuning);
+    if (profileId === "desktop-agent") {
+      assert.deepEqual(tuning, { ...baselineTuning, fixedBerserker: false });
+    } else {
+      assert.equal(tuning, baselineTuning);
+    }
     assert.equal(results[2]?.forcedByPity, true);
     assert.equal(results.at(-1)?.forcedByPity, true, `${profileId} must retain pity protection`);
     manager.onNewWave();
@@ -426,7 +430,7 @@ test("live retries reset the drop history without looping the same pickups", t =
   assert.notDeepEqual(play(), first);
 });
 
-test("Berserker extends itself and all live timers per kill without refilling shields or cutting off bonus time", () => {
+test("human Berserker caps other timers at full without extending itself or refilling shields", () => {
   const { manager, activations } = makeManager(2);
   manager.debugActivateBuff("vampire");
   manager.update(12, PLAYER_POSITION);
@@ -434,18 +438,38 @@ test("Berserker extends itself and all live timers per kill without refilling sh
   manager.debugActivateBuff("bullet_time");
   manager.update(3, PLAYER_POSITION);
   manager.debugActivateBuff("berserker");
-  for (let i = 0; i < 3; i++) manager.onEnemyDeath(i, DROP_POSITION);
   const remaining = () => manager.getActiveBuffs().map(b => [b.type, b.remainingS]);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 15], ["berserker", 18]]);
+  manager.onEnemyDeath(0, DROP_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 11], ["berserker", 12]]);
+  for (let i = 1; i < 10; i++) manager.onEnemyDeath(i, DROP_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 12], ["berserker", 12]]);
   assert.deepEqual(activations, ["vampire", "health_boost", "bullet_time", "berserker"]);
   manager.debugActivateBuff("bullet_time");
   manager.onNewWave();
   manager.update(0, PLAYER_POSITION);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 15], ["berserker", 18]]);
-  manager.update(18, PLAYER_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 12], ["berserker", 12]]);
+  manager.update(12, PLAYER_POSITION);
   manager.debugActivateBuff("aimbot");
   manager.onEnemyDeath(3, DROP_POSITION);
   assert.deepEqual(remaining(), [["health_boost", 0], ["aimbot", 12]]);
+});
+
+test("a duplicate human Berserker is consumed without resetting progress, replaying a pickup or refreshing time", () => {
+  const { manager, activations } = makeManager();
+  manager.debugActivateBuff("berserker");
+  manager.onEnemyDeath(0, DROP_POSITION);
+  manager.onEnemyDeath(1, DROP_POSITION);
+  manager.update(11, PLAYER_POSITION);
+  manager.debugSetOrbCount(BUFF_TYPES.length, DROP_POSITION, { x: 0, y: 0, z: 1 });
+  assert.equal(manager.collectOrbAtIndex(BUFF_TYPES.indexOf("berserker")), "berserker");
+  assert.equal(manager.getPerfSnapshot().orbCount, BUFF_TYPES.length - 1);
+  assert.deepEqual(activations, ["berserker"]);
+  assert.equal(manager.getActiveBuffs()[0]?.remainingS, 1);
+  assert.equal(manager.getBerserkerKills(), 2);
+  manager.onEnemyDeath(2, DROP_POSITION);
+  manager.update(1, PLAYER_POSITION);
+  assert.equal(manager.isBuffActive("berserker"), false);
+  assert.equal(activations.length, 2, "the third kill still grants the bonus");
 });
 
 test("Berserker flies one missing offensive orb to the player after three kills per pickup", () => {
@@ -475,6 +499,9 @@ test("Berserker flies one missing offensive orb to the player after three kills 
   }
   assert.deepEqual(bonus, ["chain_lightning"]);
   assert.equal(manager.getBerserkerKills(), 9);
+  assert.equal(manager.debugActivateBuff("berserker"), "ignored");
+  assert.equal(manager.getBerserkerKills(), 9);
+  manager.update(12, PLAYER_POSITION);
   manager.debugActivateBuff("berserker");
   assert.equal(manager.getBerserkerKills(), 0);
   for (let i = 0; i < 5; i++) manager.onEnemyDeath(i, DROP_POSITION);
@@ -502,4 +529,21 @@ test("Berserker expires and retries without leaking partial or pending bonus pro
   manager.resetWaveProgress();
   manager.update(.01, PLAYER_POSITION);
   assert.deepEqual(manager.getWaveCarryoverSnapshot(), { activeBuffs: [], orbCount: 0, pendingOrbCount: 0 });
+});
+
+test("only Agent Berserker can extend and refresh itself, preserving banked time", () => {
+  for (const profile of ["desktop-agent", "desktop-human", "mobile-human"] as const) {
+    const manager = new BuffManager(new Scene(), { tuning: getGameplayTuning(profile).buffs });
+    manager.debugActivateBuff("one_tap");
+    manager.debugActivateBuff("berserker");
+    for (let kill = 0; kill < 3; kill++) manager.onEnemyDeath(kill, DROP_POSITION);
+    const agent = profile === "desktop-agent";
+    const expected = agent ? 18 : 12;
+    assert.deepEqual(manager.getActiveBuffs().map(buff => buff.remainingS), [expected, expected]);
+    assert.equal(manager.getBerserkerKills(), 3);
+    assert.equal(manager.debugActivateBuff("berserker"), agent ? "refreshed" : "ignored");
+    assert.equal(manager.getBerserkerKills(), agent ? 0 : 3);
+    assert.deepEqual(manager.getActiveBuffs().map(buff => buff.remainingS), [expected, expected]);
+    manager.dispose();
+  }
 });

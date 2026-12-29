@@ -59,7 +59,8 @@ test("the third Berserker kill sends one bonus on the pickup clock, including ac
   fx.update(.14, camera);
   assert.equal(mesh.visible, false);
   reduced.matches = true;
-  manager.debugActivateBuff("berserker");
+  manager.update(12, camera.position);
+  assert.equal(manager.debugActivateBuff("berserker"), "activated");
   for (let i = 0; i < 3; i++) manager.onEnemyDeath(i, position);
   manager.update(.01, camera.position);
   assert.equal(granted, 2, "reduced motion keeps the reward");

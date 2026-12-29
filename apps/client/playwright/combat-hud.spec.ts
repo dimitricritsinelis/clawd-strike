@@ -453,10 +453,11 @@ test("shield, invulnerability, time gains and movement effects report their actu
     for (damage of [20, 40, 60]) game.enemyManager.onPlayerHit(0, 20);
     game.invulnerable = true;
     game.enemyManager.onPlayerHit(0, 20);
-    const hud = new BuffTextHud(document.body, getGameplayTuning("desktop-human"));
+    // Only Agent mode grants the full extension to Berserker itself.
+    const hud = new BuffTextHud(document.body, getGameplayTuning("desktop-agent"));
     const stack = [
       { type: "health_boost", persistent: true, durationS: 0, remainingS: 0 },
-      { type: "berserker", persistent: false, durationS: 10, remainingS: 12 },
+      { type: "berserker", persistent: false, durationS: 12, remainingS: 16 },
     ];
     hud.update(stack, 10, .01, 4);
     hud.update(stack, 10, 0);

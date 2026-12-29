@@ -43,9 +43,9 @@ test("profile identities have stable unique revisions and are immutable", () => 
       ]),
     ),
     {
-      "mobile-human": "mobile-human-baseline-9083f7b44dfa-r17",
-      "desktop-human": "desktop-human-baseline-9083f7b44dfa-r17",
-      "desktop-agent": "desktop-agent-baseline-9083f7b44dfa-r17",
+      "mobile-human": "mobile-human-baseline-20b39e4fb1b7-r18",
+      "desktop-human": "desktop-human-baseline-20b39e4fb1b7-r18",
+      "desktop-agent": "desktop-agent-baseline-20b39e4fb1b7-r18",
     },
   );
 });

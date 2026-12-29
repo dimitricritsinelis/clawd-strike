@@ -330,6 +330,9 @@ test("schema maintenance includes shared_champion_runs and rollup views", async 
   assert(statements.some((statement) => statement.includes("UPDATE shared_champion_runs") && statement.includes("score_half_points / 2.0")));
   assert(statements.some((statement) => statement.includes("CREATE TABLE IF NOT EXISTS shared_champion_runs")));
   assert(statements.some((statement) => statement.includes("ALTER TABLE shared_champion_runs") && statement.includes("ADD COLUMN IF NOT EXISTS balance_season TEXT")));
+  assert(statements.some((statement) => statement.includes("ALTER TABLE shared_champion_runs")
+    && statement.includes("ADD COLUMN IF NOT EXISTS buff_usage JSONB")
+    && statement.includes("ADD COLUMN IF NOT EXISTS extra_kills INTEGER")));
   assert(statements.some((statement) => statement.includes("idx_shared_champion_runs_profile_board")));
   assert(statements.some((statement) => statement.includes("CREATE OR REPLACE VIEW shared_champion_daily_rollups_v1")));
   assert(statements.some((statement) => statement.includes("CREATE OR REPLACE VIEW shared_champion_name_rollups_v1")));
@@ -658,6 +661,53 @@ test("run start requires and persists the complete current profile identity", as
   assert.equal(issueInputs.length, 1);
 });
 
+test("human runs survive wave breaks and long pauses while tokens stay single-use and expire", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const store = createInMemorySharedChampionStore();
+  const start = async (profile: "desktop-human" | "mobile-human" | "desktop-agent") => {
+    const identity = GAMEPLAY_PROFILE_IDENTITIES[profile];
+    const response = await handleSharedChampionRunStartRequest(new Request("https://example.test/api/run/start", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://example.test" },
+      body: JSON.stringify({
+        playerName: "Runner", mapId: "bazaar-map",
+        controlMode: profile === "desktop-agent" ? "agent" : "human", ...identity,
+      }),
+    }), store);
+    assert.equal(response.status, 200);
+    const { runToken, expiresAt } = await response.json() as { runToken: string; expiresAt: string };
+    return {
+      expiresAt: Date.parse(expiresAt),
+      finish: (summary: unknown = createValidRunFinishSummary()) =>
+        handleSharedChampionRunFinishRequest(createRunFinishRequest({ identity, runToken, summary }), store),
+    };
+  };
+
+  const desktop = await start("desktop-human");
+  const mobile = await start("mobile-human");
+  const abandoned = await start("desktop-human");
+  const agent = await start("desktop-agent");
+  assert.equal(agent.expiresAt, Date.now() + 30 * 60_000);
+  assert.equal(desktop.expiresAt, Date.now() + 6 * 3_600_000);
+  assert.equal(mobile.expiresAt, desktop.expiresAt);
+
+  // 27:57 of play, 51 full three-second intermissions and three seconds of overhead.
+  t.mock.timers.tick(1_833_000);
+  const result = await desktop.finish({
+    survivalTimeS: 1677, kills: 702, headshots: 0, headshotsPerWave: Array(51).fill(0),
+    shotsFired: 1404, shotsHit: 702, accuracy: 50, finalScore: 39182,
+  });
+  assert.equal(result.status, 200);
+  assert.equal((await store.getChampion(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]))?.score, 39182);
+  assert.equal((await desktop.finish()).status, 409);
+  assert.equal((await agent.finish()).status, 410);
+
+  t.mock.timers.setTime(mobile.expiresAt - 1);
+  assert.equal((await mobile.finish({ ...createValidRunFinishSummary(), survivalTimeS: 7200 })).status, 200);
+  t.mock.timers.tick(1);
+  assert.equal((await abandoned.finish()).status, 410);
+});
+
 test("in-memory competitive champions and losing run records stay isolated by profile", async () => {
   const store = createInMemorySharedChampionStore();
   const desktopIdentity = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
@@ -679,8 +729,13 @@ test("in-memory competitive champions and losing run records stay isolated by pr
     }),
     score: 50,
   });
+  const buffUsage = {
+    maxStack: 1, fivePlusMs: 0, longestFivePlusMs: 0, fivePlusKills: 0, fivePlusBerserkerMs: 0, bonusOrbs: 0,
+    byType: { rapid_fire: { activations: 1, refreshes: 0, activeMs: 200, longestMs: 200, kills: 0 } },
+  };
   const desktopLoser = await store.finalizeValidatedRun({
     ...baseInput,
+    summary: { ...baseInput.summary, buffUsage },
     tokenRecord: createRunTokenRecord({
       runId: "desktop-loser",
       playerName: "Desktop Two",
@@ -704,6 +759,10 @@ test("in-memory competitive champions and losing run records stay isolated by pr
   assert.equal(desktopLoser.updated, false);
   assert.equal(desktopLoser.champion?.holderName, "Desktop Ace");
   assert.equal(desktopLoser.run.championUpdated, false);
+  assert.deepEqual(desktopLoser.run.buffUsage, buffUsage);
+  assert.equal(desktopLoser.run.extraKills, 0);
+  assert.equal(desktopWinner.run.buffUsage, null);
+  assert.equal(desktopWinner.run.extraKills, null);
   assert.equal(mobileWinner.updated, true);
   assert.equal((await store.getChampion(desktopIdentity))?.score, 50);
   assert.equal((await store.getChampion(mobileIdentity))?.score, 10);
