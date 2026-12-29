@@ -24,7 +24,11 @@ The former Vercel game is paused and disconnected from GitHub. Its original Neon
 
 ## Database and server environment
 
-The production game uses PostgreSQL 16 on Neon in AWS us-east-1 through the `SCORES` Hyperdrive binding. Its existing connection name `clawd-strike-staging` and database name `clawdstrike_staging` predate the cutover. **These now hold live player records.** Never use them for tests. Cloudflare’s previous staging Worker has its public route disabled. Pre-cutover test rows are archived in a private schema, separate from the live boards.
+The live `play` Worker connects through its `SCORES` binding to Hyperdrive `clawd-strike-production`. It uses the restricted `clawd_production_api` role on the `clawdstrike_production` database in the Neon project `clawd-strike-production`, branch `main` (PostgreSQL 16, AWS us-east-1). **These are live player records.** Use a disposable local database for tests. Pre-cutover rows remain in a separate private schema.
+
+For authorized maintenance use the Neon CLI profile `clawd-strike-production`. The managed administrator login `clawdstrike_staging_owner` is the only naming exception. **It owns production data.** Neon prevented an in-place administrator rename. Retain that identity to preserve object ownership, grants and existing administrative access. Never bind this login to a Worker.
+
+Releases follow the Hyperdrive ID already bound to the live Worker. The release script verifies the production names and disabled query caching before packaging. If these checks fail, verify the live binding and database identity before updating the release configuration. A name match by itself cannot establish that a database holds the current player history.
 
 - Keep query caching disabled. Token claims, limits and immediate readbacks require consistent state. The Worker opens a request-scoped pool and closes it after responding. Only the restricted gameplay role is bound. Apply schema changes with a separate owner connection before releasing dependent code.
 - Keep `PRIVACY_HASH_SECRET` in Worker secrets. Reuse it across versions. Public submissions default to enabled. The game API has no admin routes. Use the private database tools for reporting.

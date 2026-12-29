@@ -299,7 +299,7 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
         return response;
       };
       const started = await invoke(request("/api/run/start", {
-        ...mobile, playerName: "Staging", controlMode: "human", mapId: "bazaar-map",
+        ...mobile, playerName: "WorkerProbe", controlMode: "human", mapId: "bazaar-map",
       }, "192.0.2.99"));
       assert.equal(started.status, 200);
       const { runToken } = await started.json() as { runToken: string };
