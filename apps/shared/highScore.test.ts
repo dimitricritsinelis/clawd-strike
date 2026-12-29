@@ -47,6 +47,17 @@ test("validation checks each actual full and partial headshot bucket", () => {
   assert.equal(huge.reason, "kills-exceed-cap");
 });
 
+test("long runs reject a computed score beyond the database integer range", () => {
+  const headshotsPerWave = Array.from({ length: 10_000 }, (_, i) => getWaveEnemyCount(i + 1));
+  const kills = headshotsPerWave.reduce((sum, n) => sum + n, 0);
+  const result = validateSharedChampionRunSummary({
+    survivalTimeS: 7200, kills, shotsHit: kills, shotsFired: kills, accuracy: 100,
+    headshots: kills, headshotsPerWave, finalScore: calculateSharedChampionScore(kills, headshotsPerWave),
+  }, 21_000_000);
+  assert.ok(!result.ok);
+  assert.equal(result.reason, "score-out-of-range");
+});
+
 test("multi-kills cannot hit reinforcements that have yet to spawn", () => {
   // A single shot can clear each opening wave. Each larger wave requires at least two.
   const summary = {

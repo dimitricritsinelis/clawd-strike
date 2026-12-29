@@ -24,7 +24,7 @@ test("buff effect text matches the shared gameplay baseline", () => {
     explosive_rounds: "40 splash dmg · 4 m",
     bullet_time: "25% enemy speed",
     aimbot: "1 headshot per press",
-    berserker: "+2s to timers/kill · Orb at 3",
+    berserker: "Other buffs +2s/kill · Orb at 3",
   });
   assert.deepEqual(copy.detailedEffects, {
     speed_boost: "+20% speed. Running keeps your aim steady. Kills grant 2× base speed for 1.5s",
@@ -38,7 +38,7 @@ test("buff effect text matches the shared gameplay baseline", () => {
     explosive_rounds: "Impacts deal 40 damage to other exposed enemies within 4 m",
     bullet_time: "Enemies move and fire at 25% speed. Their bullets travel at 10 m/s",
     aimbot: "Tracks the visible head closest to your crosshair. Release fire after each locked shot",
-    berserker: "+2s per kill to all buff timers. Auto-collect one bonus orb at 3 kills",
+    berserker: "Each kill adds 2s to other timers, up to 12s. Berserker cannot refresh. Auto-collect one bonus orb at 3 kills",
   });
   assert.equal(copy.standardDurationLabel, "12s");
   assert.deepEqual(copy.durationLabels, {
@@ -93,7 +93,8 @@ test("buff copy follows a future profile tuning instead of retaining baseline nu
   assert.equal(copy.detailedEffects.chain_lightning, "+15 damage on nonlethal hits. Kills chain 35 damage to exposed enemies within 6 m");
   assert.equal(copy.detailedEffects.explosive_rounds, "Impacts deal 20 damage to other exposed enemies within 3.5 m");
   assert.equal(copy.compactEffects.bullet_time, "55% enemy speed");
-  assert.equal(copy.compactEffects.berserker, "+1.5s to timers/kill · Orb at 3");
+  assert.equal(copy.compactEffects.berserker, "Other buffs +1.5s/kill · Orb at 3");
+  assert.match(copy.detailedEffects.berserker, /adds 1.5s to other timers, up to 8s/);
   assert.equal(copy.durationLabels.aimbot, "8s");
 });
 

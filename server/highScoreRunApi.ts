@@ -222,7 +222,7 @@ export async function handleSharedChampionRunStartRequest(
         tuningRevision: parsedBody.tuningRevision,
         balanceSeason: parsedBody.balanceSeason,
       },
-      expiresAt: new Date(Date.now() + SHARED_CHAMPION_RUN_TOKEN_TTL_MS),
+      expiresAt: new Date(Date.now() + SHARED_CHAMPION_RUN_TOKEN_TTL_MS[parsedBody.controlMode]),
       clientIpFingerprint: writeCheck.clientIpFingerprint,
       userAgentFingerprint: writeCheck.userAgentFingerprint,
     });
@@ -457,6 +457,8 @@ export async function handleSharedChampionRunFinishRequest(
       : Date.now();
     const issuedAtMs = Date.parse(tokenRecord.issuedAt);
     const wallElapsedMs = Math.max(0, claimedAtMs - issuedAtMs);
+    // Keep the score evidence for reconciliation. Detailed usage lives only on accepted runs.
+    const { buffUsage: _usage, ...auditSummary } = parsedBody.summary;
     const validation = validateSharedChampionRunSummary(parsedBody.summary, wallElapsedMs);
 
     if (validation.ok === false) {
@@ -479,7 +481,7 @@ export async function handleSharedChampionRunFinishRequest(
           wallElapsedMs,
           maxKills: validation.maxKills,
           maxShotsFired: validation.maxShotsFired,
-          summary: parsedBody.summary,
+          summary: auditSummary,
         },
       });
       return buildRejectedFinishResponse(store, 422, validation.reason, tokenIdentity);
@@ -514,7 +516,7 @@ export async function handleSharedChampionRunFinishRequest(
         score: validation.computedScore,
         updated: result.updated,
         runId: result.run.runId,
-        summary: parsedBody.summary,
+        summary: auditSummary,
       },
     });
 

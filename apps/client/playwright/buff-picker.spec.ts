@@ -85,7 +85,7 @@ test("local buff testing starts paused, activates any single buff, stacks on req
   await picker.getByRole("button", { name: /Aimbot/ }).click();
   await expect(captions).toHaveCount(2);
   await expect(captions.filter({ hasText: "1 headshot per press" })).toBeVisible();
-  await expect(captions.filter({ hasText: "+2s/kill · Orb 0/3" })).toBeVisible();
+  await expect(captions.filter({ hasText: "Other buffs +2s/kill · Orb 0/3" })).toBeVisible();
   if (nativeLock) await page.evaluate(() => document.exitPointerLock());
   else await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Test buffs" }).click();

@@ -50,7 +50,9 @@ export function createBuffDisplayCopy(tuning: GameplayTuning): BuffDisplayCopy {
       explosive_rounds: `${formatDecimal(buffs.splashDamage)} splash dmg · ${formatDecimal(buffs.splashRadiusM)} m`,
       bullet_time: `${enemySpeed} enemy speed`,
       aimbot: "1 headshot per press",
-      berserker: `+${killExtension} to timers/kill · Orb at ${buffs.berserkerBonusKills}`,
+      berserker: buffs.fixedBerserker
+        ? `Other buffs +${killExtension}/kill · Orb at ${buffs.berserkerBonusKills}`
+        : `+${killExtension} to timers/kill · Orb at ${buffs.berserkerBonusKills}`,
       health_boost: `${shieldLabel} shield`,
     }),
     detailedEffects: Object.freeze({
@@ -64,7 +66,9 @@ export function createBuffDisplayCopy(tuning: GameplayTuning): BuffDisplayCopy {
       explosive_rounds: `Impacts deal ${formatDecimal(buffs.splashDamage)} damage to other exposed enemies within ${formatDecimal(buffs.splashRadiusM)} m`,
       bullet_time: `Enemies move and fire at ${enemySpeed} speed. Their bullets travel at ${formatDecimal(buffs.slowBulletSpeedMps)} m/s`,
       aimbot: "Tracks the visible head closest to your crosshair. Release fire after each locked shot",
-      berserker: `+${killExtension} per kill to all buff timers. Auto-collect one bonus orb at ${buffs.berserkerBonusKills} kills`,
+      berserker: buffs.fixedBerserker
+        ? `Each kill adds ${killExtension} to other timers, up to ${standardDurationLabel}. Berserker cannot refresh. Auto-collect one bonus orb at ${buffs.berserkerBonusKills} kills`
+        : `+${killExtension} per kill to all buff timers. Auto-collect one bonus orb at ${buffs.berserkerBonusKills} kills`,
       health_boost: shieldPersists
         ? `Absorb ${shieldLabel} damage before losing HP. Pick up Iron Skin again to refill`
         : `+${shieldLabel} overshield (absorbs damage first)`,

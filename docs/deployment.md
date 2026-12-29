@@ -31,6 +31,20 @@ The production game uses PostgreSQL 16 on Neon in AWS us-east-1 through the `SCO
 - Vite development uses an in-memory store. [Connection selection](../server/store/connection.ts) for authorized offline maintenance prefers `POSTGRES_URL_NON_POOLING`, `DATABASE_URL_UNPOOLED`, then the write settings. Use a disposable local database for [integration tests](development.md#real-postgresql-integration).
 - Inspect options with `pnpm <command> -- --help`. `db:export` creates a private audit workbook, `db:reconcile` writes schema and data changes and `db:validate-constraints` validates constraints. Confirm the target and backup before any writes. Never commit private exports or connection details.
 
+## Run history upgrade
+
+Before deploying the updated game to a database with restricted gameplay permissions, apply the following as the schema owner. The standard [schema maintenance](../server/store/sql.ts) includes both changes on owner-managed installs. Check that the gameplay role can insert and read both columns. Existing table-wide grants cover new columns.
+
+```sql
+ALTER TABLE shared_champion_runs
+  ADD COLUMN IF NOT EXISTS buff_usage JSONB,
+  ADD COLUMN IF NOT EXISTS extra_kills INTEGER CHECK (extra_kills BETWEEN 0 AND kills);
+```
+
+Accepted finishes include these values in the same insert as the score. Private run history and audit exports expose the summary. Compare `buff_usage->'byType'->'berserker'` and `buff_usage->>'longestFivePlusMs'` across matching profiles and revisions. SQL null means unavailable data. `extra_kills` counts enemies beyond the first on each multi-kill shot.
+
+New human tokens last six hours from issue. Previously issued sessions retain their original expiry. Deploy the server and matching client together to keep profile validation in sync. A rejected finish with no stored summary cannot be reconstructed from the token.
+
 ## Desktop performance
 
 Filter runtime logs for `[play-performance]` on `/api/performance` and compare equal time windows by deployment. Count `ready` lines by `preparation`, `submit` and `fps` separately. For example, the share waiting at least 10 seconds after submitting is the sum of the three largest `submit` buckets divided by all `ready` lines. Count `failed` lines by `stage`. A retry can succeed on the same page, so these counts can overlap.

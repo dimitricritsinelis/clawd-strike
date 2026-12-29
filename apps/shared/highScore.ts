@@ -8,6 +8,7 @@ import {
   type GameplayProfileIdentity,
   type GameplayProfileId,
 } from "./gameplayProfile.js";
+import { parseBuffUsage, type BuffUsageSummary } from "./buffUsage.js";
 
 export const HIGH_SCORE_MAP_ID_MAX_LENGTH = 64;
 const SITEWIDE_CHAMPION_SCOPE = "sitewide";
@@ -25,7 +26,12 @@ const LATER_WAVE_SIZE = 14;
 export const SHARED_CHAMPION_FIRE_INTERVAL_S = 60 / 1200;
 const SHARED_CHAMPION_KILL_SCORE = 5;
 const SHARED_CHAMPION_WAVE_SCORE_INCREMENT = 2;
-export const SHARED_CHAMPION_RUN_TOKEN_TTL_MS = 30 * 60 * 1000;
+// Human runs have unlimited waves. Their wall clock also includes every
+// intermission and pause. Keep the existing deadline for Agent Mode.
+export const SHARED_CHAMPION_RUN_TOKEN_TTL_MS = {
+  human: 6 * 60 * 60 * 1000,
+  agent: 30 * 60 * 1000,
+} as const;
 export const SHARED_CHAMPION_SCORE_WRITE_ENDPOINT = "/api/high-score";
 export const SHARED_CHAMPION_RUN_START_ENDPOINT = "/api/run/start";
 export const SHARED_CHAMPION_RUN_FINISH_ENDPOINT = "/api/run/finish";
@@ -84,6 +90,7 @@ export type SharedChampionRunSummary = {
   kills: number;
   /** Deaths beyond the first on each multi-kill bullet. */
   extraKills?: number;
+  buffUsage?: BuffUsageSummary;
   headshots: number;
   headshotsPerWave: number[];
   shotsFired: number;
@@ -409,9 +416,14 @@ export function normalizeSharedChampionRunSummary(value: unknown): SharedChampio
   if (extraKills !== undefined
     && (typeof extraKills !== "number" || !Number.isSafeInteger(extraKills) || extraKills < 0)) return null;
 
+  const survivalTimeS = normalizeRunSeconds(record.survivalTimeS);
+  const kills = normalizeRunCount(record.kills);
+  // The competitive clock rounds to tenths, whereas buff intervals use milliseconds.
+  const buffUsage = parseBuffUsage(record.buffUsage, Math.round(survivalTimeS * 1000) + 50, kills);
   return {
-    survivalTimeS: normalizeRunSeconds(record.survivalTimeS),
-    kills: normalizeRunCount(record.kills),
+    survivalTimeS,
+    kills,
+    ...(buffUsage ? { buffUsage } : {}),
     ...(typeof extraKills === "number" ? { extraKills } : {}),
     headshots: normalizeRunCount(record.headshots),
     headshotsPerWave,
@@ -656,6 +668,19 @@ export function validateSharedChampionRunSummary(
     return {
       ok: false,
       reason: "shots-fired-exceed-cap",
+      computedScore,
+      elapsedMs: activeElapsedMs,
+      maxKills,
+      maxShotsFired,
+    };
+  }
+
+  // With hours of play, the per-shot ceiling alone no longer ensures the
+  // wave-scaled score fits the INTEGER columns in both runs and champions.
+  if (computedScore > 2_147_483_647) {
+    return {
+      ok: false,
+      reason: "score-out-of-range",
       computedScore,
       elapsedMs: activeElapsedMs,
       maxKills,

@@ -33,7 +33,7 @@ function createEntry(type: BuffType, effect: string) {
   bar.setAttribute("aria-hidden", "true");
   detail.textContent = effect;
   el.append(definition.name, " ", timer, " ", detail, bar);
-  return { el, timer, detail, effect, bar, notice, durationS: 0, fill: -1, shine: 0 };
+  return { el, timer, detail, effect, bar, notice, durationS: 0, remainingS: 0, fill: -1, shine: 0 };
 }
 
 type CombatState = { rpm: number; rushS: number; steady: number; berserkerKills: number };
@@ -139,20 +139,20 @@ export class BuffTextHud {
     this.gainS = Math.max(0, this.gainS - dt);
     if (this.gainS === 0 && this.gain.parentElement) this.gain.remove();
     this.syncCaptions(buffs);
+    const tuning = this.tuning.buffs;
     for (const buff of buffs) {
       const type = buff.type;
       const entry = this.entries.get(type)!;
-      // The existing fill is authoritative. Highlight the newly earned time
-      // on each extended clock, never on Iron Skin's separate shield meter.
-      if (extension > 0 && !buff.persistent && entry.durationS > 0) entry.shine = .4;
+      // Capped clocks can gain different amounts from the same kill.
+      if (extension > 0 && entry.durationS > 0 && buff.remainingS > entry.remainingS) entry.shine = .4;
+      entry.remainingS = buff.remainingS;
       if (entry.shine > 0) {
         entry.shine = Math.max(0, entry.shine - dt);
         entry.bar.classList.toggle("refill", entry.shine > 0);
         entry.bar.style.setProperty("--refill", (entry.shine / .4).toFixed(2));
       }
       if (type === "god_mode") entry.el.classList.toggle("ending", buff.remainingS <= 1);
-      // A Berserker extension can exceed the original timer. Keep draining
-      // from that high point even while the counter exceeds the base duration.
+      // Agent mode can still extend a timer past its original duration.
       entry.durationS = Math.max(entry.durationS, buff.durationS, buff.remainingS);
       const fraction = buff.persistent ? shield / this.shieldCapacity : buff.remainingS / entry.durationS;
       const fill = Math.round(BAR_STEPS * clamp01(fraction));
@@ -163,7 +163,8 @@ export class BuffTextHud {
       const time = buffTimeLabel(buff);
       if (entry.timer.textContent !== time) entry.timer.textContent = time;
       if (type === "berserker") {
-        if (extension > 0) {
+        // Only Agent mode grants the full amount to Berserker itself.
+        if (!tuning.fixedBerserker && extension > 0) {
           this.gain.textContent = `+${extension}s`;
           entry.el.append(this.gain);
           this.gainS = .85;
@@ -173,7 +174,6 @@ export class BuffTextHud {
           this.gain.style.setProperty("--lift", `${((.85 - this.gainS) * 12).toFixed(1)}px`);
         }
       }
-      const tuning = this.tuning.buffs;
       let detail = entry.effect;
       if (type === "health_boost") detail = shieldLabel(shield, this.shieldCapacity);
       if (state) {
@@ -186,7 +186,7 @@ export class BuffTextHud {
         } else if (type === "berserker") {
           const progress = state.berserkerKills >= tuning.berserkerBonusKills
             ? "Orb earned" : `Orb ${state.berserkerKills}/${tuning.berserkerBonusKills}`;
-          detail = `+${tuning.killExtensionS}s/kill · ${progress}`;
+          detail = `${tuning.fixedBerserker ? "Other buffs " : ""}+${tuning.killExtensionS}s/kill · ${progress}`;
         }
       }
       if (entry.detail.textContent !== detail) entry.detail.textContent = detail;

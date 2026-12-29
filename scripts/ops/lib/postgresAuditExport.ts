@@ -116,7 +116,7 @@ const RELATION_METADATA: Record<string, Omit<RelationDefinition, "relationName" 
     orderByClause: 'ORDER BY "created_at" DESC, "run_id" DESC',
     timestampColumn: "created_at",
     purpose: "Validated run history used for admin stats and champion derivation.",
-    collectedFields: "Run id, player name/name key, control mode, map id, ruleset, start/end timing, elapsed time, score, kills, headshots, shots fired/hit, accuracy, waves cleared/reached, death cause, champion-updated flag, build id, client IP fingerprint, user-agent fingerprint, created timestamp.",
+    collectedFields: "Run id, player name/name key, control mode, map id, ruleset, start/end timing, elapsed time, score, kills, extra kills on multi-kill shots, headshots, shots fired/hit, accuracy, waves cleared/reached, optional buff usage summary, death cause, champion-updated flag, build id, client IP fingerprint, user-agent fingerprint, created timestamp.",
     logicalRelationships: "Finalized run record for a claimed run token. Correlates to shared_champion_scores and audit rows by run attributes and run id, but no foreign keys are enforced.",
     retentionCleanup: "No automated cleanup. Rows remain as durable run history.",
   },

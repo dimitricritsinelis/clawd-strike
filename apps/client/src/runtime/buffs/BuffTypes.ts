@@ -1,11 +1,5 @@
-/** The drop pool and the order used for buff captions and the guide. */
-export const BUFF_TYPES = [
-  "speed_boost", "rapid_fire", "unlimited_ammo", "health_boost",
-  "vampire", "one_tap", "god_mode",
-  "chain_lightning", "explosive_rounds", "bullet_time", "aimbot", "berserker",
-] as const;
-
-export type BuffType = (typeof BUFF_TYPES)[number];
+import type { BuffType } from "../../../../shared/buffUsage";
+export { BUFF_TYPES, type BuffType } from "../../../../shared/buffUsage";
 
 export type BuffDefinition = {
   type: BuffType;

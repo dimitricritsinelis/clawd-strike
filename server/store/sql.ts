@@ -184,7 +184,9 @@ export const CREATE_RUNS_TABLE_SQL = `
     build_id VARCHAR(128),
     client_ip_fingerprint TEXT,
     user_agent_fingerprint TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    buff_usage JSONB,
+    extra_kills INTEGER CHECK (extra_kills BETWEEN 0 AND kills)
   );
 `;
 
@@ -193,7 +195,9 @@ export const ALTER_RUNS_PROFILE_TABLE_SQL = `
     ADD COLUMN IF NOT EXISTS balance_season TEXT,
     ADD COLUMN IF NOT EXISTS profile_id TEXT,
     ADD COLUMN IF NOT EXISTS tuning_revision TEXT,
-    ADD COLUMN IF NOT EXISTS board_key TEXT;
+    ADD COLUMN IF NOT EXISTS board_key TEXT,
+    ADD COLUMN IF NOT EXISTS buff_usage JSONB,
+    ADD COLUMN IF NOT EXISTS extra_kills INTEGER CHECK (extra_kills BETWEEN 0 AND kills);
 `;
 
 export const CREATE_RUNS_INDEX_SQL = `
@@ -359,14 +363,16 @@ export const RUN_COLUMNS_SQL = `run_id,
     build_id,
     client_ip_fingerprint,
     user_agent_fingerprint,
-    created_at`;
+    created_at,
+    buff_usage,
+    extra_kills`;
 
 const INSERT_RUN = `
   INSERT INTO shared_champion_runs (
     ${RUN_COLUMNS_SQL}
   )
   VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29
   )`;
 
 export const INSERT_RUN_SQL = `${INSERT_RUN}

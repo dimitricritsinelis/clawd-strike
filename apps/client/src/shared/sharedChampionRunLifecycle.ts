@@ -6,6 +6,9 @@ import {
   type SharedChampionRunSummary,
 } from "../../../shared/highScore";
 
+import type { BuffType, BuffUsageSummary } from "../../../shared/buffUsage.js";
+import { RunBuffUsage } from "./runBuffUsage.js";
+
 type SharedChampionCompetitiveTelemetry = Readonly<{
   kills: number;
   extraKills: number;
@@ -19,6 +22,7 @@ export type SharedChampionRunCompletion<TSession> = Readonly<{
   generation: number;
   activeTimeS: number;
   telemetry: SharedChampionCompetitiveTelemetry;
+  buffUsage: BuffUsageSummary;
   sessionPromise: Promise<TSession | null>;
 }>;
 
@@ -43,7 +47,8 @@ export function createSharedChampionRunSummary<TSession>(
       ? Math.max(0.1, Math.round(Math.max(0, completion.activeTimeS) * 10) / 10)
       : 0,
     kills: telemetry.kills,
-    ...(telemetry.extraKills > 0 ? { extraKills: telemetry.extraKills } : {}),
+    extraKills: telemetry.extraKills,
+    ...(completion ? { buffUsage: completion.buffUsage } : {}),
     headshots: telemetry.headshots,
     headshotsPerWave,
     shotsFired: telemetry.shotsFired,
@@ -61,6 +66,7 @@ type RunEpisode<TSession> = {
   activeFrame: boolean;
   completed: boolean;
   canceled: boolean;
+  buffs: RunBuffUsage;
   telemetry: {
     kills: number;
     extraKills: number;
@@ -81,7 +87,10 @@ export class SharedChampionRunLifecycle<TSession> {
   private nextGeneration = 0;
   private current: RunEpisode<TSession> | null = null;
 
-  begin(startSession: () => Promise<TSession | null>): number {
+  begin(
+    startSession: () => Promise<TSession | null>,
+    activeBuffs?: () => readonly { type: BuffType }[],
+  ): number {
     this.cancelCurrent();
 
     const episode: RunEpisode<TSession> = {
@@ -91,6 +100,7 @@ export class SharedChampionRunLifecycle<TSession> {
       activeFrame: false,
       completed: false,
       canceled: false,
+      buffs: new RunBuffUsage(),
       telemetry: {
         kills: 0,
         extraKills: 0,
@@ -113,6 +123,10 @@ export class SharedChampionRunLifecycle<TSession> {
       .then((session) => {
         if (episode.canceled || session === null) {
           return null;
+        }
+        // A slow start can leave buffs active when competitive timing begins.
+        if (!episode.completed && activeBuffs) {
+          for (const { type } of activeBuffs()) episode.buffs.activate(type, 0, "carried");
         }
         episode.sessionReady = true;
         return session;
@@ -142,6 +156,17 @@ export class SharedChampionRunLifecycle<TSession> {
     if (this.current) this.current.activeFrame = false;
   }
 
+  // Walk-over pickups and expiry resolve just after endActiveFrame at the same timestamp.
+  recordBuffPickup(type: BuffType, bonus: boolean): void {
+    const episode = this.current;
+    if (episode?.sessionReady) episode.buffs.activate(type, episode.activeTimeS, bonus ? "bonus" : "pickup");
+  }
+
+  recordBuffExpiry(type: BuffType): void {
+    const episode = this.current;
+    if (episode?.sessionReady) episode.buffs.expire(type, episode.activeTimeS);
+  }
+
   recordShotFired(): void {
     const episode = this.getActiveTelemetryEpisode();
     if (!episode) return;
@@ -164,6 +189,7 @@ export class SharedChampionRunLifecycle<TSession> {
       episode.telemetry.headshotsPerWave.push(0);
     }
     episode.telemetry.kills += 1;
+    episode.buffs.kill();
     if (!isHeadshot) return;
     episode.telemetry.headshots += 1;
     episode.telemetry.headshotsPerWave[waveIndex] =
@@ -181,6 +207,7 @@ export class SharedChampionRunLifecycle<TSession> {
     return Object.freeze({
       generation: episode.generation,
       activeTimeS: episode.activeTimeS,
+      buffUsage: episode.buffs.finish(episode.activeTimeS),
       telemetry: Object.freeze({
         kills: episode.telemetry.kills,
         extraKills: episode.telemetry.extraKills,

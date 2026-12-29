@@ -1,3 +1,4 @@
+import type { BuffUsageSummary } from "../apps/shared/buffUsage.js";
 import {
   HIGH_SCORE_MAP_ID_MAX_LENGTH,
   SHARED_CHAMPION_SCORE_RULESET,
@@ -68,9 +69,12 @@ export type SharedChampionRunRecord = {
   elapsedMs: number;
   score: number;
   kills: number;
+  extraKills: number | null;
   headshots: number;
   shotsFired: number;
   shotsHit: number;
+  /** Missing telemetry on older clients and score-only audit recoveries is distinct from zero pickups. */
+  buffUsage: BuffUsageSummary | null;
   accuracyPct: number;
   wavesCleared: number;
   waveReached: number;

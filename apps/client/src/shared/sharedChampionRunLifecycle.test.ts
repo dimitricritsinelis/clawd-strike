@@ -7,6 +7,10 @@ import {
   createSharedChampionRunSummary,
 } from "./sharedChampionRunLifecycle.js";
 
+const emptyBuffUsage = {
+  maxStack: 0, fivePlusMs: 0, longestFivePlusMs: 0, fivePlusKills: 0, fivePlusBerserkerMs: 0, bonusOrbs: 0, byType: {},
+};
+
 function deferred<T>(): {
   promise: Promise<T>;
   resolve: (value: T) => void;
@@ -54,6 +58,8 @@ test("counts competitive active time only after the matching session is ready", 
   const summary = createSharedChampionRunSummary(completion, "enemy-fire");
   assert.deepEqual(summary, {
     survivalTimeS: 1.3,
+    buffUsage: emptyBuffUsage,
+    extraKills: 0,
     kills: 11,
     headshots: 2,
     headshotsPerWave: [1, 1],
@@ -89,6 +95,7 @@ test("a multi-kill bullet earns one hit and only the direct headshot bonus", asy
   const summary = createSharedChampionRunSummary(lifecycle.complete(), "enemy-fire");
   assert.deepEqual(summary, {
     survivalTimeS: 2,
+    buffUsage: emptyBuffUsage,
     kills: 4,
     extraKills: 2,
     headshots: 1,
@@ -169,4 +176,75 @@ test("a reinforced wave keeps its headshot bucket through the final kill", async
   assert.deepEqual(summary.headshotsPerWave, [0, 0, 2, 2, 3, 1]);
   assert.equal(summary.finalScore, 651);
   assert.equal(validateSharedChampionRunSummary(summary, 10_000).ok, true);
+});
+
+test("buff totals count refreshes and overlapping kills without splitting streaks at wave breaks", async () => {
+  const run = new SharedChampionRunLifecycle<string>();
+  run.begin(async () => "run", () => [{ type: "health_boost" }]);
+  run.recordBuffPickup("health_boost", false); // Before the session, only its carried uptime counts.
+  await Promise.resolve();
+  await Promise.resolve();
+  run.beginActiveFrame(1);
+  run.endActiveFrame();
+  for (const type of ["berserker", "one_tap", "god_mode", "bullet_time"] as const) {
+    run.recordBuffPickup(type, false);
+  }
+  run.beginActiveFrame(3);
+  run.recordShotFired();
+  run.recordShotHit(3);
+  for (let i = 0; i < 3; i++) run.recordKill(false);
+  run.endActiveFrame();
+  run.recordBuffPickup("chain_lightning", true);
+  run.recordBuffPickup("one_tap", false);
+  run.beginActiveFrame(0);
+  run.recordKill(true);
+  run.recordBuffExpiry("health_boost");
+  run.beginActiveFrame(1);
+  run.recordBuffExpiry("one_tap");
+  run.beginActiveFrame(2);
+  run.recordBuffPickup("one_tap", false);
+  run.beginActiveFrame(1.049);
+  run.endActiveFrame();
+  const summary = createSharedChampionRunSummary(run.complete(), "enemy-fire");
+  const usage = summary.buffUsage!;
+  assert.deepEqual(normalizeSharedChampionRunSummary(summary)?.buffUsage, usage);
+  assert.equal(usage.maxStack, 6);
+  assert.equal(usage.fivePlusMs, 5049);
+  assert.equal(usage.fivePlusBerserkerMs, 5049);
+  assert.equal(usage.longestFivePlusMs, 4000);
+  assert.equal(usage.fivePlusKills, 3);
+  assert.equal(usage.bonusOrbs, 1);
+  assert.deepEqual(usage.byType.one_tap, {
+    activations: 2, refreshes: 1, activeMs: 5049, longestMs: 4000, kills: 3,
+  });
+  assert.deepEqual(usage.byType.health_boost, {
+    activations: 0, refreshes: 0, activeMs: 4000, longestMs: 4000, kills: 3,
+  });
+  assert.equal(usage.byType.chain_lightning?.kills, 0);
+  assert.equal(usage.byType.berserker?.activeMs, 7049);
+  run.begin(async () => "restart");
+  assert.deepEqual(run.complete()?.buffUsage, emptyBuffUsage);
+  assert.equal(usage.fivePlusKills, 3);
+});
+
+test("Berserker overlap ends even when five other buffs continue into the next activation", async () => {
+  const run = new SharedChampionRunLifecycle<string>();
+  run.begin(async () => "run");
+  await Promise.resolve();
+  await Promise.resolve();
+  for (const type of ["vampire", "rapid_fire", "one_tap", "god_mode", "bullet_time"] as const) {
+    run.recordBuffPickup(type, false);
+  }
+  run.beginActiveFrame(2);
+  run.recordBuffPickup("berserker", false);
+  run.beginActiveFrame(12);
+  run.recordBuffExpiry("berserker");
+  run.beginActiveFrame(1);
+  run.recordBuffPickup("berserker", false);
+  run.beginActiveFrame(4);
+  const usage = run.complete()!.buffUsage;
+  assert.equal(usage.fivePlusMs, 19000);
+  assert.equal(usage.longestFivePlusMs, 19000);
+  assert.equal(usage.fivePlusBerserkerMs, 16000);
+  assert.equal(usage.byType.berserker?.longestMs, 12000);
 });

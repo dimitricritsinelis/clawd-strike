@@ -175,6 +175,7 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.equal(tuning.buffs.enemyTimeScale, .25);
   assert.equal(tuning.buffs.slowBulletSpeedMps, 10);
   assert.equal(tuning.buffs.berserkerBonusKills, 3);
+  assert.equal(tuning.buffs.fixedBerserker, true);
   assert.equal(tuning.buffs.rapidReloadSpeedMultiplier, 1.35);
   assert.equal(tuning.buffs.freeReloads, true);
   assert.equal(tuning.buffs.vampireKillHeal, 30);
@@ -203,12 +204,15 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   });
 });
 
-test("all profiles share the exact Desktop Human balance baseline", () => {
+test("only the Agent Berserker window differs from the Desktop Human balance baseline", () => {
   for (const tuning of Object.values(GAMEPLAY_TUNINGS)) {
+    const expectedBuffs = tuning === DESKTOP_AGENT_GAMEPLAY_TUNING
+      ? { ...DESKTOP_HUMAN_BALANCE_BASELINE.buffs, fixedBerserker: false }
+      : DESKTOP_HUMAN_BALANCE_BASELINE.buffs;
     assert.equal(tuning.waves, DESKTOP_HUMAN_BALANCE_BASELINE.waves);
     assert.equal(tuning.enemy, DESKTOP_HUMAN_BALANCE_BASELINE.enemy);
     assert.equal(tuning.player, DESKTOP_HUMAN_BALANCE_BASELINE.player);
-    assert.equal(tuning.buffs, DESKTOP_HUMAN_BALANCE_BASELINE.buffs);
+    if (tuning !== DESKTOP_AGENT_GAMEPLAY_TUNING) assert.equal(tuning.buffs, expectedBuffs);
     assert.equal(tuning.flow, DESKTOP_HUMAN_BALANCE_BASELINE.flow);
     assert.deepEqual(
       {
@@ -218,7 +222,7 @@ test("all profiles share the exact Desktop Human balance baseline", () => {
         buffs: tuning.buffs,
         flow: tuning.flow,
       },
-      DESKTOP_HUMAN_BALANCE_BASELINE,
+      { ...DESKTOP_HUMAN_BALANCE_BASELINE, buffs: expectedBuffs },
     );
   }
 

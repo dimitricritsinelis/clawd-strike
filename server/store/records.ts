@@ -42,6 +42,7 @@ import {
   INSERT_RUN_IF_MISSING_SQL,
   INSERT_RUN_SQL,
 } from "./sql.js";
+import { parseBuffUsage } from "../../apps/shared/buffUsage.js";
 
 const warnedMalformedChampionRows = new Set<string>();
 
@@ -136,9 +137,11 @@ export function mapRunRow(row: RunRow): SharedChampionRunRecord {
     elapsedMs: row.elapsed_ms,
     score: row.score,
     kills: row.kills,
+    extraKills: row.extra_kills,
     headshots: row.headshots,
     shotsFired: row.shots_fired,
     shotsHit: row.shots_hit,
+    buffUsage: parseBuffUsage(row.buff_usage),
     accuracyPct: roundMetric(row.accuracy_pct, 1),
     wavesCleared: row.waves_cleared,
     waveReached: row.wave_reached,
@@ -269,9 +272,12 @@ export function normalizeRunRecord(input: {
     elapsedMs: derived.elapsedMs,
     score: derived.score,
     kills: input.summary.kills,
+    // A tracked run can omit zero extras. Earlier clients did not always count them.
+    extraKills: input.summary.extraKills ?? (input.summary.buffUsage ? 0 : null),
     headshots: input.summary.headshots,
     shotsFired: input.summary.shotsFired,
     shotsHit: input.summary.shotsHit,
+    buffUsage: input.summary.buffUsage ?? null,
     accuracyPct: derived.accuracyPct,
     wavesCleared: derived.wavesCleared,
     waveReached: derived.waveReached,
@@ -313,6 +319,8 @@ function getRunInsertValues(run: SharedChampionRunRecord): unknown[] {
     run.clientIpFingerprint,
     run.userAgentFingerprint,
     run.createdAt,
+    run.buffUsage,
+    run.extraKills,
   ];
 }
 

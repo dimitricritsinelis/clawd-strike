@@ -65,9 +65,11 @@ export type RunRow = {
   elapsed_ms: number;
   score: number;
   kills: number;
+  extra_kills: number | null;
   headshots: number;
   shots_fired: number;
   shots_hit: number;
+  buff_usage: unknown;
   accuracy_pct: number;
   waves_cleared: number;
   wave_reached: number;

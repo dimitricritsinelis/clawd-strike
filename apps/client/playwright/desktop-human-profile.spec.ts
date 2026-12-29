@@ -111,7 +111,7 @@ test("desktop-human profile freezes its three-second intermission and continues 
   ).toEqual([]);
 });
 
-test("buffs start at 12 seconds and carry at least six through automatic and skipped breaks", async ({ page }, testInfo) => {
+test("buffs carry at least six seconds through breaks except for Berserker's fixed window", async ({ page }, testInfo) => {
   await page.goto(buildRuntimeUrl(testInfo.project.use.baseURL as string, {
     autostart: "human", agentName: "BuffCarry",
     extraSearchParams: { qa: 1, floors: "blockout", walls: "blockout", ao: 0, god: 1, seed: 2 },
@@ -146,6 +146,31 @@ test("buffs start at 12 seconds and carry at least six through automatic and ski
   await expect(bloodlust).toHaveText("6s");
   await advanceRuntime(page, 6000);
   await expect(page.locator(".hud-buff-captions > div")).toHaveCount(0);
+
+  // Wave 3 has ten simultaneous enemies plus two reserves. Neither a wipe,
+  // a duplicate pickup nor the next wave can restart Berserker's clock.
+  const berserker = timer("Berserker");
+  await page.evaluate(() => {
+    window.__debug_set_buff_vignette!({ type: "berserker" });
+    window.__debug_set_buff_vignette!({ type: "rapid_fire", exclusive: false });
+  });
+  await advanceRuntime(page, 8300);
+  await expect(berserker).toHaveText("4s");
+  await page.evaluate(() => window.__debug_eliminate_all_bots!());
+  await advanceRuntime(page, 100);
+  await expect(bloodlust).toHaveText("12s");
+  await expect(berserker).toHaveText("4s");
+  await expect(page.locator(".hud-buff-notices")).toContainText("Bonus");
+  await page.evaluate(() => {
+    window.__debug_set_buff_vignette!({ type: "berserker", exclusive: false });
+    window.__debug_eliminate_all_bots!();
+  });
+  await advanceRuntime(page, 3200);
+  await expect(berserker).toHaveText("4s");
+  await expect(bloodlust).toHaveText("12s");
+  await advanceRuntime(page, 3700);
+  await expect(berserker).toHaveCount(0);
+  await expect(bloodlust).toHaveText("9s");
 });
 
 test("reinforcements count toward the HUD, wave clear and points even after simultaneous eliminations", async ({ page }, testInfo) => {

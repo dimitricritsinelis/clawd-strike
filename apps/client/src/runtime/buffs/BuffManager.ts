@@ -104,6 +104,7 @@ export class BuffManager {
   private readonly carryPityAcrossWaves: boolean;
   private readonly recentExclusionCount: number;
   private readonly carrySelectionAcrossWaves: boolean;
+  private readonly fixedBerserker: boolean;
   private readonly killExtensionS: number;
   private readonly standardDurationS: number;
   private readonly waveStartMinimumS: number;
@@ -126,9 +127,10 @@ export class BuffManager {
     this.carryPityAcrossWaves = tuning?.pity.carryAcrossWaves ?? true;
     this.recentExclusionCount = tuning?.selection.recentExclusionCount ?? 2;
     this.carrySelectionAcrossWaves = tuning?.selection.carryAcrossWaves ?? true;
-    this.killExtensionS = tuning?.killExtensionS ?? 2;
-    this.bonusKills = tuning?.berserkerBonusKills ?? 3;
     const timers = tuning ?? DESKTOP_HUMAN_BALANCE_BASELINE.buffs;
+    this.fixedBerserker = timers.fixedBerserker;
+    this.killExtensionS = timers.killExtensionS;
+    this.bonusKills = timers.berserkerBonusKills;
     this.standardDurationS = timers.standardDurationS;
     this.waveStartMinimumS = timers.waveStartMinimumS;
     this.orbLifetimeS = tuning?.orbLifetimeS ?? ORB_LIFETIME_S;
@@ -161,8 +163,10 @@ export class BuffManager {
     deathPosition: { x: number; y: number; z: number },
   ): BuffDropResult {
     if (this.isBuffActive("berserker")) {
-      for (const buff of this.activeBuffs.values()) {
-        if (!buff.persistent) buff.remainingS += this.killExtensionS;
+      for (const [type, buff] of this.activeBuffs) {
+        if (buff.persistent || (type === "berserker" && this.fixedBerserker)) continue;
+        const extended = buff.remainingS + this.killExtensionS;
+        buff.remainingS = this.fixedBerserker ? Math.min(extended, buff.durationS) : extended;
       }
       if (++this.berserkerKills === this.bonusKills) {
         // Independent of the normal drop, its pity counter and selection history.
@@ -207,9 +211,9 @@ export class BuffManager {
   onNewWave(): void {
     if (!this.carryPityAcrossWaves) this.consecutiveNonDrops = 0;
     if (!this.carrySelectionAcrossWaves) this.recentDrops.length = 0;
-    // Only lift short timers. A pickup refresh would reset Berserker progress.
-    for (const buff of this.activeBuffs.values()) {
-      if (!buff.persistent) buff.remainingS = Math.max(buff.remainingS, this.waveStartMinimumS);
+    for (const [type, buff] of this.activeBuffs) {
+      if (buff.persistent || (type === "berserker" && this.fixedBerserker)) continue;
+      buff.remainingS = Math.max(buff.remainingS, this.waveStartMinimumS);
     }
   }
 
@@ -451,7 +455,7 @@ export class BuffManager {
     return this.droppedOrbs.length;
   }
 
-  debugActivateBuff(type: BuffType): BuffPickupResult {
+  debugActivateBuff(type: BuffType): BuffPickupResult | "ignored" {
     return this.activateBuff(type);
   }
 
@@ -501,11 +505,15 @@ export class BuffManager {
     return picked;
   }
 
-  private activateBuff(type: BuffType, orb?: BuffOrb): BuffPickupResult {
-    if (type === "berserker") this.berserkerKills = 0;
+  private activateBuff(type: BuffType, orb?: BuffOrb): BuffPickupResult | "ignored" {
+    const existing = this.activeBuffs.get(type);
+    if (type === "berserker") {
+      // Consume a duplicate normally, but never queue a second window or bonus.
+      if (existing && this.fixedBerserker) return "ignored";
+      this.berserkerKills = 0;
+    }
     const persistent = this.persistentTypes.has(type);
     const durationS = persistent ? 0 : this.standardDurationS;
-    const existing = this.activeBuffs.get(type);
     if (existing) {
       // Refresh timer, then re-apply the effect. Refreshing the clock alone is
       // wrong for any buff whose effect can be consumed: an Iron Skin shield
