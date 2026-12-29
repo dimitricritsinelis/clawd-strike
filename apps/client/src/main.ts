@@ -14,14 +14,6 @@ import { parseAutoStartSelection } from "./runtime/utils/UrlParams";
 const creditsLink = document.querySelector<HTMLAnchorElement>("#credits-link");
 if (creditsLink) creditsLink.href = creditsUrl;
 
-// Only Vercel deployments serve the Insights endpoint.
-if (window.location.hostname.endsWith(".vercel.app")) {
-  const analytics = document.createElement("script");
-  analytics.defer = true;
-  analytics.src = "/_vercel/insights/script.js";
-  document.head.appendChild(analytics);
-}
-
 type LaunchState = "idle" | "warming" | "revealing" | "active";
 const REVEAL_DURATION_MS = 280;
 const REVEAL_BUFFER_MS = 96;

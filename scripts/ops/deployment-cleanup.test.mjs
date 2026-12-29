@@ -37,9 +37,16 @@ function fixture(projectId = game) {
   return { live, old, rows, removed, request };
 }
 
-test("only main is opted into automatic Git deployments", () => {
+test("the fallback game stays pinned when branches change", () => {
   const config = JSON.parse(readFileSync(new URL("../../vercel.json", import.meta.url)));
-  assert.deepEqual(config.git.deploymentEnabled, { "**": false, main: true });
+  assert.equal(config.git.deploymentEnabled, false);
+});
+
+test("the cleanup workflow can only target the museum", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/deployment-cleanup.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(workflow, /VERCEL_GAME_CLEANUP/);
+  const commands = [...workflow.matchAll(/deployment-cleanup\.mjs\s+(.+)/g)].map(match => match[1]);
+  assert.deepEqual(commands, ["museum --plan", "museum --apply"]);
 });
 
 for (const [site, project] of [["game", game], ["museum", museum]]) {

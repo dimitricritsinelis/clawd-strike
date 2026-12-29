@@ -50,7 +50,7 @@ export async function handleSharedChampionRequest(
   if (store === null) {
     return errorResponse(
       503,
-      "Shared champion storage is unavailable. Configure Vercel Marketplace Postgres (Neon recommended).",
+      "Shared champion storage is unavailable.",
     );
   }
 

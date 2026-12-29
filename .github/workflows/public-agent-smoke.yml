@@ -1,90 +1,66 @@
 name: Public Agent Smoke
 
 on:
-  repository_dispatch:
-    types: [vercel.deployment.ready]
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: public-agent-smoke-${{ github.event.client_payload.git.sha || 'live' }}
+  group: public-agent-smoke-live
   cancel-in-progress: false
 
 jobs:
   smoke-public:
-    if: >-
-      github.event_name != 'repository_dispatch' ||
-      (github.event.sender.login == 'vercel[bot]' &&
-       github.event.client_payload.project.id == 'prj_hIZDDdIJH3sAKX2ljzf7hNHOVydW' &&
-       github.event.client_payload.environment == 'production' &&
-       github.event.client_payload.git.ref == 'main')
-    permissions:
-      contents: read
-      statuses: write
     environment:
-      name: ${{ github.event_name == 'repository_dispatch' && 'production-smoke' || 'public-monitor' }}
+      name: public-monitor
       deployment: false
     # Keep the installed Playwright browser on its supported Linux release.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      BASE_URL: ${{ github.event.client_payload.url || 'https://clawd-strike.vercel.app/' }}
-      DEPLOY_SHA: ${{ github.event.client_payload.git.sha }}
+      BASE_URL: https://play.clawdstrike.workers.dev/
     steps:
-      # A repository_dispatch workflow runs at the default-branch HEAD. Report
-      # against the deployed commit even if main moves during the smoke.
-      - name: Verify the candidate and mark its check pending
-        id: candidate
-        if: github.event_name == 'repository_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$DEPLOY_SHA" =~ ^[a-f0-9]{40}$ ]]
-          ancestry=$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEPLOY_SHA...main" --jq .status)
-          [[ "$ancestry" == identical || "$ancestry" == ahead ]]
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$DEPLOY_SHA" --silent \
-            -f state=pending -f context=production-gameplay \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-
-      - name: Verify the immutable deployment URL
-        id: target
-        if: github.event_name == 'repository_dispatch'
-        run: '[[ "$BASE_URL" =~ ^https://clawd-strike-[a-z0-9]+-dimitri-projects\.vercel\.app/?$ ]]'
-
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.client_payload.git.sha || github.sha }}
           persist-credentials: false
 
-      # Reads the pnpm version from packageManager in package.json.
       - uses: pnpm/action-setup@v6
-
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-
-      # playwright is a devDependency of @clawd-strike/client, not of the
-      # workspace root, so it must be run through the client filter.
       - run: pnpm --filter @clawd-strike/client exec playwright install --with-deps chromium
 
+      # Manual promotion and rollback can leave production behind main. Read
+      # only the guide from the deployed revision and run the trusted local tests.
+      - name: Read the guide for the live revision
+        id: guide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revision=$(curl -fsS --max-time 20 -o /dev/null -w '%header{x-clawd-revision}' "${BASE_URL}skills.md")
+          if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Missing or invalid X-Clawd-Revision on the public guide."
+            exit 1
+          fi
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/apps/client/public/skills.md?ref=$revision" > "$RUNNER_TEMP/live-skills.md"
+
       - name: Public agent smoke
+        if: ${{ !cancelled() && steps.guide.outcome != 'skipped' }}
         timeout-minutes: 4
         run: pnpm smoke:public
-        env:
-          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ github.event_name == 'repository_dispatch' && secrets.VERCEL_AUTOMATION_BYPASS_SECRET || '' }}
 
-      # The live domain may intentionally serve an older release. Compare bytes
-      # only when the workflow knows exactly which commit built the target.
-      - name: Candidate skills.md matches its commit
-        if: ${{ !cancelled() && steps.target.outcome == 'success' }}
+      - name: Live skills.md matches its commit
+        if: ${{ !cancelled() && steps.guide.outcome == 'success' }}
         run: pnpm verify:skills
         env:
-          LOCAL_SKILLS_PATH: public/skills.md
-          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ github.event_name == 'repository_dispatch' && secrets.VERCEL_AUTOMATION_BYPASS_SECRET || '' }}
+          LOCAL_SKILLS_PATH: ${{ runner.temp }}/live-skills.md
 
       - name: Upload diagnostics
         if: failure()
@@ -94,13 +70,3 @@ jobs:
           path: artifacts/playwright/no-context-agent-smoke/
           if-no-files-found: ignore
           retention-days: 14
-
-      - name: Report the production candidate result
-        if: ${{ always() && steps.candidate.outcome == 'success' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ job.status == 'cancelled' && 'error' || job.status }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$DEPLOY_SHA" --silent \
-            -f state="$RESULT" -f context=production-gameplay \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
