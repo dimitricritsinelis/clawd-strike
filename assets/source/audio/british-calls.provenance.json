@@ -1,0 +1,894 @@
+{
+  "file": "apps/client/public/assets/audio/squad/british.mp3",
+  "sha256": "98ceba88debc4317077a50172b0a7e3eea60d8ecd781b1dfc7807e3338bf55fc",
+  "bytes": 428640,
+  "model": "https://huggingface.co/mlx-community/VoxCPM2-4bit/tree/dc9e5c187858da5f4a13dc4c247e297339216381",
+  "licenseEvidence": "Apache-2.0 model per pinned Hugging Face model card. Only synthesized dialogue is shipped.",
+  "author": "Original Clawd Strike English squad dialogue. Both references are original synthetic voices. No performer or other game audio was used.",
+  "format": "MPEG Layer III, mono, 24 kHz",
+  "generation": "Project-created synthetic voice references, their direct cuts and takes guided by one reference per actor. mlx-audio 0.6.12 on Apple Silicon, 9 inference steps, CFG 2.15, max tokens 85. English cuts only.",
+  "processing": "Original dry takes checked against source hashes. Timing in source seconds, speed ratios in rate where adjusted. See master_calls.py for pauses, endings, consonant edits, breath retention, cue-specific tone and dynamics, and mono MP3 guard padding at 24 kHz. Live room returns, positioning and occlusion in WeaponAudio.",
+  "references": {
+    "BA2": {
+      "seed": 947,
+      "text": "Right then, lads! ... On my mark! ... By the fountain! ... Stay sharp!",
+      "direction": "Adult English man from Birmingham in the West Midlands. Strong natural Brummie accent, quite a rounded baritone with a gravelly lower register and a tightly clipped, urgent delivery. He is shouting urgent commands across a noisy courtyard at the top of his voice. Natural, emphatic and forceful. Clear dry recording.",
+      "sha256": "5553e285d68143b6b1e4e5ab03b1ef911a841759614389ca1ea6305295d19f1a"
+    },
+    "BG1": {
+      "seed": 830,
+      "text": "You all right, mate? ... Get down! ... By the fountain! ... Move it!",
+      "direction": "A young British man from Manchester in the north of England. Authentic broad Mancunian accent with a brighter, slightly raspy tenor. Fast, loud, short, sharply projected orders. He is shouting urgent commands across a noisy courtyard at the top of his voice. Natural, emphatic and forceful. Clear dry recording.",
+      "sha256": "36f922641f43809e66f0984a9c635bfb7fc43fa17ee884d96b4321d535d7eba3"
+    }
+  },
+  "takes": {
+    "BA10ra": {
+      "text": "Contact! ... Eyes on! ... At the fountain!",
+      "seed": 3400,
+      "ref": "BA2",
+      "sha256": "29889774b2c8b9c3c71a6fc33188f6d6a46d29f9e8e7808eed6238530863808b"
+    },
+    "BA11ra": {
+      "text": "Changing mag! ... He’s running! ... I’ve got you!",
+      "seed": 3403,
+      "ref": "BA2",
+      "sha256": "4ebf58047b45d40bc91a52030b08b53e9b4133aec59d65da5f457afdd46563bf"
+    },
+    "BA12ra": {
+      "text": "Open fire! ... Keep firing! ... Moving up!",
+      "seed": 8122,
+      "ref": "BA2",
+      "sha256": "2e16e054eb504ab012aee93dc8170e5c0356730311b5d66873ce05b52e40733b"
+    },
+    "BA13ra": {
+      "text": "With me! ... Going round! ... Cut him off!",
+      "seed": 8125,
+      "ref": "BA2",
+      "sha256": "b22c570b65c281852eff31df4e7a379f5b89804b3892d10a70c07c07d968b229"
+    },
+    "BA14ra": {
+      "text": "Lost him! ... No visual! ... Man down!",
+      "seed": 8128,
+      "ref": "BA2",
+      "sha256": "5714452f789a0df3cfc0545661d92acc29753ded15c496eab085e51dc4f735eb"
+    },
+    "BA15ra": {
+      "text": "We’ve lost one! ... Taking fire! ... I’m pinned!",
+      "seed": 8131,
+      "ref": "BA2",
+      "sha256": "8effd85380745c80f07c1c3ee19ced832304e59d38f82bb7c34cbdd406514461"
+    },
+    "BA16ra": {
+      "text": "Check the corners! ... Spread out! ... One at the gate!",
+      "seed": 8134,
+      "ref": "BA2",
+      "sha256": "b4002043663427ffc58b0d6f8e8bc9a89d71627707a8c054eca4adea0f41256e"
+    },
+    "BA17ra": {
+      "text": "Left arch! ... Check the stalls! ... Which side?",
+      "seed": 8137,
+      "ref": "BA2",
+      "sha256": "3a7c7356ae3a238c8ce88cfbc46bd650d1c589e2f56fe410aa1826b91e73e01f"
+    },
+    "BA18ra": {
+      "text": "Reloading! ... I’ll take left! ... Still with me?",
+      "seed": 8140,
+      "ref": "BA2",
+      "sha256": "e004d04190b85c7cf64abc2a166c3b97c4ed0a04431e848978fc95386172bed1"
+    },
+    "BA19ra": {
+      "text": "On my mark!",
+      "seed": 8143,
+      "ref": "BA2",
+      "sha256": "191702504712fb0b909dd757eb84928ee92e35f69f72940670d8ef77067f2c8b"
+    },
+    "BG10ra": {
+      "text": "Got one! ... I see him! ... One by the fountain!",
+      "seed": 3480,
+      "ref": "BG1",
+      "sha256": "575717a8f6c1fafd75918227e3522077fd02ae7aeb240f9c47aafc8ebd6630de"
+    },
+    "BG11ra": {
+      "text": "Reloading! ... He’s legging it! ... Covering!",
+      "seed": 3483,
+      "ref": "BG1",
+      "sha256": "47793347ed3092d853a70027e022dd26416cfcfe1376b0a0c5f63a84d83769f7"
+    },
+    "BG12ra": {
+      "text": "Fire! ... Pin him down! ... Move up!",
+      "seed": 8202,
+      "ref": "BG1",
+      "sha256": "9f1334cd4b1a28ac091b8c3fa59f1860fb62b9cf54eb9829d3104c036ecec9fc"
+    },
+    "BG13ra": {
+      "text": "Stay close! ... Flanking! ... Get round him!",
+      "seed": 8205,
+      "ref": "BG1",
+      "sha256": "ce4daf36420aa061f5933ce740c70c39ed8e6ae64b376b05ccf12b5a72978442"
+    },
+    "BG14ra": {
+      "text": "He’s gone! ... Lost sight! ... Man down!",
+      "seed": 8208,
+      "ref": "BG1",
+      "sha256": "64212a1b1f26c9bc53a2c4007925a811076741d9d44cca94d2c3dd32acf3045e"
+    },
+    "BG15ra": {
+      "text": "We’ve lost one! ... I’m hit! ... Taking fire!",
+      "seed": 8211,
+      "ref": "BG1",
+      "sha256": "42f31e9bcc2b2eb53e3041f154395c26d7b6560891708c8c7cfbbc45bed15c5f"
+    },
+    "BG16ra": {
+      "text": "Watch the corners! ... Fan out! ... At the gate!",
+      "seed": 8214,
+      "ref": "BG1",
+      "sha256": "9c3a1a3dd3d96bf97804615fa9ede290312a22ce7cf0ac83a92c90100677132c"
+    },
+    "BG17ra": {
+      "text": "Left arch! ... Search the stalls! ... Which side?",
+      "seed": 8217,
+      "ref": "BG1",
+      "sha256": "c5a4d52cc61ccdb098c167f82b00acfa7ef6c8aa98883092f55d5fe3bfed2e74"
+    },
+    "BG18ra": {
+      "text": "I’m dry! Cover me! ... Right’s mine! ... Right behind you!",
+      "seed": 8220,
+      "ref": "BG1",
+      "sha256": "ae8b46a88b836a040317fbe1a42e1f0408889e45234bf707455952113617007c"
+    },
+    "BG19ra": {
+      "text": "Go now! ... Get down! ... I’ve got you!",
+      "seed": 8223,
+      "ref": "BG1",
+      "sha256": "a54bf2cfbeb73fcbe2062c4fe45f110a3a8db1b8d1dd82639f246b6d61aaf8da"
+    },
+    "BA2": {
+      "seed": 947,
+      "text": "Right then, lads! ... On my mark! ... By the fountain! ... Stay sharp!",
+      "direction": "Adult English man from Birmingham in the West Midlands. Strong natural Brummie accent, quite a rounded baritone with a gravelly lower register and a tightly clipped, urgent delivery. He is shouting urgent commands across a noisy courtyard at the top of his voice. Natural, emphatic and forceful. Clear dry recording.",
+      "sha256": "5553e285d68143b6b1e4e5ab03b1ef911a841759614389ca1ea6305295d19f1a"
+    },
+    "BG1": {
+      "seed": 830,
+      "text": "You all right, mate? ... Get down! ... By the fountain! ... Move it!",
+      "direction": "A young British man from Manchester in the north of England. Authentic broad Mancunian accent with a brighter, slightly raspy tenor. Fast, loud, short, sharply projected orders. He is shouting urgent commands across a noisy courtyard at the top of his voice. Natural, emphatic and forceful. Clear dry recording.",
+      "sha256": "36f922641f43809e66f0984a9c635bfb7fc43fa17ee884d96b4321d535d7eba3"
+    }
+  },
+  "clips": [
+    {
+      "actor": "A",
+      "cue": "contact",
+      "line": "Contact!",
+      "offsetMs": 0,
+      "durationMs": 955,
+      "take": "BA10ra",
+      "window": [
+        0,
+        0.86
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "contact",
+      "line": "Eyes on!",
+      "offsetMs": 955,
+      "durationMs": 805,
+      "take": "BA10ra",
+      "window": [
+        0.99,
+        1.7
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "fountain",
+      "line": "At the fountain!",
+      "offsetMs": 1760,
+      "durationMs": 1235,
+      "take": "BA10ra",
+      "window": [
+        2.1,
+        3.24
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "fountain",
+      "line": "By the fountain!",
+      "offsetMs": 2995,
+      "durationMs": 1175,
+      "take": "BA2",
+      "window": [
+        2.94,
+        4.02
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "reload",
+      "line": "Changing mag!",
+      "offsetMs": 4170,
+      "durationMs": 1115,
+      "take": "BA11ra",
+      "window": [
+        0.04,
+        1.06
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "running",
+      "line": "He’s running!",
+      "offsetMs": 5285,
+      "durationMs": 855,
+      "take": "BA11ra",
+      "window": [
+        1.39,
+        2.15
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "covering",
+      "line": "I’ve got you!",
+      "offsetMs": 6140,
+      "durationMs": 1015,
+      "take": "BA11ra",
+      "window": [
+        2.35,
+        3.27
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "fire",
+      "line": "Open fire!",
+      "offsetMs": 7155,
+      "durationMs": 1175,
+      "take": "BA12ra",
+      "window": [
+        0.07,
+        1.15
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "fire",
+      "line": "Keep firing!",
+      "offsetMs": 8330,
+      "durationMs": 1045,
+      "take": "BA12ra",
+      "window": [
+        1.56,
+        2.51
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "push",
+      "line": "Right then, lads!",
+      "offsetMs": 9375,
+      "durationMs": 1275,
+      "take": "BA2",
+      "window": [
+        0.02,
+        1.2
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "push",
+      "line": "Moving up!",
+      "offsetMs": 10650,
+      "durationMs": 901,
+      "take": "BA12ra",
+      "window": [
+        2.768,
+        3.57
+      ],
+      "rate": 0.941
+    },
+    {
+      "actor": "A",
+      "cue": "flank",
+      "line": "Going round!",
+      "offsetMs": 11551,
+      "durationMs": 1125,
+      "take": "BA13ra",
+      "window": [
+        1.04,
+        2.07
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "flank",
+      "line": "Cut him off!",
+      "offsetMs": 12676,
+      "durationMs": 765,
+      "take": "BA13ra",
+      "window": [
+        2.32,
+        2.99
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "lost",
+      "line": "Lost him!",
+      "offsetMs": 13441,
+      "durationMs": 805,
+      "take": "BA14ra",
+      "window": [
+        0,
+        0.71
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "lost",
+      "line": "No visual!",
+      "offsetMs": 14246,
+      "durationMs": 965,
+      "take": "BA14ra",
+      "window": [
+        1.18,
+        2.05
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "down",
+      "line": "Man down!",
+      "offsetMs": 15211,
+      "durationMs": 955,
+      "take": "BA14ra",
+      "window": [
+        2.3,
+        3.16
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "down",
+      "line": "We’ve lost one!",
+      "offsetMs": 16166,
+      "durationMs": 1235,
+      "take": "BA15ra",
+      "window": [
+        0.05,
+        1.19
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "pressure",
+      "line": "Taking fire!",
+      "offsetMs": 17401,
+      "durationMs": 1289,
+      "take": "BA15ra",
+      "window": [
+        1.36,
+        2.81
+      ],
+      "rate": 1.052
+    },
+    {
+      "actor": "A",
+      "cue": "pressure",
+      "line": "I’m pinned!",
+      "offsetMs": 18690,
+      "durationMs": 1081,
+      "take": "BA15ra",
+      "window": [
+        2.9,
+        3.84
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "search",
+      "line": "Check the corners!",
+      "offsetMs": 19771,
+      "durationMs": 1314,
+      "take": "BA16ra",
+      "window": [
+        0.04,
+        1.21
+      ],
+      "rate": 0.96
+    },
+    {
+      "actor": "A",
+      "cue": "search",
+      "line": "Spread out!",
+      "offsetMs": 21085,
+      "durationMs": 1033,
+      "take": "BA16ra",
+      "window": [
+        1.47,
+        2.37
+      ],
+      "rate": 0.96
+    },
+    {
+      "actor": "A",
+      "cue": "gate",
+      "line": "One at the gate!",
+      "offsetMs": 22118,
+      "durationMs": 1054,
+      "take": "BA16ra",
+      "window": [
+        2.79,
+        3.71
+      ],
+      "rate": 0.96
+    },
+    {
+      "actor": "A",
+      "cue": "leftArch",
+      "line": "Left arch!",
+      "offsetMs": 23172,
+      "durationMs": 1025,
+      "take": "BA17ra",
+      "window": [
+        0,
+        0.93
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "stalls",
+      "line": "Check the stalls!",
+      "offsetMs": 24197,
+      "durationMs": 1175,
+      "take": "BA17ra",
+      "window": [
+        1.19,
+        2.27
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "whichSide",
+      "line": "Which side?",
+      "offsetMs": 25372,
+      "durationMs": 815,
+      "take": "BA17ra",
+      "window": [
+        2.41,
+        3.13
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "reload",
+      "line": "Reloading!",
+      "offsetMs": 26187,
+      "durationMs": 1484,
+      "take": "BA18ra",
+      "window": [
+        0,
+        1.25
+      ],
+      "rate": 0.9
+    },
+    {
+      "actor": "A",
+      "cue": "takeLeft",
+      "line": "I’ll take left!",
+      "offsetMs": 27671,
+      "durationMs": 1144,
+      "take": "BA18ra",
+      "window": [
+        1.58,
+        2.54
+      ],
+      "rate": 0.916
+    },
+    {
+      "actor": "A",
+      "cue": "stillWithMe",
+      "line": "With me!",
+      "offsetMs": 28815,
+      "durationMs": 1067,
+      "take": "BA13ra",
+      "window": [
+        0.015,
+        0.963
+      ],
+      "rate": 0.961
+    },
+    {
+      "actor": "A",
+      "cue": "sayWhen",
+      "line": "On my mark!",
+      "offsetMs": 29882,
+      "durationMs": 1298,
+      "take": "BA19ra",
+      "window": [
+        0,
+        1.13
+      ],
+      "rate": 0.94
+    },
+    {
+      "actor": "G",
+      "cue": "contact",
+      "line": "Got one!",
+      "offsetMs": 31180,
+      "durationMs": 705,
+      "take": "BG10ra",
+      "window": [
+        0,
+        0.61
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "contact",
+      "line": "I see him!",
+      "offsetMs": 31885,
+      "durationMs": 875,
+      "take": "BG10ra",
+      "window": [
+        0.98,
+        1.76
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "fountain",
+      "line": "One by the fountain!",
+      "offsetMs": 32760,
+      "durationMs": 1295,
+      "take": "BG10ra",
+      "window": [
+        2.04,
+        3.24
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "fountain",
+      "line": "By the fountain!",
+      "offsetMs": 34055,
+      "durationMs": 1135,
+      "take": "BG1",
+      "window": [
+        2.01,
+        3.05
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "reload",
+      "line": "Reloading!",
+      "offsetMs": 35190,
+      "durationMs": 891,
+      "take": "BG11ra",
+      "window": [
+        0,
+        0.76
+      ],
+      "rate": 0.955
+    },
+    {
+      "actor": "G",
+      "cue": "running",
+      "line": "He’s legging it!",
+      "offsetMs": 36081,
+      "durationMs": 891,
+      "take": "BG11ra",
+      "window": [
+        1.06,
+        1.82
+      ],
+      "rate": 0.955
+    },
+    {
+      "actor": "G",
+      "cue": "covering",
+      "line": "Covering!",
+      "offsetMs": 36972,
+      "durationMs": 692,
+      "take": "BG11ra",
+      "window": [
+        2.04,
+        2.61
+      ],
+      "rate": 0.955
+    },
+    {
+      "actor": "G",
+      "cue": "fire",
+      "line": "Fire!",
+      "offsetMs": 37664,
+      "durationMs": 535,
+      "take": "BG12ra",
+      "window": [
+        0.03,
+        0.47
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "fire",
+      "line": "Pin him down!",
+      "offsetMs": 38199,
+      "durationMs": 775,
+      "take": "BG12ra",
+      "window": [
+        1.05,
+        1.73
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "push",
+      "line": "Move it!",
+      "offsetMs": 38974,
+      "durationMs": 670,
+      "take": "BG1",
+      "window": [
+        3.24,
+        3.815
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "push",
+      "line": "Stay close!",
+      "offsetMs": 39644,
+      "durationMs": 900,
+      "take": "BG13ra",
+      "window": [
+        0,
+        0.87
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "flank",
+      "line": "Flanking!",
+      "offsetMs": 40544,
+      "durationMs": 738,
+      "take": "BG13ra",
+      "window": [
+        1.21,
+        1.9
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "flank",
+      "line": "Get round him!",
+      "offsetMs": 41282,
+      "durationMs": 984,
+      "take": "BG13ra",
+      "window": [
+        2.05,
+        2.95
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "lost",
+      "line": "He’s gone!",
+      "offsetMs": 42266,
+      "durationMs": 785,
+      "take": "BG14ra",
+      "window": [
+        0,
+        0.69
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "lost",
+      "line": "Lost sight!",
+      "offsetMs": 43051,
+      "durationMs": 725,
+      "take": "BG14ra",
+      "window": [
+        0.89,
+        1.52
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "down",
+      "line": "Man down!",
+      "offsetMs": 43776,
+      "durationMs": 755,
+      "take": "BG14ra",
+      "window": [
+        1.79,
+        2.45
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "down",
+      "line": "We’ve lost one!",
+      "offsetMs": 44531,
+      "durationMs": 1045,
+      "take": "BG15ra",
+      "window": [
+        0,
+        0.95
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "pressure",
+      "line": "I’m hit!",
+      "offsetMs": 45576,
+      "durationMs": 685,
+      "take": "BG15ra",
+      "window": [
+        1.06,
+        1.65
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "pressure",
+      "line": "Taking fire!",
+      "offsetMs": 46261,
+      "durationMs": 1115,
+      "take": "BG15ra",
+      "window": [
+        1.97,
+        2.99
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "search",
+      "line": "Watch the corners!",
+      "offsetMs": 47376,
+      "durationMs": 1165,
+      "take": "BG16ra",
+      "window": [
+        0,
+        1.07
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "search",
+      "line": "Fan out!",
+      "offsetMs": 48541,
+      "durationMs": 635,
+      "take": "BG16ra",
+      "window": [
+        1.35,
+        1.89
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "gate",
+      "line": "At the gate!",
+      "offsetMs": 49176,
+      "durationMs": 825,
+      "take": "BG16ra",
+      "window": [
+        2.05,
+        2.78
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "leftArch",
+      "line": "Left arch!",
+      "offsetMs": 50001,
+      "durationMs": 1040,
+      "take": "BG17ra",
+      "window": [
+        0,
+        0.945
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "stalls",
+      "line": "Search the stalls!",
+      "offsetMs": 51041,
+      "durationMs": 1145,
+      "take": "BG17ra",
+      "window": [
+        1.04,
+        2.09
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "whichSide",
+      "line": "Which side?",
+      "offsetMs": 52186,
+      "durationMs": 1034,
+      "take": "BG17ra",
+      "window": [
+        2.26,
+        3.2
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "dry",
+      "line": "I’m dry! Cover me!",
+      "offsetMs": 53220,
+      "durationMs": 1685,
+      "take": "BG18ra",
+      "window": [
+        0,
+        1.59
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "rightMine",
+      "line": "Right’s mine!",
+      "offsetMs": 54905,
+      "durationMs": 882,
+      "take": "BG18ra",
+      "window": [
+        1.75,
+        2.54
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "always",
+      "line": "Right behind you!",
+      "offsetMs": 55787,
+      "durationMs": 1081,
+      "take": "BG18ra",
+      "window": [
+        2.7,
+        3.66
+      ],
+      "rate": 0.967
+    },
+    {
+      "actor": "G",
+      "cue": "now",
+      "line": "Go now!",
+      "offsetMs": 56868,
+      "durationMs": 635,
+      "take": "BG19ra",
+      "window": [
+        0,
+        0.54
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "getDown",
+      "line": "Get down!",
+      "offsetMs": 57503,
+      "durationMs": 640,
+      "take": "BG19ra",
+      "window": [
+        0.66,
+        1.205
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "notForLong",
+      "line": "I’ve got you!",
+      "offsetMs": 58143,
+      "durationMs": 750,
+      "take": "BG19ra",
+      "window": [
+        1.205,
+        1.87
+      ]
+    }
+  ]
+}

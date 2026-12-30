@@ -1,0 +1,923 @@
+{
+  "file": "apps/client/public/assets/audio/squad/brazilian.mp3",
+  "sha256": "92983e4e5d58df5f2f58b30f157b599a9f428646ee016fea7dd3a6732c2b50bc",
+  "bytes": 435816,
+  "model": "https://huggingface.co/mlx-community/VoxCPM2-4bit/tree/dc9e5c187858da5f4a13dc4c247e297339216381",
+  "licenseEvidence": "Apache-2.0 model per pinned Hugging Face model card. Only synthesized dialogue is shipped.",
+  "author": "Original Clawd Strike English squad dialogue. Both references are original synthetic voices. No performer or other game audio was used.",
+  "format": "MPEG Layer III, mono, 24 kHz",
+  "generation": "Project-created synthetic voice references, their direct cuts and takes guided by one reference per actor. mlx-audio 0.6.12 on Apple Silicon, 9 inference steps, CFG 2.15, max tokens 85. English cuts only.",
+  "processing": "Original dry takes checked against source hashes. Timing in source seconds, speed ratios in rate where adjusted. See master_calls.py for pauses, endings, consonant edits, breath retention, cue-specific tone and dynamics, and mono MP3 guard padding at 24 kHz. Live room returns, positioning and occlusion in WeaponAudio.",
+  "references": {
+    "RA1": {
+      "seed": 831,
+      "text": "Tô contigo, irmão! ... I see him! ... By the fountain! ... Cover me!",
+      "direction": "Brazilian man from São Paulo, native Brazilian Portuguese speaker, speaking English with an unmistakable Brazilian accent. Open, energetic and quick, warm clear tenor. He is shouting urgent commands across a noisy courtyard at the top of his voice. Natural, emphatic and forceful. Clear dry recording.",
+      "sha256": "171955335da02ca374e58987a31e8a79d2702689c039cd390dc85781d7b98eb2"
+    },
+    "RG1": {
+      "seed": 832,
+      "text": "Fica comigo, rapaz! ... At the fountain! ... Move up! ... Get down!",
+      "direction": "A Brazilian man from Rio de Janeiro. Native Brazilian Portuguese speaker in his forties with a deep weathered low voice. Speaks English with a strong Brazilian Portuguese accent. He is shouting urgent commands across a noisy courtyard at the top of his voice. Natural, emphatic and forceful. Clear dry recording.",
+      "sha256": "f719183bed6aa3aa73cfa82da00ecb2e8898901f2248d711ff6d651217811fdf"
+    }
+  },
+  "takes": {
+    "RA10ra": {
+      "text": "Tô contigo, irmão! ... There he is! ... I can see him! ... By the fountain!",
+      "seed": 3560,
+      "ref": "RA1",
+      "sha256": "44599a14c1b894b4896b7fa99eedb3b769881ab5129ad504740dae3108162796"
+    },
+    "RA11ra": {
+      "text": "Tô contigo, irmão! ... Reloading! ... He’s running! ... I’ve got you!",
+      "seed": 3563,
+      "ref": "RA1",
+      "sha256": "fefd6987f66d97748645f5a1e3f9bc4dbe26b3d5bfd3abc4f784ef719ac8b95f"
+    },
+    "RA12ra": {
+      "text": "Tô contigo, irmão! ... Open fire! ... Keep shooting! ... Moving up!",
+      "seed": 8282,
+      "ref": "RA1",
+      "sha256": "e77bf8d9e86fba66625e52c74cbcff3a5605173e8987df131d5adf56381ffc2b"
+    },
+    "RA13ra": {
+      "text": "Tô contigo, irmão! ... Stay close! ... Going around! ... Cut him off!",
+      "seed": 8285,
+      "ref": "RA1",
+      "sha256": "aef37226a0c77dec7ecabdbd89d1d973bbc93052a0e14a87c39f33944a39dd0c"
+    },
+    "RA14ra": {
+      "text": "Tô contigo, irmão! ... I lost him! ... Can’t see him! ... Man down!",
+      "seed": 8288,
+      "ref": "RA1",
+      "sha256": "84e8283fab2ee3a05aee4adf64273789982a92f16112cc6d0a1b3e2789d19e1e"
+    },
+    "RA15ra": {
+      "text": "Tô contigo, irmão! ... We lost one! ... Taking fire! ... I’m pinned!",
+      "seed": 8291,
+      "ref": "RA1",
+      "sha256": "63305f25b45b84a8e1ea405737f7b1a9f659d8067764760b6b3373a38b4582f2"
+    },
+    "RA18ra": {
+      "text": "Tô contigo, irmão! ... Changing mag! ... I’ll go left! ... You with me?",
+      "seed": 8300,
+      "ref": "RA1",
+      "sha256": "65f15e73fdd99738245a4a22c988992c5b23358bccf442ac239490c16a4d7ba0"
+    },
+    "RA19ra": {
+      "text": "Tô contigo, irmão! ... Tell me when!",
+      "seed": 8303,
+      "ref": "RA1",
+      "sha256": "eccbea6774c72b6ada297a3532fdc09779cd53a5e8ceefe82d53fe220939a8e0"
+    },
+    "RA21ra": {
+      "text": "Tô contigo, irmão! ... Check the corners! ... Spread out! ... At the gate!",
+      "seed": 565,
+      "ref": "RA1",
+      "sha256": "8684802c379f0fc6ca4718ed744d608ef5fe4254bfab4c1d525c2ede21a0ea6f"
+    },
+    "RA22ra": {
+      "text": "Tô contigo, irmão! ... Left arch! ... Check the stalls! ... Which side?",
+      "seed": 568,
+      "ref": "RA1",
+      "sha256": "fbf69ac91375f141603f23510f908644a7dd357a9b80e2660fadf4bbcb2ab59e"
+    },
+    "RG10ra": {
+      "text": "Fica comigo, rapaz! ... Contact! ... I see him! ... At the fountain!",
+      "seed": 3640,
+      "ref": "RG1",
+      "sha256": "96dc410bcc36ac85dda9f013160a490616722029b365b53a9b3360b599b45bb7"
+    },
+    "RG12ra": {
+      "text": "Fica comigo, rapaz! ... Shoot! ... Pin him down! ... Move up!",
+      "seed": 8362,
+      "ref": "RG1",
+      "sha256": "d3de307f4b733d0e5656c7c7501115c035b887b6762588e159b4cfa44b65869c"
+    },
+    "RG13ra": {
+      "text": "Fica comigo, rapaz! ... Come with me! ... I’m going around! ... Flanking!",
+      "seed": 8365,
+      "ref": "RG1",
+      "sha256": "162f8ff684efbe9d744f0ab1af29a118670a7a3060abe5804bacb127755a48b9"
+    },
+    "RG14ra": {
+      "text": "Fica comigo, rapaz! ... Where did he go? ... Lost him! ... Man down!",
+      "seed": 8368,
+      "ref": "RG1",
+      "sha256": "80896da619b06ea8c2710259d59b264123ac98dd55158e3601c62d275a6063ad"
+    },
+    "RG15ra": {
+      "text": "Fica comigo, rapaz! ... We lost one! ... I’m hit! ... Taking fire!",
+      "seed": 8371,
+      "ref": "RG1",
+      "sha256": "fa4424ed40796c6bf079c023936195657e272e7e1372413e8a054fff650dd5ba"
+    },
+    "RG16ra": {
+      "text": "Fica comigo, rapaz! ... Check the corners! ... Spread out! ... By the gate!",
+      "seed": 8374,
+      "ref": "RG1",
+      "sha256": "02cb4c5c172545c0f22c2d4bb64e349f23cd5aca4b0d6a4219f82bb352ceb9ba"
+    },
+    "RG17ra": {
+      "text": "Fica comigo, rapaz! ... Left arch! ... Search the stalls! ... Which side?",
+      "seed": 8377,
+      "ref": "RG1",
+      "sha256": "7d347e3d8b644791123dbdc442d5130bbd3535f3ec7a419c175fa6f0f52a8042"
+    },
+    "RG18ra": {
+      "text": "Fica comigo, rapaz! ... I’m empty! Cover me! ... I’ll go right! ... Always, my friend!",
+      "seed": 8380,
+      "ref": "RG1",
+      "sha256": "90e6be76d82b94904a2ce4d998c42664d627e6b178b9eeb48ddbe0e820debe82"
+    },
+    "RG19ra": {
+      "text": "Fica comigo, rapaz! ... Now! Go! ... Get down! ... Not for long!",
+      "seed": 8383,
+      "ref": "RG1",
+      "sha256": "8a6114cc44252c8545e5b94c8229411cbb5e1aef9d2c785be59ac42ff42527db"
+    },
+    "RG20ra": {
+      "text": "Fica comigo, rapaz! ... Changing mag! ... He’s on the move! ... I’m covering!",
+      "seed": 244,
+      "ref": "RG1",
+      "sha256": "5a92064144898dab8b3b82d0bbeb1959e9b20c264c47dd3c595e0bbf985433b4"
+    },
+    "RA1": {
+      "seed": 831,
+      "text": "Tô contigo, irmão! ... I see him! ... By the fountain! ... Cover me!",
+      "direction": "Brazilian man from São Paulo, native Brazilian Portuguese speaker, speaking English with an unmistakable Brazilian accent. Open, energetic and quick, warm clear tenor. He is shouting urgent commands across a noisy courtyard at the top of his voice. Natural, emphatic and forceful. Clear dry recording.",
+      "sha256": "171955335da02ca374e58987a31e8a79d2702689c039cd390dc85781d7b98eb2"
+    },
+    "RA20ra": {
+      "text": "Tô contigo, irmão! ... Reloading! ... He’s running! ... I’ve got you!",
+      "seed": 324,
+      "ref": "RA1",
+      "sha256": "1fa2d11e5b4a3c40c0e1da9af0e6764b1f45c426c6891ed386aa2216acfa7cc0"
+    },
+    "RA16ra": {
+      "text": "Tô contigo, irmão! ... Check the corners! ... Spread out! ... At the gate!",
+      "seed": 8294,
+      "ref": "RA1",
+      "sha256": "a5d40c49c1d449cef904f7bfdf2d5d80f8c01637eea89003904b971caa142e30"
+    },
+    "RG1": {
+      "seed": 832,
+      "text": "Fica comigo, rapaz! ... At the fountain! ... Move up! ... Get down!",
+      "direction": "A Brazilian man from Rio de Janeiro. Native Brazilian Portuguese speaker in his forties with a deep weathered low voice. Speaks English with a strong Brazilian Portuguese accent. He is shouting urgent commands across a noisy courtyard at the top of his voice. Natural, emphatic and forceful. Clear dry recording.",
+      "sha256": "f719183bed6aa3aa73cfa82da00ecb2e8898901f2248d711ff6d651217811fdf"
+    }
+  },
+  "clips": [
+    {
+      "actor": "A",
+      "cue": "contact",
+      "line": "There he is!",
+      "offsetMs": 0,
+      "durationMs": 1008,
+      "take": "RA10ra",
+      "window": [
+        1.76,
+        2.63
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "contact",
+      "line": "I can see him!",
+      "offsetMs": 1008,
+      "durationMs": 1124,
+      "take": "RA10ra",
+      "window": [
+        3.36,
+        4.34
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "fountain",
+      "line": "By the fountain!",
+      "offsetMs": 2132,
+      "durationMs": 1302,
+      "take": "RA10ra",
+      "window": [
+        4.93,
+        6.08
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "fountain",
+      "line": "By the fountain!",
+      "offsetMs": 3434,
+      "durationMs": 1031,
+      "take": "RA1",
+      "window": [
+        1.883,
+        2.865
+      ]
+    },
+    {
+      "actor": "A",
+      "cue": "reload",
+      "line": "Reloading!",
+      "offsetMs": 4465,
+      "durationMs": 1080,
+      "take": "RA20ra",
+      "window": [
+        1.9,
+        3.0
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "running",
+      "line": "He’s running!",
+      "offsetMs": 5545,
+      "durationMs": 998,
+      "take": "RA11ra",
+      "window": [
+        4.05,
+        4.91
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "covering",
+      "line": "I’ve got you!",
+      "offsetMs": 6543,
+      "durationMs": 1051,
+      "take": "RA11ra",
+      "window": [
+        5.33,
+        6.26
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "fire",
+      "line": "Open fire!",
+      "offsetMs": 7594,
+      "durationMs": 1397,
+      "take": "RA12ra",
+      "window": [
+        1.39,
+        2.63
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "fire",
+      "line": "Keep shooting!",
+      "offsetMs": 8991,
+      "durationMs": 935,
+      "take": "RA12ra",
+      "window": [
+        2.82,
+        3.62
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "push",
+      "line": "Moving up!",
+      "offsetMs": 9926,
+      "durationMs": 841,
+      "take": "RA12ra",
+      "window": [
+        3.9,
+        4.61
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "push",
+      "line": "Stay close!",
+      "offsetMs": 10767,
+      "durationMs": 1176,
+      "take": "RA13ra",
+      "window": [
+        1.96,
+        2.99
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "flank",
+      "line": "Going around!",
+      "offsetMs": 11943,
+      "durationMs": 1082,
+      "take": "RA13ra",
+      "window": [
+        3.39,
+        4.33
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "flank",
+      "line": "Cut him off!",
+      "offsetMs": 13025,
+      "durationMs": 1145,
+      "take": "RA13ra",
+      "window": [
+        4.65,
+        5.65
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "lost",
+      "line": "I lost him!",
+      "offsetMs": 14170,
+      "durationMs": 1050,
+      "take": "RA14ra",
+      "window": [
+        2.65,
+        3.56
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "lost",
+      "line": "Can’t see him!",
+      "offsetMs": 15220,
+      "durationMs": 1050,
+      "take": "RA14ra",
+      "window": [
+        4.26,
+        5.17
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "down",
+      "line": "Man down!",
+      "offsetMs": 16270,
+      "durationMs": 1040,
+      "take": "RA14ra",
+      "window": [
+        5.96,
+        6.86
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "down",
+      "line": "We lost one!",
+      "offsetMs": 17310,
+      "durationMs": 1208,
+      "take": "RA15ra",
+      "window": [
+        1.58,
+        2.64
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "pressure",
+      "line": "Taking fire!",
+      "offsetMs": 18518,
+      "durationMs": 1047,
+      "take": "RA15ra",
+      "window": [
+        2.94,
+        3.93
+      ],
+      "rate": 1.04
+    },
+    {
+      "actor": "A",
+      "cue": "pressure",
+      "line": "I’m pinned!",
+      "offsetMs": 19565,
+      "durationMs": 893,
+      "take": "RA15ra",
+      "window": [
+        4.04,
+        4.82
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "search",
+      "line": "Check the corners!",
+      "offsetMs": 20458,
+      "durationMs": 1247,
+      "take": "RA16ra",
+      "window": [
+        1.48,
+        2.68
+      ],
+      "rate": 1.025
+    },
+    {
+      "actor": "A",
+      "cue": "search",
+      "line": "Spread out!",
+      "offsetMs": 21705,
+      "durationMs": 700,
+      "take": "RA21ra",
+      "window": [
+        3.01,
+        3.63
+      ],
+      "rate": 1.025
+    },
+    {
+      "actor": "A",
+      "cue": "gate",
+      "line": "At the gate!",
+      "offsetMs": 22405,
+      "durationMs": 652,
+      "take": "RA21ra",
+      "window": [
+        3.8,
+        4.37
+      ],
+      "rate": 1.025
+    },
+    {
+      "actor": "A",
+      "cue": "leftArch",
+      "line": "Left arch!",
+      "offsetMs": 23057,
+      "durationMs": 1124,
+      "take": "RA22ra",
+      "window": [
+        2.25,
+        3.23
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "stalls",
+      "line": "Check the stalls!",
+      "offsetMs": 24181,
+      "durationMs": 1208,
+      "take": "RA22ra",
+      "window": [
+        3.36,
+        4.42
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "whichSide",
+      "line": "Which side?",
+      "offsetMs": 25389,
+      "durationMs": 935,
+      "take": "RA22ra",
+      "window": [
+        4.64,
+        5.44
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "A",
+      "cue": "reload",
+      "line": "Changing mag!",
+      "offsetMs": 26324,
+      "durationMs": 1026,
+      "take": "RA18ra",
+      "window": [
+        1.81,
+        2.81
+      ],
+      "rate": 1.075
+    },
+    {
+      "actor": "A",
+      "cue": "takeLeft",
+      "line": "I’ll go left!",
+      "offsetMs": 27350,
+      "durationMs": 802,
+      "take": "RA18ra",
+      "window": [
+        3.06,
+        3.82
+      ],
+      "rate": 1.075
+    },
+    {
+      "actor": "A",
+      "cue": "stillWithMe",
+      "line": "You with me?",
+      "offsetMs": 28152,
+      "durationMs": 983,
+      "take": "RA18ra",
+      "window": [
+        3.982,
+        4.91
+      ],
+      "rate": 0.948
+    },
+    {
+      "actor": "A",
+      "cue": "sayWhen",
+      "line": "Tell me when!",
+      "offsetMs": 29135,
+      "durationMs": 788,
+      "take": "RA19ra",
+      "window": [
+        1.32,
+        1.98
+      ],
+      "rate": 0.953
+    },
+    {
+      "actor": "G",
+      "cue": "contact",
+      "line": "Contact!",
+      "offsetMs": 29923,
+      "durationMs": 735,
+      "take": "RG10ra",
+      "window": [
+        1.93,
+        2.57
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "contact",
+      "line": "I see him!",
+      "offsetMs": 30658,
+      "durationMs": 975,
+      "take": "RG10ra",
+      "window": [
+        2.83,
+        3.71
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "fountain",
+      "line": "At the fountain!",
+      "offsetMs": 31633,
+      "durationMs": 1285,
+      "take": "RG10ra",
+      "window": [
+        4.23,
+        5.42
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "fountain",
+      "line": "At the fountain!",
+      "offsetMs": 32918,
+      "durationMs": 1016,
+      "take": "RG1",
+      "window": [
+        1.82,
+        2.76
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "reload",
+      "line": "Changing mag!",
+      "offsetMs": 33934,
+      "durationMs": 875,
+      "take": "RG20ra",
+      "window": [
+        2.23,
+        3.01
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "running",
+      "line": "He’s on the move!",
+      "offsetMs": 34809,
+      "durationMs": 1145,
+      "take": "RG20ra",
+      "window": [
+        3.71,
+        4.76
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "covering",
+      "line": "I’m covering!",
+      "offsetMs": 35954,
+      "durationMs": 1235,
+      "take": "RG20ra",
+      "window": [
+        5.31,
+        6.45
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "fire",
+      "line": "Shoot!",
+      "offsetMs": 37189,
+      "durationMs": 445,
+      "take": "RG12ra",
+      "window": [
+        1.6,
+        1.95
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "fire",
+      "line": "Pin him down!",
+      "offsetMs": 37634,
+      "durationMs": 825,
+      "take": "RG12ra",
+      "window": [
+        2.33,
+        3.06
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "push",
+      "line": "Move up!",
+      "offsetMs": 38459,
+      "durationMs": 585,
+      "take": "RG12ra",
+      "window": [
+        3.47,
+        3.96
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "push",
+      "line": "Come with me!",
+      "offsetMs": 39044,
+      "durationMs": 955,
+      "take": "RG13ra",
+      "window": [
+        2.09,
+        2.95
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "flank",
+      "line": "I’m going around!",
+      "offsetMs": 39999,
+      "durationMs": 1095,
+      "take": "RG13ra",
+      "window": [
+        3.3,
+        4.3
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "flank",
+      "line": "Flanking!",
+      "offsetMs": 41094,
+      "durationMs": 855,
+      "take": "RG13ra",
+      "window": [
+        4.82,
+        5.58
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "lost",
+      "line": "Where did he go?",
+      "offsetMs": 41949,
+      "durationMs": 975,
+      "take": "RG14ra",
+      "window": [
+        1.94,
+        2.82
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "lost",
+      "line": "Lost him!",
+      "offsetMs": 42924,
+      "durationMs": 735,
+      "take": "RG14ra",
+      "window": [
+        3.25,
+        3.89
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "down",
+      "line": "Man down!",
+      "offsetMs": 43659,
+      "durationMs": 935,
+      "take": "RG14ra",
+      "window": [
+        4.35,
+        5.19
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "down",
+      "line": "We lost one!",
+      "offsetMs": 44594,
+      "durationMs": 955,
+      "take": "RG15ra",
+      "window": [
+        1.77,
+        2.63
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "pressure",
+      "line": "I’m hit!",
+      "offsetMs": 45549,
+      "durationMs": 695,
+      "take": "RG15ra",
+      "window": [
+        2.94,
+        3.54
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "pressure",
+      "line": "Taking fire!",
+      "offsetMs": 46244,
+      "durationMs": 945,
+      "take": "RG15ra",
+      "window": [
+        3.85,
+        4.7
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "search",
+      "line": "Check the corners!",
+      "offsetMs": 47189,
+      "durationMs": 1025,
+      "take": "RG16ra",
+      "window": [
+        1.69,
+        2.62
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "search",
+      "line": "Spread out!",
+      "offsetMs": 48214,
+      "durationMs": 865,
+      "take": "RG16ra",
+      "window": [
+        2.88,
+        3.65
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "gate",
+      "line": "By the gate!",
+      "offsetMs": 49079,
+      "durationMs": 805,
+      "take": "RG16ra",
+      "window": [
+        3.85,
+        4.56
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "leftArch",
+      "line": "Left arch!",
+      "offsetMs": 49884,
+      "durationMs": 1013,
+      "take": "RG17ra",
+      "window": [
+        1.98,
+        2.82
+      ],
+      "repair": "arch"
+    },
+    {
+      "actor": "G",
+      "cue": "stalls",
+      "line": "Search the stalls!",
+      "offsetMs": 50897,
+      "durationMs": 1115,
+      "take": "RG17ra",
+      "window": [
+        2.99,
+        4.01
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "whichSide",
+      "line": "Which side?",
+      "offsetMs": 52012,
+      "durationMs": 765,
+      "take": "RG17ra",
+      "window": [
+        4.4,
+        5.07
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "dry",
+      "line": "I’m empty! Cover me!",
+      "offsetMs": 52777,
+      "durationMs": 1872,
+      "take": "RG18ra",
+      "window": [
+        1.82,
+        3.78
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "rightMine",
+      "line": "I’ll go right!",
+      "offsetMs": 54649,
+      "durationMs": 885,
+      "take": "RG18ra",
+      "window": [
+        4.08,
+        4.87
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "always",
+      "line": "Always!",
+      "offsetMs": 55534,
+      "durationMs": 562,
+      "take": "RG18ra",
+      "window": [
+        5.07,
+        5.542
+      ],
+      "rate": 0.932
+    },
+    {
+      "actor": "G",
+      "cue": "now",
+      "line": "Now! Go!",
+      "offsetMs": 56096,
+      "durationMs": 1465,
+      "take": "RG19ra",
+      "window": [
+        2.21,
+        3.58
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "getDown",
+      "line": "Get down!",
+      "offsetMs": 57561,
+      "durationMs": 885,
+      "take": "RG19ra",
+      "window": [
+        3.76,
+        4.55
+      ]
+    },
+    {
+      "actor": "G",
+      "cue": "notForLong",
+      "line": "Not for long!",
+      "offsetMs": 58446,
+      "durationMs": 975,
+      "take": "RG19ra",
+      "window": [
+        4.83,
+        5.71
+      ]
+    }
+  ]
+}

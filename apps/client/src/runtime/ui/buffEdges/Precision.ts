@@ -22,8 +22,8 @@ export function drawSpeed(ctx: Context, f: EdgeFrame): void {
   const { glow, right, rush, enter, exit } = f;
   const speed = f.reduced ? 0 : f.speed;
   const strafe = speed * f.strafe * (right ? -1 : 1);
-  const kick = f.reduced ? 0 : Math.max(1 - enter, rush ? clamp01(1 - f.killAge * 2.8) : 0);
-  const drive = .53 * speed + .29 * Number(rush) + .18 * kick;
+  const kick = f.reduced ? 0 : Math.max(1 - enter, rush * clamp01(1 - f.killAge * 2.8));
+  const drive = .53 * speed + .29 * rush + .18 * kick;
   const travel = f.travel + f.time * .16 + .39 * enter + .54 * exit;
   const light = clamp01(.61 + .32 * drive + .17 * strafe) * enter;
   glow(4, 430, 111, 391, .82 * enter, 0);

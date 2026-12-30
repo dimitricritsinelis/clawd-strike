@@ -1,5 +1,30 @@
 import { MathUtils, Matrix4, Quaternion, Vector3, type Bone } from "three";
 
+const DEG = Math.PI / 180;
+const MIN_BEND = 4 * DEG;
+const MAX_KNEE = 140 * DEG;
+const MAX_ELBOW = 145 * DEG;
+const FREE_ANKLE_SOFT_STOP = 14 * DEG;
+const FREE_ANKLE_SINE = Math.sin(FREE_ANKLE_SOFT_STOP);
+
+/** Limit residual swing in the fitted grip frame. Handle the hemisphere
+ * change at q = -q without flipping the thumb on radio reaches. */
+export function limitRaiderWrist(hand: Quaternion, bindInverse: Quaternion, relative: Quaternion, swing: Vector3): void {
+  relative.multiplyQuaternions(bindInverse, hand);
+  const sign = relative.w < 0 ? -1 : 1;
+  // The swing vector scales these components by at most 2.11 when
+  // |w| > .85. Skip conversion when even that bound fits both limits.
+  if (Math.abs(relative.x) < .45 && Math.abs(relative.z) < .15 && Math.abs(relative.w) > .85) return;
+  const angle = 2 * Math.acos(Math.min(1, Math.abs(relative.w)));
+  swing.set(relative.x, relative.y, relative.z).setLength(sign * angle);
+  const flex = MathUtils.clamp(swing.x, -60 * DEG, 60 * DEG);
+  const deviation = MathUtils.clamp(swing.z, -20 * DEG, 30 * DEG);
+  if (flex === swing.x && deviation === swing.z) return;
+  swing.set(flex, swing.y, deviation);
+  const length = swing.length();
+  hand.copy(bindInverse).invert().multiply(relative.setFromAxisAngle(swing.normalize(), length));
+}
+
 /**
  * A knee or elbow flexes on one axis. Fit the upper bone to the whole
  * bend plane, including its roll, before flexing the lower bone. Pointing
@@ -9,6 +34,8 @@ export class RaiderLimb {
   readonly hinge: Vector3;
   private readonly upperLength: number;
   private readonly lowerLength: number;
+  private readonly maxReach: number;
+  private readonly minReach: number;
   private readonly upperFrame = new Quaternion();
   private readonly straight = new Quaternion();
   private readonly bendAxis: Vector3;
@@ -27,6 +54,12 @@ export class RaiderLimb {
   constructor(private readonly upper: Bone, private readonly joint: Bone, private readonly tip: Bone) {
     this.upperLength = joint.position.length();
     this.lowerLength = tip.position.length();
+    // Bound the distance before fitting the hinge. Clamping the resulting
+    // angle alone leaves the endpoint and its orientation inconsistent.
+    const a = this.upperLength, b = this.lowerLength;
+    const reach = (angle: number) => Math.sqrt(a * a + b * b + 2 * a * b * Math.cos(angle));
+    this.maxReach = reach(MIN_BEND);
+    this.minReach = reach(tip.name.startsWith("Foot") ? MAX_KNEE : MAX_ELBOW);
     const first = joint.position.clone().normalize();
     const second = tip.position.clone().normalize().applyQuaternion(joint.quaternion);
     this.hinge = second.clone().cross(first).normalize();
@@ -44,7 +77,7 @@ export class RaiderLimb {
 
   /** Keep the authored opening of the hip. As the planted boot turns
    * away from it, share the twist with the hip instead of winding up the ankle. */
-  solveLeg(target: Vector3, rotation: Quaternion, forward: Vector3): void {
+  solveLeg(target: Vector3, rotation: Quaternion, forward: Vector3, clearance = 0): void {
     this.upper.getWorldPosition(this.origin);
     this.bendPlane(target);
     if (this.pole.lengthSq() < 1e-6) this.pole.copy(forward).projectOnPlane(this.ray);
@@ -55,6 +88,18 @@ export class RaiderLimb {
       this.pole.copy(foot).applyAxisAngle(this.ray, .26 * Math.tanh(turn / .4));
     }
     this.solve(target, rotation);
+    // As the knee folds the toe must follow the shin. Local +Y runs
+    // down the shin and along the sole in the respective bone frames.
+    // Leave planted rolls alone and ease off the correction near contact.
+    if (clearance > .015) {
+      const toe = this.direction.set(0, 1, 0).applyQuaternion(this.tip.quaternion);
+      if (toe.y < -FREE_ANKLE_SINE) {
+        const excess = Math.asin(Math.min(1, -toe.y)) - FREE_ANKLE_SOFT_STOP;
+        const tilt = (excess - .12 * Math.tanh(excess / .12)) * MathUtils.smoothstep(clearance, .015, .13);
+        this.cross.set(-toe.z, 0, toe.x).normalize();
+        this.tip.quaternion.premultiply(this.rotation.setFromAxisAngle(this.cross, tilt));
+      }
+    }
     this.upper.updateWorldMatrix(false, true);
   }
 
@@ -87,6 +132,7 @@ export class RaiderLimb {
     const roll = delta.set(axis.x * twist, axis.y * twist, axis.z * twist, delta.w).normalize();
     this.joint.quaternion.multiply(roll);
     this.tip.quaternion.premultiply(roll.invert());
+    limitRaiderWrist(this.tip.quaternion, this.tipRestInverse, this.rotation, this.direction);
     this.upper.updateWorldMatrix(false, true);
   }
 
@@ -102,7 +148,7 @@ export class RaiderLimb {
 
   private solve(target: Vector3, rotation: Quaternion): void {
     const a = this.upperLength, b = this.lowerLength;
-    const d = MathUtils.clamp(this.origin.distanceTo(target), Math.abs(a - b) + .0001, a + b - .0001);
+    const d = MathUtils.clamp(this.origin.distanceTo(target), this.minReach, this.maxReach);
     const along = (a * a - b * b + d * d) / (2 * d);
     const radius = Math.sqrt(Math.max(0, a * a - along * along));
     this.direction.copy(this.ray).multiplyScalar(along).addScaledVector(this.pole, radius).normalize();

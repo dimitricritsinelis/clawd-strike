@@ -1,14 +1,22 @@
+import { SquadRifle } from "./SquadRifle";
+import { SquadUniform } from "./SquadUniform";
 import { supportSamples } from "./RaiderSupport";
 import { FALL_SETTLED_S } from "./RaiderFall";
 import type { WorldColliders } from "../sim/collision/WorldColliders";
 import { resolveEnemyHitDamage } from "../combat/enemyHitZone";
+import type { SquadId } from "../combat/CombatKit";
 import { RAIDER_MODEL_URL } from "../assetManifests";
+import { registerActorShadow } from "../render/ActorShadows";
 import { loadSceneModel } from "../render/sceneDelivery";
 import {
   AdditiveBlending,
+  BackSide,
   CanvasTexture,
   Vector4,
   CylinderGeometry,
+  DetachedBindMode,
+  DoubleSide,
+  FrontSide,
   Group,
   Mesh,
   MeshStandardMaterial,
@@ -17,6 +25,7 @@ import {
   Object3D,
   Quaternion,
   Scene,
+  Sphere,
   SphereGeometry,
   Sprite,
   SpriteMaterial,
@@ -94,21 +103,17 @@ export function resolveDeathPose(elapsedS: number): { fallRad: number; sinkM: nu
 }
 
 type FlashableMaterial = MeshStandardMaterial;
-// Shape the response in the lit pass. At full strength only grazing angles
-// get a hot edge. The rest retains the material's shadow and weave contrast.
+// A local catch of light on disturbed fibres. Preserve the actor's silhouette
+// and shadow even on the first frame of a hit.
 const HIT_RESPONSE = /* glsl */ `
   if (uHit.w > 0.0) {
     vec3 viewDir = normalize(vViewPosition);
-    float facing = abs(dot(nonPerturbedNormal, viewDir));
-    float edge = 1.0 - smoothstep(0.05, 0.51, facing);
     // Entry points are on the combat box. Measure across the shot line, so
     // the depth gap between that box and a bent limb doesn't hide the hit.
     vec3 entry = (viewMatrix * vec4(uHit.xyz, 1.0)).xyz;
     vec3 offset = entry - viewDir * dot(entry, viewDir);
-    float spot = 1.0 - smoothstep(0.0, 0.075, dot(offset, offset));
-    vec3 warm = vec3(1.0, 0.045, 0.015);
-    vec3 rim = vec3(1.28, 0.135, 0.025) * edge * edge;
-    outgoingLight += uHit.w * (rim + warm * (0.012 + 0.16 * spot + 0.38 * diffuseColor.r));
+    float spot = 1.0 - smoothstep(0.0, 0.032, dot(offset, offset));
+    outgoingLight += uHit.w * spot * (0.38 * outgoingLight + vec3(.041,.033,.023));
   }
   #include <opaque_fragment>
 `;
@@ -166,22 +171,87 @@ export function setEnemyVisualModelStreamingEnabled(enabled: boolean): void {
   enemyVisualModelStreamingEnabled = enabled;
 }
 
+// Metal can defer specialization until the first draw with blending on
+// the actual world target. Submit a tiny transparent copy during the hidden
+// boot frame. Only the material is private. Keep the texture, vertex layout
+// and skin identical to the live draw and leave the depth buffer untouched.
+function primeFade(scene: Scene, mesh: Mesh, material: MeshStandardMaterial): () => void {
+  const copy = mesh.clone(false);
+  const fade = material.clone();
+  fade.onBeforeCompile = material.onBeforeCompile;
+  fade.customProgramCacheKey = material.customProgramCacheKey;
+  fade.opacity = 0;
+  fade.depthWrite = false;
+  copy.material = fade;
+  copy.name = "Raider fade warmup";
+  copy.visible = true;
+  copy.frustumCulled = copy.castShadow = false;
+  copy.scale.setScalar(.0001);
+  if (copy instanceof SkinnedMesh) {
+    copy.bindMode = DetachedBindMode;
+    copy.boundingSphere = new Sphere();
+  }
+  const release = () => {
+    if (!copy.parent) return;
+    copy.removeFromParent();
+    fade.dispose();
+  };
+  copy.onAfterRender = (renderer, world, camera, geometry) => {
+    const target = renderer.getRenderTarget();
+    try {
+      // Automatic quality can switch from MSAA to the single-sample
+      // resolve buffer during countdown. Metal uses separate pipelines for
+      // those two targets, even though WebGL reports the same linked shader.
+      if (target && target.samples > 0 && !renderer.extensions.has("WEBGL_multisampled_render_to_texture")) {
+        const samples = target.samples;
+        try {
+          target.samples = 0;
+          renderer.setRenderTarget(target);
+          // Match Three's back and front passes for the double-sided rifle.
+          if (fade.side === DoubleSide && !fade.forceSinglePass) {
+            fade.side = BackSide;
+            fade.needsUpdate = true;
+            renderer.renderBufferDirect(camera, world, geometry, fade, copy, null);
+            fade.side = FrontSide;
+            fade.needsUpdate = true;
+          }
+          renderer.renderBufferDirect(camera, world, geometry, fade, copy, null);
+        } finally {
+          target.samples = samples;
+          renderer.setRenderTarget(target);
+        }
+      }
+    } finally {
+      release();
+    }
+  };
+  scene.add(copy);
+  return release;
+}
+
 // Three submits the programs synchronously, then waits for linking. Use one
 // clone for the fade variants while its squadmates compile the opaque ones.
 // Restore the materials before the first draw, even if submission fails.
 export function withRaiderFadeWarmup(scene: Scene, compile: () => Promise<void>): Promise<void> {
   const changed = new Set<MeshStandardMaterial>();
+  const parts: { mesh: Mesh; material: MeshStandardMaterial }[] = [];
   try {
     for (const name of ["Raider_High", "Raider_Low", "Raider_Rifle"]) {
       const mesh = scene.getObjectByName(name);
       if (!(mesh instanceof Mesh)) continue;
       for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
         if (!(material instanceof MeshStandardMaterial) || material.transparent) continue;
+        parts.push({ mesh, material });
         changed.add(material);
         material.transparent = true;
       }
     }
-    return compile();
+    const pending = compile();
+    const releases = parts.map(({ mesh, material }) => primeFade(scene, mesh, material));
+    return pending.catch(error => {
+      for (const release of releases) release();
+      throw error;
+    });
   } finally {
     for (const material of changed) {
       material.transparent = false;
@@ -281,6 +351,9 @@ export class EnemyVisual {
   private readonly headMat: MeshStandardMaterial;
   private modelRoot: Group | null = null;
   private animation: RaiderAnimation | null = null;
+  private uniform: SquadUniform | null = null;
+  private squadRifle: SquadRifle | null = null;
+  private squad: SquadId = "raiders";
   private readonly fallbackMotion = new RaiderMotion();
   private footstep = false;
   private disposed = false;
@@ -389,8 +462,8 @@ export class EnemyVisual {
         for (const material of this.instanceMaterials) this.trackFlash(material);
         const rifle = modelInstance.getObjectByName("Raider_Rifle");
         if (rifle instanceof Mesh && rifle.material instanceof MeshStandardMaterial) {
-          rifle.material = rifle.material.clone();
-          this.instanceMaterials.push(rifle.material);
+          this.squadRifle = new SquadRifle(rifle, modelInstance.getObjectByName("MuzzleSocket")!);
+          this.instanceMaterials.push(this.squadRifle.material);
         }
 
         // Authored metre scale and foot origin; weapon length and animated bounds
@@ -399,13 +472,16 @@ export class EnemyVisual {
         if (this.nearOpacity < 1) this.setOpacity(this.nearOpacity);
         this.modelRoot.rotation.y = MODEL_FACING_FIXUP_YAW_RAD;
         this.modelRoot.add(modelInstance);
-        this.animation = new RaiderAnimation(modelInstance, templateData.animations);
+        this.animation = new RaiderAnimation(modelInstance, templateData.animations, this.nameSprite.actorName);
+        this.uniform = new SquadUniform(modelInstance, this.nameSprite.actorName);
+        this.setSquad(this.squad);
         this.fallbackMotion.reset();
         this.footstep = false;
         this.muzzleFlashMat!.depthTest = true;
         this.muzzleAnchor.position.set(0, 0, 0);
         modelInstance.getObjectByName("MuzzleSocket")!.add(this.muzzleAnchor);
         this.root.add(this.modelRoot);
+        registerActorShadow(this.root, modelInstance);
 
         this.bodyMesh.visible = false;
         this.headMesh.visible = false;
@@ -421,6 +497,13 @@ export class EnemyVisual {
     scene.add(this.root);
   }
 
+  setSquad(id: SquadId): void {
+    this.squad = id;
+    this.uniform?.setSquad(id);
+    this.squadRifle?.setSquad(id);
+    this.animation?.setSquad(id);
+  }
+
   update(x: number, y: number, z: number, yaw: number, isAlive: boolean,
     dt = 0, grounded = true, surfaces?: TraversalSurfaceResolver, viewerDistanceM?: number, pose?: RaiderPose): void {
     this.footstep = false;
@@ -434,6 +517,7 @@ export class EnemyVisual {
     this.root.rotation.set(0, yaw, 0);
     if (this.animation) {
       this.animation.update(this.root.position, yaw, dt, grounded, surfaces, viewerDistanceM, pose);
+      this.uniform?.look(dt, !!pose?.engaged, pose?.aimYaw ?? 0);
       this.footstep = this.animation.stepped;
     } else {
       this.footstep = this.fallbackMotion.update(this.root.position, yaw, dt, grounded) && this.fallbackMotion.stepped;
@@ -483,7 +567,8 @@ export class EnemyVisual {
   }
 
   reset(): void {
-    this.animation?.reset();
+    this.animation?.reset(this.nameSprite.actorName);
+    this.uniform?.fit(this.nameSprite.actorName);
     this.nearOpacity = 1;
     this.setOpacity(1);
     this.fallbackMotion.reset();
@@ -599,6 +684,7 @@ export class EnemyVisual {
     this.disposed = true;
     this.animation?.dispose();
     this.animation = null;
+    this.uniform = null;
     scene.remove(this.root);
     if (this.modelRoot) {
       // The cloned model shares geometry/materials/textures with the module
@@ -702,7 +788,10 @@ export class EnemyVisual {
       const visible = this.deathElapsedS < RAIDER_LIFETIME_S;
       this.root.visible = visible && this.renderVisible;
       // Once the weapon and limbs settle, only the final fade needs updates.
-      if (visible && previous < FALL_SETTLED_S) this.animation.updateFall(this.deathElapsedS);
+      if (visible && previous < FALL_SETTLED_S) {
+        this.animation.updateFall(this.deathElapsedS);
+        this.uniform?.followHood(this.deathElapsedS - previous);
+      }
       if (visible && this.deathElapsedS > FADE_START_S) {
         const opacity = 1 - MathUtils.smoothstep(this.deathElapsedS, FADE_START_S, RAIDER_LIFETIME_S);
         this.setOpacity(opacity);

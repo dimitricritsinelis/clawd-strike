@@ -1,3 +1,4 @@
+import { WEAPONS, type WeaponId } from "../combat/CombatKit";
 import { Vector3 } from "three";
 import { RUN_SPEED_MPS } from "../sim/PlayerController";
 import { type RaycastAabbHit, raycastFirstHit } from "../sim/collision/raycastAabb";
@@ -7,7 +8,7 @@ import { DeterministicRng, deriveSubSeed } from "../utils/Rng";
 const DEG_TO_RAD = Math.PI / 180;
 const TAU = Math.PI * 2;
 
-export const DEFAULT_FIRE_INTERVAL_S = 0.1; // 600 RPM (10 shots per second)
+const DEFAULT_FIRE_INTERVAL_S = 60 / WEAPONS.ak47.rpm;
 const MAX_RANGE_M = 200;
 const MAX_SHOTS_PER_UPDATE = 3;
 /**
@@ -20,25 +21,18 @@ const FIRE_TIME_EPSILON_S = 1e-6;
 const TRIGGER_RELEASE_MIN_BURST = 2;
 
 const STATIONARY_SPEED_EPS_MPS = 0.16;
-const SPREAD_STATIONARY_DEG = 0.2;
 // D3 (arcade handling): moving and airborne spread softened from 1.4-2.25 and 5-7 deg.
 const SPREAD_MOVE_MIN_DEG = 0.6;
 const SPREAD_MOVE_MAX_DEG = 1.1;
 const SPREAD_AIR_MIN_DEG = 2.5;
 const SPREAD_AIR_MAX_DEG = 3.5;
 
-// D3: bloom softened from 0.11 per shot / 1.2 max.
-const BLOOM_PER_SHOT_DEG = 0.06;
-const BLOOM_MAX_DEG = 0.7;
-/** Time to recover from full bloom once recovery has started. */
-const BLOOM_RECOVERY_SECONDS = 0.34;
 /**
  * Bloom only recovers once no shot has fired for this long, so click-spamming
  * at the fire rate blooms like held fire instead of resetting between clicks.
  */
 const BLOOM_RECOVERY_DELAY_S = 0.15;
 
-const RECOIL_RESET_DELAY_S = 0.3;
 const RECOIL_MAX_ACCUM_PITCH_DEG = 15;
 const RECOIL_MAX_ACCUM_YAW_DEG = 3;
 
@@ -95,6 +89,7 @@ const WORLD_UP = new Vector3(0, 1, 0);
 const WORLD_RIGHT = new Vector3(1, 0, 0);
 
 export type Ak47ShotEvent = {
+  weapon?: WeaponId;
   hit: boolean;
   aimLocked?: boolean;
   /** Share the round's handling with camera punch and the animated rifle. */
@@ -128,7 +123,7 @@ export type Ak47ShotEvent = {
   colliderId?: string;
   /**
    * The one first-shot rule every feel layer reads: the spray had fully reset
-   * (no shot for RECOIL_RESET_DELAY_S) when this round fired. It is the same
+   * (no shot within the reset window) when this round fired. It is the same
    * condition that grants the first-shot accuracy bonus.
    */
   isFirstShot: boolean;
@@ -200,8 +195,8 @@ function clamp(value: number, min: number, max: number): number {
 
 export class Ak47FireController {
   private readonly maxRangeM: number;
-  private readonly spreadRng: DeterministicRng;
-  private readonly recoilRng: DeterministicRng;
+  private spreadRng: DeterministicRng;
+  private recoilRng: DeterministicRng;
 
   private readonly basisForward = new Vector3();
   private readonly basisRight = new Vector3();
@@ -216,7 +211,13 @@ export class Ak47FireController {
     colliderKind: "wall",
   };
 
+  private weapon: WeaponId = "ak47";
   private fireIntervalS = DEFAULT_FIRE_INTERVAL_S;
+
+  setWeapon(weapon: WeaponId): void {
+    this.weapon = weapon;
+    this.reset();
+  }
   private recoilScale = 1;
   private steadyFireS = 0;
   private heldFireS = 0;
@@ -233,16 +234,22 @@ export class Ak47FireController {
   private accumulatedPitchDeg = 0;
   private accumulatedYawDeg = 0;
 
-  private debugSpreadDeg = SPREAD_STATIONARY_DEG;
+  private debugSpreadDeg: number = WEAPONS.ak47.stationary;
   private debugLastShotRecoilPitchDeg = 0;
   private debugLastShotRecoilYawDeg = 0;
 
   constructor(options: Ak47FireControllerOptions) {
     this.maxRangeM = options.maxRangeM ?? MAX_RANGE_M;
 
-    const rootSeed = deriveSubSeed(options.seed, "ak47-fire");
-    this.spreadRng = new DeterministicRng(deriveSubSeed(rootSeed, "spread"));
-    this.recoilRng = new DeterministicRng(deriveSubSeed(rootSeed, "recoil"));
+    const root = new DeterministicRng(deriveSubSeed(options.seed, "ak47-fire"));
+    this.spreadRng = root.fork("spread");
+    this.recoilRng = root.fork("recoil");
+  }
+
+  setAgentSeed(seed: number): void {
+    const root = new DeterministicRng(deriveSubSeed(seed, "ak47-fire"));
+    this.spreadRng = root.fork("spread");
+    this.recoilRng = root.fork("recoil");
   }
 
   setFireIntervalS(interval: number, recoilScale = 1): void {
@@ -272,13 +279,13 @@ export class Ak47FireController {
   }
 
   reset(carrySteadyFire = false): void {
-    this.fireIntervalS = DEFAULT_FIRE_INTERVAL_S;
+    this.fireIntervalS = 60 / WEAPONS[this.weapon].rpm;
     this.recoilScale = 1;
     if (!carrySteadyFire) this.setSteadyFireDuration(0);
     this.spreadRng.reset();
     this.recoilRng.reset();
     this.clearTriggerState();
-    this.debugSpreadDeg = SPREAD_STATIONARY_DEG;
+    this.debugSpreadDeg = WEAPONS[this.weapon].stationary;
     this.debugLastShotRecoilPitchDeg = 0;
     this.debugLastShotRecoilYawDeg = 0;
     this.resetSprayState();
@@ -334,7 +341,7 @@ export class Ak47FireController {
         shotsFired = 1;
       }
 
-      if (this.timeSinceLastShotS >= RECOIL_RESET_DELAY_S) {
+      if (this.timeSinceLastShotS >= WEAPONS[this.weapon].resetS) {
         this.resetSprayState();
       }
 
@@ -348,7 +355,7 @@ export class Ak47FireController {
       // over from the previous round still applies, and a press during it
       // queues exactly one round. The first press after idle fires at once
       // because timeSinceLastShotS starts at +Infinity.
-      if (this.timeSinceLastShotS >= RECOIL_RESET_DELAY_S) {
+      if (this.timeSinceLastShotS >= WEAPONS[this.weapon].resetS) {
         this.resetSprayState();
       }
       this.burstShotCount = 0;
@@ -434,7 +441,8 @@ export class Ak47FireController {
 
     const aim = input.aimBeforeShot?.(input.forward);
     const unsteady = 1 - this.steadyFireProgress(lateS);
-    const recoilScale = unsteady * this.recoilScale;
+    const profile = WEAPONS[this.weapon];
+    const recoilScale = unsteady * this.recoilScale * profile.recoil;
     this.debugSpreadDeg = aim ? 0 : this.computeSpreadDeg(input.grounded, input.speedMps) * unsteady;
     this.sampleSpreadDirection(input.forward, this.debugSpreadDeg, this.shotDirection);
 
@@ -457,6 +465,15 @@ export class Ak47FireController {
     let yawDeg =
       baseYawDeg +
       this.recoilRng.range(-RECOIL_HORIZONTAL_JITTER_DEG, RECOIL_HORIZONTAL_JITTER_DEG);
+
+    // The M4 groups the first five rounds. The short SMG starts light
+    // but walks sideways in a sustained burst, even with a steady hand.
+    if (this.weapon === "m4" && patternIndex < 5) {
+      pitchDeg *= .78;
+      yawDeg *= .48;
+    } else if (this.weapon === "smg") {
+      yawDeg += .22 * Math.sin(patternIndex * .82) * Math.min(1, patternIndex / 6);
+    }
 
     // Consume the same seeded samples but never bank a locked round's kick.
     if (aim === "head" || !recoilScale) pitchDeg = yawDeg = 0;
@@ -482,7 +499,7 @@ export class Ak47FireController {
     this.shotIndex += 1;
     this.burstShotCount += 1;
 
-    this.bloomDeg = Math.min(BLOOM_MAX_DEG, this.bloomDeg + BLOOM_PER_SHOT_DEG);
+    this.bloomDeg = Math.min(profile.maxBloom, this.bloomDeg + profile.bloom);
 
     this.debugLastShotRecoilPitchDeg = pitchDeg;
     this.debugLastShotRecoilYawDeg = yawDeg;
@@ -494,6 +511,7 @@ export class Ak47FireController {
         z: this.shotDirection.z,
       };
       const feel = {
+        weapon: this.weapon,
         aimLocked: aim === "head",
         recoilScale,
         isFirstShot,
@@ -536,7 +554,7 @@ export class Ak47FireController {
 
   /** The spray has fully reset, so the next round is a clean first shot. */
   private isFirstShotReady(): boolean {
-    return this.shotIndex === 0 && this.timeSinceLastShotS >= RECOIL_RESET_DELAY_S;
+    return this.shotIndex === 0 && this.timeSinceLastShotS >= WEAPONS[this.weapon].resetS;
   }
 
   hasFirstShotAccuracy(grounded: boolean, speedMps: number): boolean {
@@ -551,10 +569,10 @@ export class Ak47FireController {
     if (!grounded) {
       baseSpreadDeg = SPREAD_AIR_MIN_DEG + (SPREAD_AIR_MAX_DEG - SPREAD_AIR_MIN_DEG) * speedNorm;
     } else if (speed <= STATIONARY_SPEED_EPS_MPS) {
-      baseSpreadDeg = SPREAD_STATIONARY_DEG;
+      baseSpreadDeg = WEAPONS[this.weapon].stationary;
     } else {
       const moveNorm = Math.min(1, (speed - STATIONARY_SPEED_EPS_MPS) / Math.max(0.001, RUN_SPEED_MPS - STATIONARY_SPEED_EPS_MPS));
-      baseSpreadDeg = SPREAD_MOVE_MIN_DEG + (SPREAD_MOVE_MAX_DEG - SPREAD_MOVE_MIN_DEG) * moveNorm;
+      baseSpreadDeg = (SPREAD_MOVE_MIN_DEG + (SPREAD_MOVE_MAX_DEG - SPREAD_MOVE_MIN_DEG) * moveNorm) * WEAPONS[this.weapon].moving;
     }
 
     // First-shot accuracy bonus: if the spray has fully reset and the player
@@ -580,7 +598,8 @@ export class Ak47FireController {
     const idleStartS = Math.max(this.timeSinceLastShotS - deltaSeconds, BLOOM_RECOVERY_DELAY_S);
     const recoverSeconds = idleEndS - idleStartS;
     if (recoverSeconds <= 0) return;
-    const recoverPerSecond = BLOOM_MAX_DEG / BLOOM_RECOVERY_SECONDS;
+    const { maxBloom, recoveryS } = WEAPONS[this.weapon];
+    const recoverPerSecond = maxBloom / recoveryS;
     this.bloomDeg = Math.max(0, this.bloomDeg - recoverPerSecond * recoverSeconds);
   }
 

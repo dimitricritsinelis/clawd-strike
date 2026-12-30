@@ -1,13 +1,20 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import type { SquadId } from "../src/runtime/combat/CombatKit";
 
-test("all squad calls decode, footsteps and reloads pan, and cover muffles the shooter", async ({ page }) => {
+for (const squad of ["raiders", "british", "brazilian"] as const) {
+  test(`${squad} squad calls decode, footsteps and reloads pan, and cover muffles the shooter`, async ({ page }) => {
+    await checkSquadMix(page, squad);
+  });
+}
+
+async function checkSquadMix(page: Page, squad: SquadId) {
   await page.route("**/__squad_listen", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
   await page.goto("/__squad_listen");
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async squad => {
     const moduleUrl = "/src/runtime/audio/WeaponAudio.ts";
     const { WeaponAudio } = await import(moduleUrl);
-    const bankUrl = "/src/runtime/audio/squadClips.ts";
-    const { squadClips } = await import(bankUrl);
+    const bankName = (squad === "raiders" ? "squad" : squad) + "Clips";
+    const squadClips = (await import("/src/runtime/audio/" + bankName + ".ts"))[bankName];
     const original = window.AudioContext;
     const random = Math.random;
     const rate = 44100;
@@ -23,6 +30,7 @@ test("all squad calls decode, footsteps and reloads pan, and cover muffles the s
     } as unknown as typeof AudioContext;
     try {
       const audio = new WeaponAudio();
+      audio.setCombatKit({ weapon: "ak47", squad });
       audio.ensureAudioGraph();
       audio.ensureBuffersLoaded();
       await Promise.all([audio.loadPromise, audio.voiceLoadPromise]);
@@ -56,7 +64,7 @@ test("all squad calls decode, footsteps and reloads pan, and cover muffles the s
         return 20 * Math.log10(data.reduce((peak, x) => Math.max(peak, Math.abs(x)), 0));
       };
       return {
-        calls: times.map((at, i) => level(at, 0, times[i + 1] ?? time)),
+        calls: times.map((at, i) => level(at, 0, times[i + 1] ?? 81)),
         callPan: level(0) - level(0, 1), reloadPan: level(81, 1) - level(81), stepPan: level(83) - level(83, 1),
         wallLoss: level(85) - level(87), empty: level(89), kill: level(91), distantCall: level(93),
       };
@@ -64,8 +72,8 @@ test("all squad calls decode, footsteps and reloads pan, and cover muffles the s
       window.AudioContext = original;
       Math.random = random;
     }
-  });
-  expect(result.calls).toHaveLength(58);
+  }, squad);
+  expect(result.calls).toHaveLength(60);
   for (const peak of result.calls) {
     expect(peak).toBeGreaterThan(-47);
     expect(peak).toBeLessThan(-30);
@@ -77,7 +85,7 @@ test("all squad calls decode, footsteps and reloads pan, and cover muffles the s
   expect(result.empty).toBeGreaterThan(-44);
   expect(result.kill).toBeLessThan(-29);
   expect(result.kill).toBeGreaterThan(-39);
-});
+}
 
 test("buff pickups share one crackle for a stack, then release before the next pickup", async ({ page }) => {
   await page.route("**/__buff_listen", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));

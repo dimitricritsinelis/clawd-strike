@@ -1,4 +1,5 @@
-import { MathUtils, Quaternion, Vector3, type Object3D } from "three";
+import { MathUtils, Quaternion, Vector3, type Object3D, type Skeleton } from "three";
+import { limitRaiderWrist } from "./RaiderLimb";
 import type { RifleBody } from "./RaiderRifleDrop";
 import type { RaiderFall } from "./RaiderFall";
 import type { WorldColliderEntry } from "../sim/collision/WorldColliders";
@@ -36,6 +37,7 @@ export class RaiderFallArm {
   private readonly ray = new Vector3();
   private readonly pole = new Vector3();
   private readonly handRest: Quaternion;
+  private readonly handBindInverse = new Quaternion();
   private readonly handRotation = new Quaternion();
   private readonly rotation = new Quaternion();
   private readonly upperLength: number;
@@ -55,7 +57,7 @@ export class RaiderFallArm {
 
   constructor(chest: Object3D, private readonly hand: Object3D, readonly sign: number,
     private readonly release: number, private readonly ground: FallGround,
-    momentum: ReadonlyMap<Object3D, Vector3>) {
+    momentum: ReadonlyMap<Object3D, Vector3>, skeleton?: Skeleton) {
     const elbow = hand.parent!, upper = elbow.parent!;
     const inverse = chest.getWorldQuaternion(new Quaternion()).invert();
     this.upperRest = upper.getWorldQuaternion(new Quaternion()).premultiply(inverse);
@@ -66,6 +68,14 @@ export class RaiderFallArm {
     this.flex = this.initialFlex = UP.angleTo(this.axis);
     this.hinge.crossVectors(UP, this.axis).normalize();
     this.handRest = hand.quaternion.clone();
+    // The killing pose may already have the wrist bent for a turn or
+    // radio call. Measure travel from the same bind as the living grip.
+    const handBind = skeleton?.boneInverses[skeleton.bones.findIndex(bone => bone === hand)];
+    const elbowBind = skeleton?.boneInverses[skeleton.bones.findIndex(bone => bone === elbow)];
+    if (handBind && elbowBind) {
+      this.handBindInverse.setFromRotationMatrix(handBind)
+        .multiply(this.rotation.setFromRotationMatrix(elbowBind).invert()).normalize();
+    } else this.handBindInverse.copy(this.handRest).invert();
     this.upperLength = elbow.position.length();
     this.lowerLength = hand.position.length();
     this.forearm = new Joint(point(elbow), .106, momentum.get(elbow));
@@ -242,7 +252,7 @@ export class RaiderFallArm {
     const softness = .18 * space * (1 - smoothstep(age, .21, .52));
     const releaseRate = 5 + 8 * smoothstep(this.flex, .18, .8);
     const minFlex = Math.max(MathUtils.lerp(hangingArm || wide ? .38 : .74, .27, loaded) + (outside ? 0 : .33) * sweep + softness, this.flex - releaseRate * STEP);
-    const maxFlex = Math.min(2.55, this.flex + 13 * STEP);
+    const maxFlex = Math.min(145 * Math.PI / 180, this.flex + 13 * STEP);
     const minReach = Math.sqrt(a*a + b*b + 2*a*b * Math.cos(maxFlex));
     const maxReach = Math.sqrt(a*a + b*b + 2*a*b * Math.cos(minFlex));
     // A palm contacting the floor must take some weight before the wrist.
@@ -327,6 +337,16 @@ export class RaiderFallArm {
         }
         this.ground.constrainSolid(forearm.p, forearm.radius);
         this.ground.constrain(wrist.p, wrist.radius);
+        if (drape && sign > 0) {
+          // The trigger hand curls back past the near lip. The wrist can
+          // clear it while the fingers are still above the top. Resolve
+          // that contact here before it can lift the entire torso.
+          this.target.copy(wrist.p).add(palmOffset);
+          this.offset.copy(this.target);
+          if (this.ground.constrainSolid(this.target, .052)) {
+            wrist.p.add(this.offset.subVectors(this.target, this.offset));
+          }
+        }
         if (this.ground.hasSteps) {
           // The elbow can clear a tread while the sleeve intersects its lip.
           this.target.lerpVectors(shoulder, forearm.p, .7);
@@ -380,13 +400,13 @@ export class RaiderFallArm {
       const tilt = drape ? .41 : .27 + .29 * loaded;
       const bend = MathUtils.lerp(sag, -angle - tilt, contact);
       this.offset.normalize().applyQuaternion(this.swing.copy(this.lower).invert());
-      // Deviation across the thumb has less travel than palm flexion.
-      // Axial roll belongs to the forearm, never the wrist.
+      // Resist the ground correction. Axial roll belongs to the forearm.
       this.offset.set(resist(this.offset.x * bend, .43), 0, resist(this.offset.z * bend, .72));
       const angleRad = this.offset.length();
       this.rotation.premultiply(this.swing.setFromAxisAngle(this.offset.normalize(), angleRad));
     }
     this.handRotation.rotateTowards(this.rotation, (10 - 7 * relax) * (1 - smoothstep(t, .92, 1.2)) * STEP);
+    limitRaiderWrist(this.handRotation, this.handBindInverse, this.swing, this.axis);
   }
 
   private clearBody(along: number, radius: number, weight: number, palm?: Vector3): void {

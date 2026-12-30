@@ -502,3 +502,28 @@ test("moving, airborne and bloom spread use the D3 values", () => {
   assert.equal(blooms[11], 0.7, "bloom caps at 0.7 deg");
   assert.equal(blooms[14], 0.7);
 });
+
+test("each gun keeps its rate across refresh rates with distinct movement and burst dispersion", () => {
+  const world = new WorldColliders([], { x: -100, y: -100, w: 200, h: 200 });
+  const observe = (id: "ak47" | "m4" | "smg", hz: number, speedMps: number) => {
+    const controller = new Ak47FireController({ seed: 18 });
+    controller.setWeapon(id);
+    const input = {
+      world, speedMps, grounded: true, origin: new Vector3(), forward: new Vector3(0, 0, -1),
+      deltaSeconds: 1 / hz, fireHeld: true,
+    };
+    const first = controller.update(input);
+    let last = first;
+    for (let frame = 1; frame < hz * 2; frame++) last = controller.update(input);
+    return { first, last };
+  };
+  for (const hz of [30, 60, 120]) {
+    const ak = observe("ak47", hz, 0);
+    const m4 = observe("m4", hz, 0);
+    const smg = observe("smg", hz, 0);
+    assert.deepEqual([ak, m4, smg].map(g => g.last.burstLength), [20, 25, 32]);
+    assert.ok(m4.first.spreadDeg < ak.first.spreadDeg);
+    assert.ok(smg.last.bloomDeg > ak.last.bloomDeg && ak.last.bloomDeg > m4.last.bloomDeg);
+    assert.ok(observe("smg", hz, 6).first.spreadDeg < observe("m4", hz, 6).first.spreadDeg);
+  }
+});

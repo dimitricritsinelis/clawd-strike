@@ -1,4 +1,4 @@
-import { Color, Vector3 } from "three";
+import { Color, Vector3, type DirectionalLightShadow } from "three";
 
 /** World light sampled at the player's eye, applied to the separately rendered viewmodel. */
 export type ViewModelLighting = {
@@ -8,6 +8,8 @@ export type ViewModelLighting = {
   sunIntensity: number;
   /** False when map geometry blocks the sun from the eye. */
   sunVisible: boolean;
+  /** Borrowed for sun/shade transitions on the separate first-person rig. */
+  sunShadow: DirectionalLightShadow | null;
   skyColor: Color;
   groundColor: Color;
   hemiIntensity: number;
@@ -22,6 +24,7 @@ export function createViewModelLighting(): ViewModelLighting {
     sunColor: new Color(),
     sunIntensity: 0,
     sunVisible: true,
+    sunShadow: null,
     skyColor: new Color(),
     groundColor: new Color(),
     hemiIntensity: 0,

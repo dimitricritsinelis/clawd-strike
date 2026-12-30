@@ -290,7 +290,8 @@ export class Renderer {
         // The full CSS grid resolves a 120 mm jamb reveal at 10 m. A
         // budgeted grid still uses full world depth for the upsample.
         attachComposerDepth(this.composer);
-        this.aoPass = new SceneDepthGtaoPass(this.width, this.height);
+        const actorShadows = !mobile && !softwareRendering && this.renderer.shadowMap.enabled;
+        this.aoPass = new SceneDepthGtaoPass(this.width, this.height, actorShadows);
         this.aoPass.aoPixelRatio = this.dynamicResolution?.aoPixelRatio ?? 1;
         this.aoPass.blendIntensity = AO_BLEND_INTENSITY;
         this.aoPass.updateGtaoMaterial({
@@ -667,7 +668,8 @@ export class Renderer {
     // programs are pending once the previous target has been restored.
     const weaponReady = renderViewModel && viewModelScene && viewModelCamera
       ? this.renderer.compileAsync(viewModelScene, viewModelCamera) : undefined;
-    await Promise.all([worldReady, weaponReady]);
+    const shadowsReady = this.aoPass?.actorShadows?.compileAsync(this.renderer, worldScene, worldCamera);
+    await Promise.all([worldReady, weaponReady, shadowsReady]);
     // compileAsync waits for linking. Three still asks the driver about the
     // program on its first draw, stalling the queued frames for a material
     // first seen mid-burst. Populate its uniform and attribute caches here.

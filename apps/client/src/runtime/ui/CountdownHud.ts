@@ -1,3 +1,4 @@
+import { SQUAD_NAMES, WEAPONS, type CombatKit } from "../combat/CombatKit";
 import { SANS_FONT } from "../../shared/uiFonts";
 /**
  * CountdownHud — center-screen "5…4…3…2…1" shown after the loading screen,
@@ -6,6 +7,8 @@ import { SANS_FONT } from "../../shared/uiFonts";
 export class CountdownHud {
   private readonly root: HTMLDivElement;
   private lastShown = -1;
+  private readonly pairing = document.createElement("div");
+  private introS = 0;
 
   constructor(mountEl: HTMLElement) {
     this.root = document.createElement("div");
@@ -27,11 +30,24 @@ export class CountdownHud {
     num.className = "countdown-num";
     Object.assign(num.style, { fontSize: "120px", fontWeight: "700", lineHeight: "1", fontVariantNumeric: "tabular-nums" });
     this.root.append(num);
-    mountEl.append(this.root);
+    this.pairing.className = "combat-hud hud-pairing";
+    this.pairing.hidden = true;
+    mountEl.append(this.root, this.pairing);
+  }
+
+  announce(kit: CombatKit): void {
+    const weapon = document.createElement("strong");
+    weapon.textContent = WEAPONS[kit.weapon].name;
+    this.pairing.replaceChildren(weapon, "  ·  " + SQUAD_NAMES[kit.squad]);
+    this.introS = 2;
   }
 
   /** Show the ceiling of the remaining seconds; hides itself at <= 0. */
-  update(remainingS: number): void {
+  update(remainingS: number, dt: number): void {
+    // Play Again and Agent Assault have no blocking countdown.
+    if (this.introS > 0) this.introS = Math.max(0, this.introS - dt);
+    const visible = this.introS > 0 || (remainingS > 0 && this.pairing.hasChildNodes());
+    if (this.pairing.hidden === visible) this.pairing.hidden = !visible;
     if (remainingS <= 0) {
       this.root.style.display = "none";
       this.lastShown = -1;
@@ -47,5 +63,6 @@ export class CountdownHud {
 
   dispose(): void {
     this.root.remove();
+    this.pairing.remove();
   }
 }

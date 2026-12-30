@@ -1,3 +1,4 @@
+import type { SquadId } from "../combat/CombatKit";
 import { resolvePlayerShot, type ShotBuffs } from "../combat/playerShot";
 import { ENEMY_HEAD_CENTER_M, isEnemyHeadHeight } from "../combat/enemyHitZone";
 import { raycastFirstHit } from "../sim/collision/raycastAabb";
@@ -68,6 +69,7 @@ const ADAPTIVE_SPAWN_JITTER_M = 0.75;
 const SCORE_IMPROVEMENT_THRESHOLD = 0.75;
 const LONG_SIGHT_OVERWATCH_RANGE_M = 18;
 const FINAL_SEARCH_COUNT = 3;
+const FINAL_COMBAT_SEARCH_S = 15;
 const RESERVE_PAIR_KILLS = 3;
 const RESERVE_MIN_RANGE_M = 18;
 const RESERVE_TARGET_RANGE_M = 22;
@@ -131,6 +133,7 @@ const STATE_COMMIT_S: Record<EnemyState, number> = {
 };
 
 export type VisibleTarget = {
+  size?: "small" | "medium" | "large";
   id: string;
   yawOffsetDeg: number;
   pitchOffsetDeg: number;
@@ -214,6 +217,7 @@ type DirectiveMemory = {
   startedAtS: number;
   commitUntilS: number;
   hadDirectSight: boolean;
+  finishSearch: SquadTask | undefined;
   cover: { point: { x: number; z: number }; dashAtS: number; untilS: number; reload: boolean; reason: string } | undefined;
 };
 
@@ -542,21 +546,33 @@ export function resolveFullHuntFirePermission(
 
 export class EnemyManager {
   private readonly scene: Scene;
-  private readonly sharedLoader: GLTFLoader;
+  private readonly sharedLoader: GLTFLoader | null;
+  private agentSeed: number | null = null;
   private readonly gameplayTuning: GameplayTuning;
   private controllers: EnemyController[] = [];
   private visuals: EnemyVisual[] = [];
+  private squad: SquadId = "raiders";
+
+  /** A full restart creates the next squad. Wave respawns reuse it. */
+  setSquad(squad: SquadId): void {
+    this.squad = squad;
+  }
   private readonly nextFootstepAtS = new Float64Array(MAX_LIVE_ENEMIES);
+  private nextHeardStepS = 0;
+  private nextHeardShotS = 0;
+  onEnemySound?: (kind: "footstep" | "gunshot", bearing: number) => void;
   private nameplatesVisible = true;
   private readonly labels: EnemyNameplate[] = [];
   private readonly labelSight = createLineOfSightScratch();
   private readonly labelBlockers: EnemyAabb[] = [];
   private visualsVisible = true;
   private readonly publicTargetIds = new WeakMap<EnemyController, string>();
+  private readonly rankedSight = new Set<EnemyController>();
   private nextPublicTargetId = 1;
   private perceptionRaycaster?: PerceptionRaycaster;
 
-  getVisibleTargets(camera: PerspectiveCamera): VisibleTarget[] {
+  getVisibleTargets(camera: PerspectiveCamera, enhanced = false): VisibleTarget[] {
+    this.rankedSight.clear();
     const world = this.worldCollidersRef;
     if (!world || !this.visualsVisible) return [];
     camera.updateMatrixWorld(true);
@@ -604,6 +620,7 @@ export class EnemyManager {
         if (!hit || !visual.ownsRenderedObject(hit.object)) continue;
         const combatHit = this.checkRaycastHit(camera.position, direction, raycaster.far);
         if (!combatHit.hit || combatHit.enemyId !== bounds.id) continue;
+        if (this.assault && this.agentSeed !== null) this.rankedSight.add(controller);
         const targetYaw = Math.atan2(-direction.x, -direction.z);
         const yawDelta = cameraYaw - targetYaw;
         let id = this.publicTargetIds.get(controller);
@@ -611,12 +628,23 @@ export class EnemyManager {
           id = `target-${this.nextPublicTargetId++}`;
           this.publicTargetIds.set(controller, id);
         }
-        targets.push({
+        const offset = (radians: number) => {
+          const deg = radians * 180 / Math.PI;
+          return enhanced ? Math.round(deg * 2) / 2 : deg;
+        };
+        const target: VisibleTarget = {
           id,
+          yawOffsetDeg: offset(Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta))),
+          pitchOffsetDeg: offset(Math.atan2(direction.y, Math.hypot(direction.x, direction.z)) - cameraPitch),
           ...(this.assaultCall?.caller === controller ? { callingBackup: true as const } : {}),
-          yawOffsetDeg: Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta)) * 180 / Math.PI,
-          pitchOffsetDeg: (Math.atan2(direction.y, Math.hypot(direction.x, direction.z)) - cameraPitch) * 180 / Math.PI,
-        });
+        };
+        // Coarse apparent height only. The controller must infer its own
+        // lead and hit zones, including when only a partial silhouette shows.
+        if (enhanced) {
+          const angle = Math.atan2(bounds.maxY - bounds.minY, camera.position.distanceTo(point)) * 180 / Math.PI;
+          target.size = angle < 7 ? "small" : angle < 13 ? "medium" : "large";
+        }
+        targets.push(target);
         break;
       }
     }
@@ -633,6 +661,7 @@ export class EnemyManager {
     camera.updateMatrixWorld();
     const labels = this.labels;
     labels.length = 0;
+    const ranked = this.assault && this.agentSeed !== null;
     const world = this.worldCollidersRef;
     const blockers = this.labelBlockers;
     blockers.length = 0;
@@ -642,15 +671,17 @@ export class EnemyManager {
     for (let i = 0; i < this.visuals.length; i++) {
       const label = this.visuals[i]!.nameSprite;
       const enemy = this.controllers[i]!;
-      if (enemy.isDead()) label.visible = false;
+      if (enemy.isDead() || (ranked && !this.rankedSight.has(enemy))) label.visible = false;
       else if (label.projectLabel(camera, viewportHeight)) {
-        // Only combat geometry decides whether a shot can reach the head
-        // or center mass. No scene traversal or mesh raycasts per label.
+        // The public observation admits ranked markers only after the mesh
+        // is visible. Recheck cheap combat cover on every frame so a newly
+        // blocked name or radio V cannot linger until the next decision.
         const pos = enemy.getPosition();
         const exposed = world && (
           hasLineOfSight(camera.position, 0, pos, ENEMY_HEIGHT_M * .9, world, blockers, this.labelSight, enemy.id)
           || hasLineOfSight(camera.position, 0, pos, ENEMY_HEIGHT_M * .6, world, blockers, this.labelSight, enemy.id)
         );
+        if (ranked && !exposed) continue;
         label.setExposure(!!exposed, this.assaultCall?.caller === enemy);
         labels.push(label);
       }
@@ -768,6 +799,7 @@ export class EnemyManager {
   constructor(
     scene: Scene,
     gameplayTuning: GameplayTuning = DESKTOP_HUMAN_GAMEPLAY_TUNING,
+    simulationOnly = false,
   ) {
     this.scene = scene;
     this.gameplayTuning = gameplayTuning;
@@ -779,7 +811,7 @@ export class EnemyManager {
     }
     this.projectiles = new EnemyProjectiles(gameplayTuning, bearing =>
       this.handlePlayerHit(bearing, gameplayTuning.enemy.combat.damagePerHit));
-    this.sharedLoader = new GLTFLoader();
+    this.sharedLoader = simulationOnly ? null : new GLTFLoader();
     this.targetPool = Array.from({ length: MAX_LIVE_ENEMIES + 1 }, () => ({
       id: "",
       team: "enemy",
@@ -826,6 +858,11 @@ export class EnemyManager {
     this.audioListener = listener;
   }
 
+  setAgentSeed(seed: number): void {
+    this.agentSeed = seed;
+    this.rankedSight.clear();
+  }
+
   setKillCallback(cb: EnemyKillCallback): void {
     this.onEnemyKilled = cb;
   }
@@ -848,7 +885,7 @@ export class EnemyManager {
 
   setTacticalContext(blockout: RuntimeBlockoutSpec, anchors: RuntimeAnchorsSpec | null): void {
     this.calloutMap = blockout;
-    this.shotEnclosure = createShotEnclosureSampler(blockout);
+    if (this.sharedLoader) this.shotEnclosure = createShotEnclosureSampler(blockout);
     this.tacticalMapId = blockout.mapId;
     this.tacticalGraph = buildTacticalGraph(blockout, anchors);
     this.preparedSpawns = null;
@@ -954,11 +991,13 @@ export class EnemyManager {
     this.waveRespawnTimer = null;
     this.waveElapsedS = 0;
     this.nextFootstepAtS.fill(0);
+    this.nextHeardStepS = this.nextHeardShotS = 0;
     this.enemyCalls = new EnemyCalls();
     this.formation.reset();
     this.playerHealthDelta = 0;
     this.preventedFriendlyFireCount = 0;
     this.deathFadeStarted.clear();
+    this.rankedSight.clear();
     this.blackboard.lastSeenPlayer = null;
     this.blackboard.lastHeardPlayer = null;
     this.blackboard.occupiedNodeIds.clear();
@@ -989,12 +1028,12 @@ export class EnemyManager {
 
     if (
       this.controllers.length > 0 &&
-      (this.controllers.length !== MAX_LIVE_ENEMIES || this.visuals.length !== MAX_LIVE_ENEMIES)
+      (this.controllers.length !== MAX_LIVE_ENEMIES || (this.sharedLoader && this.visuals.length !== MAX_LIVE_ENEMIES))
     ) {
       this.dispose(this.scene);
     }
 
-    const mapSeed = resolveRuntimeSeed(this.tacticalMapId, null);
+    const mapSeed = resolveRuntimeSeed(this.tacticalMapId, this.agentSeed);
     const waveSeed = deriveSubSeed(mapSeed, `wave_${this.waveNumber}`);
     this.waveSeed = waveSeed;
     const spawnBatch =
@@ -1029,22 +1068,25 @@ export class EnemyManager {
           placement.spawnY,
           this.gameplayTuning,
         );
-        const visual = new EnemyVisual(name, this.scene, this.sharedLoader);
-        visual.setRenderVisible(this.visualsVisible);
+        if (this.sharedLoader) {
+          const visual = new EnemyVisual(name, this.scene, this.sharedLoader);
+          visual.setSquad(this.squad);
+          visual.setRenderVisible(this.visualsVisible);
+          this.visuals.push(visual);
+        }
         this.controllers.push(controller);
-        this.visuals.push(visual);
         this.spawnDebugByEnemyId.set(id, placement.spawnDebug);
       }
     } else {
       for (let i = 0; i < MAX_LIVE_ENEMIES; i += 1) {
         const placement = finalizedSpawnBatch.placements[i]!;
         const controller = this.controllers[i]!;
-        const visual = this.visuals[i]!;
+        const visual = this.visuals[i];
         const seed = deriveSubSeed(waveSeed, controller.id);
         this.publicTargetIds.delete(controller);
         controller.reset(placement.spawnX, placement.spawnZ, seed, placement.spawnY, names[i]!);
-        visual.nameSprite.rename(controller.name);
-        visual.reset();
+        visual?.nameSprite.rename(controller.name);
+        visual?.reset();
         this.spawnDebugByEnemyId.set(controller.id, placement.spawnDebug);
       }
     }
@@ -2352,22 +2394,19 @@ export class EnemyManager {
     const audio = this.weaponAudio?.isMuted?.() ? null : this.weaponAudio;
     for (let i = 0; i < this.controllers.length; i += 1) {
       const controller = this.controllers[i]!;
-      const visual = this.visuals[i]!;
+      const visual = this.visuals[i];
+      const reaction = controller.consumeHitReaction();
       const pos = controller.getPosition();
-      const hitReaction = resolveVisualHitReaction(controller.consumeHitReaction(), pos, playerTarget.position);
-      const distanceToPlayerM = distanceM(pos.x, pos.z, playerTarget.position.x, playerTarget.position.z);
-      // The first-person near fade only applies at the same elevation.
-      const eyeY = playerPos.y + playerEyeHeightM - pos.y;
-      const viewerDistanceM = distanceToPlayerM < 1
-        ? Math.hypot(distanceToPlayerM, Math.max(0, -eyeY, eyeY - ENEMY_HEIGHT_M))
-        : distanceToPlayerM;
+      const hitReaction = visual ? resolveVisualHitReaction(reaction, pos, playerTarget.position) : null;
 
+      // A headless replay still earns kills and releases reinforcement slots.
       if (controller.isDead()) {
         if (!this.deathFadeStarted.has(i)) {
           this.deathFadeStarted.set(i, this.waveElapsedS);
+          this.rankedSight.delete(controller);
           if (this.assault) this.assaultKills++;
           if (audio && playerHealth > 0) this.reportWitnessedDeath(controller, playerTarget, worldColliders);
-          visual.startDeathFade(hitReaction, worldColliders);
+          visual?.startDeathFade(hitReaction, worldColliders);
           const deathPos = controller.getPosition();
           this.onEnemyKilled?.(
             controller.name,
@@ -2376,9 +2415,17 @@ export class EnemyManager {
             this.reserveIndexByEnemyId.get(controller.id) ?? i,
           );
         }
-        visual.updateDeathFade(enemyDt, this.viewerEye);
+        visual?.updateDeathFade(enemyDt, this.viewerEye);
         continue;
       }
+
+      if (!visual) continue;
+      const distanceToPlayerM = distanceM(pos.x, pos.z, playerTarget.position.x, playerTarget.position.z);
+      // The first-person near fade only applies at the same elevation.
+      const eyeY = playerPos.y + playerEyeHeightM - pos.y;
+      const viewerDistanceM = distanceToPlayerM < 1
+        ? Math.hypot(distanceToPlayerM, Math.max(0, -eyeY, eyeY - ENEMY_HEIGHT_M))
+        : distanceToPlayerM;
 
       if (hitReaction) visual.triggerHitReaction(hitReaction);
 
@@ -2406,6 +2453,20 @@ export class EnemyManager {
       if (step) this.nextFootstepAtS[i] = this.waveElapsedS + .12;
       const firing = controller.isFiring();
       if (firing) visual.triggerShotFx();
+      // Emit a transient bearing only for a real sound. The local mute
+      // switch, display refresh and number of observation reads have no say.
+      if (this.onEnemySound && playerHealth > 0) {
+        if (firing && this.waveElapsedS >= this.nextHeardShotS) {
+          this.nextHeardShotS = this.waveElapsedS + .25;
+          this.nextHeardStepS = this.waveElapsedS + .25;
+          this.onEnemySound("gunshot", Math.atan2(pos.x - playerPos.x, playerPos.z - pos.z));
+        } else if (step && distanceToPlayerM < 18 && this.waveElapsedS >= this.nextHeardStepS
+          && (distanceToPlayerM < 6 || hasLineOfSight(pos, ENEMY_EYE_HEIGHT_M, playerTarget.position,
+            playerTarget.aimHeightM, worldColliders, [], this.audioLosScratch))) {
+          this.nextHeardStepS = this.waveElapsedS + .4;
+          this.onEnemySound("footstep", Math.atan2(pos.x - playerPos.x, playerPos.z - pos.z));
+        }
+      }
       if (audio) {
         const task = this.squadTaskByEnemyId.get(controller.id);
         const sight = this.lastDirectiveByEnemyId.get(controller.id)?.hasDirectSight ?? false;
@@ -2541,7 +2602,7 @@ export class EnemyManager {
       if (!this.concealedEntry(point, world)) continue;
       const debug = this.createSpawnDebugSnapshot(spawnX, spawnY, spawnZ, check, "none", null);
       // Release a pair together only after both entrances and both slots
-      // are ready. A second pair can follow in the same update.
+      // are ready. A wipe can release all three pairs in the same update.
       if (!partner) {
         partner = debug;
         continue;
@@ -2619,6 +2680,7 @@ export class EnemyManager {
     this.deathFadeStarted.delete(slot);
     this.nextFootstepAtS[slot] = 0;
     this.publicTargetIds.delete(controller);
+    this.rankedSight.delete(controller);
     this.enemyCalls.retire(id);
     this.formation.retire(id);
     // Dead slots have already surrendered their directives, tasks and
@@ -2642,7 +2704,8 @@ export class EnemyManager {
     this.spawnDebugByEnemyId.set(id, spawn);
     const name = this.assault ? this.callsigns.nextReserve(this.controllers.map(c => c.name)) : this.waveNames[index]!;
     controller.reset(x, z, deriveSubSeed(this.waveSeed, `reserve_${index}`), y, name);
-    const visual = this.visuals[slot]!;
+    const visual = this.visuals[slot];
+    if (!visual) return;
     visual.nameSprite.rename(controller.name);
     visual.reset();
     visual.update(x, y, z, controller.getYaw(), true, 0, true, world.traversalSurfaces);
@@ -2972,6 +3035,7 @@ export class EnemyManager {
       );
     const fallingBack = controller.isReloading()
       || (tierProfile.mandatoryReloadFallback && controller.getMag() <= 6 && controller.getReserve() > 0);
+    const previous = this.directiveMemoryByEnemyId.get(controller.id);
     const previousTask = this.squadTaskByEnemyId.get(controller.id);
     this.squadTaskByEnemyId.delete(controller.id);
     // A distant report should not turn the outer patrol around at the
@@ -2991,7 +3055,7 @@ export class EnemyManager {
     // them an ordinary search route immediately, without any player intel.
     const searching = this.searchPhase !== "caution" || this.reserveIndexByEnemyId.has(controller.id);
     const searchBelief = !fallingBack && !knowledge && !patrol && searching
-      ? this.pickSearchBelief(controller, activeRole, currentNode, controllerPos, previousTask)
+      ? this.pickSearchBelief(controller, activeRole, currentNode, controllerPos, previous?.finishSearch ?? previousTask)
       : null;
     const report = this.sharedKnowledgeByEnemyId.get(controller.id);
     const supported = knowledge && report?.zoneId === knowledge.zoneId && this.isHeldPosition(report);
@@ -3162,7 +3226,6 @@ export class EnemyManager {
       debugReason = `${debugReason} | stale overwatch release`;
     }
 
-    const previous = this.directiveMemoryByEnemyId.get(controller.id) ?? null;
     const forceHuntReplan = Boolean(
       previous
       && effectiveCollapse
@@ -3282,6 +3345,13 @@ export class EnemyManager {
       startedAtS,
       commitUntilS,
       hadDirectSight: hasDirectSight,
+      // Commit to checking the room while the report is fresh. A far
+      // responder can still be crossing the map when exact intel expires.
+      // Keep only a room search, never the shooter's position or aim.
+      finishSearch: this.closingWave && knowledge?.zoneId && knowledge.source !== "footstep" ? {
+        enemyId: controller.id, zoneId: knowledge.zoneId, lane: knowledge.lane,
+        kind: "clear", reason: "last fight", untilS: knowledge.timeS + FINAL_COMBAT_SEARCH_S,
+      } : undefined,
       cover,
     });
     return {
@@ -4061,6 +4131,7 @@ export class EnemyManager {
   }
 
   resetKnowledgeForDebug(): void {
+    for (const plan of this.directiveMemoryByEnemyId.values()) plan.finishSearch = undefined;
     this.blackboard.lastSeenPlayer = null;
     this.blackboard.lastHeardPlayer = null;
     this.localKnowledgeByEnemyId.clear();
@@ -4207,6 +4278,7 @@ export class EnemyManager {
     this.aabbScratch.length = 0;
     this.targetsScratch.length = 0;
     this.deathFadeStarted.clear();
+    this.rankedSight.clear();
     this.waveRespawnTimer = null;
     this.waveElapsedS = 0;
     this.lastDirectiveByEnemyId.clear();

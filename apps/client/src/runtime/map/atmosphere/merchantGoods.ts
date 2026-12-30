@@ -1,7 +1,7 @@
-import { Color, CylinderGeometry, Float32BufferAttribute, LatheGeometry, SphereGeometry, Vector2, Vector3 } from "three";
+import { Color, CylinderGeometry, Float32BufferAttribute, LatheGeometry, PlaneGeometry, Vector2, Vector3 } from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { box, tube } from "./buildStreetAtmosphere";
-import { bronze, glaze, iron, walnut, wood, type Face } from "./courtGeometry";
+import { box, clothGrid, tube, type Batches } from "./buildStreetAtmosphere";
+import { bronze, face, glaze, iron, walnut, wood, type Face } from "./courtGeometry";
 import { DeterministicRng } from "../../utils/Rng";
 
 const flax = "#e6c895";
@@ -13,32 +13,133 @@ const brass = "#dfac59";
 
 // A bundle has a rounded fold, compressed edges and a pair of woven bands.
 // Small offsets keep stacks irregular while the contact heights stay exact.
-function stack(f: Face, x: number, z: number, width: number, tones: string[], seed: number) {
+function stack(f: Face, x: number, z: number, width: number, tones: string[], seed: number, y = 0) {
   const rng = new DeterministicRng(seed);
-  let y = 0;
   for (const tint of tones) {
     const h = rng.range(0.059, 0.085);
-    const w = width * rng.range(0.94, 1.02);
+    const w = width * rng.range(0.88, 1.02);
     const u = x + rng.range(-0.019, 0.019);
     const depth = z + rng.range(-0.019, 0.019);
     const roll = rng.range(-0.072, 0.072);
     const fold = new RoundedBoxGeometry(w, h, 0.427, 1, 0.027);
     const p = fold.getAttribute("position");
     const colors = new Float32Array(p.count * 3);
-    const dye = new Color(tint);
+    const dye = new Color(tint).lerp(new Color("#a88762"), .12);
     for (let i = 0; i < p.count; i++) {
       const t = p.getY(i) / h + 0.5;
-      const light = 0.54 + 0.46 * t + 0.06 * Math.cos(p.getX(i) * 34);
+      const light = .4 + .6 * t + .09 * Math.cos(p.getX(i) * 34);
+      // Squeeze the outer fold at each seam without lifting it off the pile.
+      p.setX(i, p.getX(i) + .009 * Math.sin(t * 3.1 + 17 * p.getZ(i)));
       dye.clone().multiplyScalar(light).toArray(colors, 3 * i);
     }
     fold.setAttribute("color", new Float32BufferAttribute(colors, 3));
     f.colored("cloth", fold.rotateY(roll).translate(u, y + h / 2, depth));
+    const end = rng.next() < 0.5 ? -1 : 1;
     for (const offset of [-0.068, -0.092]) {
-      f.add("cloth", tint === flax ? madder : flax,
-        box(0.011, h + 0.002, 0.432, w / 2 + offset).rotateY(roll).translate(u, y + h / 2, depth));
+      const strip = new PlaneGeometry(.011, 1, 1, 6);
+      const v = strip.getAttribute("position");
+      const path = [[-.19, h], [.183, h], [.205, h - .007], [.214, h - .024],
+        [.214, .024], [.205, .007], [.183, 0]] as const;
+      for (let i = 0; i < v.count; i++) {
+        const [z, y] = path[Math.floor(i / 2)]!;
+        v.setXYZ(i, v.getX(i) + end * (w / 2 + offset), y - h / 2 + .001, z);
+      }
+      strip.computeVertexNormals();
+      f.add("cloth", tint === flax ? madder : flax, clothGrid(strip, 2).rotateY(roll).translate(u, y + h / 2, depth));
     }
     y += h;
   }
+}
+
+// A cut end shows the cloth wrapped back onto itself. The raised lips form
+// a shallow spiral around the hollow core. Pin the lowest ring to the shelf.
+function rolledCloth(f: Face, x: number, base: number, z: number, r: number, tint: string, phase: number) {
+  const rows = [[.22, -.38], [.95, -.38], [1, -.36], [1, -.14], [.98, -.136], [.98, -.119],
+    [1, -.115], [1, -.028], [.97, -.006], [.91, 0], [.8, 0], [.69, 0], [.58, 0], [.47, 0],
+    [.36, 0], [.24, 0], [.2, -.003], [.2, -.38]] as const;
+  const roll = new LatheGeometry(rows.map(([radius, depth]) => new Vector2(r * radius, depth)), 20);
+  const p = roll.getAttribute("position");
+  const colors: number[] = [];
+  const dye = new Color(tint).lerp(new Color("#a88762"), .17);
+  const binding = new Color(flax);
+  for (let i = 0; i < p.count; i++) {
+    const row = i % rows.length;
+    const a = Math.atan2(p.getX(i), p.getZ(i));
+    const side = Math.sin(a);
+    const down = Math.cos(a);
+    const fold = Math.sin(5 * a + phase + 4 * p.getY(i));
+    const swell = 1 + .044 * fold + .037 * side * Math.cos(phase);
+    const lip = row >= 9 && row < 16 ? Math.cos(a + phase + row * 2.7) : 0;
+    const lapping = .006 * lip + .007 * Math.sin(a + phase);
+    p.setXYZ(i, p.getX(i) * swell, p.getY(i) + lapping,
+      p.getZ(i) * (1 + (swell - 1) * (1 - Math.max(0, down))));
+    const shade = row >= 16 ? .16 : (1 - .28 * down + .09 * fold + .33 * lip);
+    const c = row === 4 || row === 5 ? binding : dye;
+    colors.push(c.r * shade, c.g * shade, c.b * shade);
+  }
+  roll.setAttribute("color", new Float32BufferAttribute(colors, 3));
+  roll.computeVertexNormals();
+  f.colored("cloth", clothGrid(roll, rows.length).rotateX(Math.PI / 2).translate(x, base + r, z));
+}
+
+// A sample opened out across the existing 168 mm stack, falling over the
+// bench nose. Keep the label clear and turn the loose corner back in.
+function openSample(f: Face) {
+  const rows = [[-.25,.17], [-.036,.17], [.079,.17], [.107,.167], [.12,.134], [.125,.072],
+    [.158,.018], [.177,-.038], [.184,-.221], [.19,-.24], [.19,-.25], [.19,-.277],
+    [.19,-.287], [.19,-.302], [.19,-.329]] as const;
+  const sample = new PlaneGeometry(.279, 1, 18, rows.length - 1);
+  const p = sample.getAttribute("position");
+  const colors: number[] = [];
+  const border = new Color(flax);
+  const dye = new Color("#98513c");
+  for (let i = 0; i < p.count; i++) {
+    const row = Math.floor(i / 19);
+    const [z, y] = rows[row]!;
+    const x = p.getX(i);
+    const fold = Math.sin(47 * x + y * 3) + .53 * Math.sin(73 * x - 4 * y);
+    const free = Math.max(0, -y) * 3;
+    const hem = Math.max(0, 3.5 * (x + .14)) ** 3;
+    p.setXYZ(i, x - .56 + .08 * z + free * .031, y + free * (.084 * hem + .012 * fold),
+      z + free * (.063 * hem + .029 * fold));
+    const c = [9,10,12,13].includes(row) || i % 19 === 1 ? border : dye;
+    const light = .78 + .16 * fold;
+    colors.push(c.r * light, c.g * light, c.b * light);
+  }
+  sample.setAttribute("color", new Float32BufferAttribute(colors, 3));
+  sample.computeVertexNormals();
+  f.colored("cloth", clothGrid(sample, 19));
+}
+
+export function weaverCounter(f: Face) {
+  // The fitted bench has a 900 mm drop to the sill. Mortised stretchers
+  // bridge its narrow front legs, with two cleats holding the existing tag.
+  f.block(wood, walnut, 1.61, .079, .092, 0, -.697, .076);
+  f.block(wood, "#ab7644", 2.39, .043, .099, 0, -.242, .083);
+  for (const side of [-1, 1]) {
+    const x = .68 * side;
+    f.block(wood, walnut, .145, .679, .156, x, -.56, .078);
+    f.block(wood, "#a3633b", .173, .098, .19, x, -.851, .075);
+    f.block(wood, walnut, .16, .084, .595, x, -.697, -.151);
+    f.add(wood, walnut, box(.085, .458, .077).rotateZ(-.86 * side)
+      .translate(.868 * side, -.397, .059));
+    f.block(iron, bronze, .027, .073, .013, .324 * side, -.225, .229);
+    f.block(iron, bronze, .027, .012, .135, .324 * side, -.197, .167);
+    f.add(iron, brass, new CylinderGeometry(.009, .012, .007, 8)
+      .rotateX(Math.PI / 2).translate(.324 * side, -.241, .237));
+  }
+  openSample(f);
+  rolledCloth(f, -1.081, 0, .093, .097, madder, .45);
+  rolledCloth(f, -.899, 0, .053, .086, jade, 3.1);
+  rolledCloth(f, -.982, .155, .023, .088, indigo, 4.7);
+  stack(f, .981, -.128, .409, [saffron, jade, flax, indigo, madder], 358);
+  // Back stock rests on a shelf in the 1.90 m recess. Keep the counter
+  // runner, the hanging sampler and the rug on the back wall clear.
+  f.block(wood, walnut, 2.03, .074, .544, 0, -.065, -1.62);
+  for (const side of [-1, 1]) f.block(wood, walnut, .078, .806, .404, side * .936, -.505, -1.628);
+  stack(f, -.622, -1.59, .606, [jade, saffron, madder, flax], 124, -.028);
+  stack(f, -.032, -1.566, .393, [indigo, madder], 15, -.028);
+  stack(f, .588, -1.611, .633, [flax, madder, jade, indigo, saffron], 715, -.028);
 }
 
 // The selvedge wraps around a hollow core. Keep the roll base on the
@@ -64,7 +165,7 @@ function bolt(f: Face, x: number, z: number, h: number, tint: string, lean: numb
   }
   g.setAttribute("color", new Float32BufferAttribute(colors, 3));
   g.computeVertexNormals();
-  f.colored("cloth", g.translate(x, 0, z));
+  f.colored("cloth", clothGrid(g, rows.length).translate(x, 0, z));
   f.add("cloth", tint, box(0.054, h * 0.979, 0.019)
     .rotateZ(-Math.atan2(lean, h)).translate(x + lean / 2 - 0.032, h * 0.49, z + 0.124));
 }
@@ -84,21 +185,52 @@ export function textilesForSale(f: Face, bay: "linen" | "arcade" | "souk") {
   stack(f, 0.516 * sign, -0.131, 0.85, [indigo, jade, saffron, flax, madder, flax], 542 * sign);
   for (const [i, tint] of [jade, madder, indigo].entries()) {
     const u = 0.51 * sign + (i - 1) * 0.234;
-    const axis = new CylinderGeometry(0.107, 0.107, 0.41, 14).rotateX(Math.PI / 2);
-    // Seat the loose lengths on a separate ledge fixed to the back, above the pile.
-    f.add("cloth", tint, axis.translate(u, 0.711, -0.314));
-    f.add(wood, walnut, new CylinderGeometry(0.029, 0.029, 0.424, 10)
-      .rotateX(Math.PI / 2).translate(u, 0.711, -0.314));
+    rolledCloth(f, u, .6045, -.103 + .025 * Math.sin(i * 4), .106, tint, 1.4 * i);
   }
   f.block(wood, walnut, 1.011, 0.069, 0.586, 0.516 * sign, 0.57, -0.329);
   for (const dx of [-0.402, 0.402]) f.block(wood, walnut, 0.058, 0.56, 0.082, 0.516 * sign + dx, 0.278, -0.554);
 }
 
-export function grainMerchant(f: Face) {
-  // The balance, open sacks and wooden scoop already occupy the front counter.
-  for (const side of [-1, 1]) f.block(wood, walnut, 0.098, 2.212, 0.404, side * 0.916, 1.106, -1.264);
+function grainStall(batches: Batches) {
+  return face(batches, 21, 0, 23, [1, 0]);
+}
+
+// The shelves belong to the district wood draw. Fill the bins using the
+// market's existing matte stock draw, alongside the open sacks and spices.
+export function grainStock(batches: Batches) {
+  const f = grainStall(batches);
   const shades = ["#d99b4e", "#b86536", "#e9cc81", "#958542", "#d5b06d", "#bb7a4a", "#ab6040", "#e2be77"];
   const rng = new DeterministicRng(335);
+  for (const [i, tint] of shades.entries()) {
+    const x = (i % 4 - 1.5) * .433;
+    const y = .994 + Math.floor(i / 4) * .533;
+    const mound = new PlaneGeometry(.42, .55, 16, 18).rotateX(-Math.PI / 2);
+    const p = mound.getAttribute("position");
+    const hues = new Float32Array(p.count * 3);
+    const peak = rng.range(.074, .139);
+    const scoopX = rng.range(-.09, .09);
+    const hollow = rng.range(.025, .074);
+    const grain = new Color(tint);
+    for (let j = 0; j < p.count; j++) {
+      const u = p.getX(j), v = p.getZ(j);
+      // A scoop leaves a shallow trough from the near lip to one side
+      // of the ridge. Let the grain pool across the full width of the bin.
+      const ridge = Math.max(0, 1 - Math.hypot((u + scoopX * .48) / .25, (v + .072) / .38));
+      const scoop = Math.max(0, 1 - ((u - scoopX) / .092) ** 2 - ((v - .056) / .184) ** 2) ** 2;
+      const h = Math.max(0, peak * ridge - hollow * scoop);
+      p.setY(j, h + rng.range(-.004,.004));
+      grain.clone().multiplyScalar(rng.range(.38, 1.36) * (1 - .29 * scoop)).toArray(hues, j * 3);
+    }
+    mound.computeVertexNormals();
+    mound.setAttribute("color", new Float32BufferAttribute(hues, 3));
+    f.colored("stock", mound.rotateX(.29).translate(x, y + .225, -1.223));
+  }
+}
+
+export function grainMerchant(batches: Batches) {
+  const f = grainStall(batches);
+  // The balance, open sacks and wooden scoop already occupy the front counter.
+  for (const side of [-1, 1]) f.block(wood, walnut, 0.098, 2.212, 0.404, side * 0.916, 1.106, -1.264);
   for (let row = 0; row < 2; row++) {
     const y = 0.994 + row * 0.533;
     f.block(wood, walnut, 1.836, 0.083, 0.613, 0, y, -1.236);
@@ -108,34 +240,18 @@ export function grainMerchant(f: Face) {
       const x = (i - 2) * 0.433;
       f.add(wood, "#99603c", box(0.035, 0.167, 0.55).rotateX(0.35).translate(x, y + 0.159, -1.231));
       if (i === 4) break;
-      const tint = shades[row * 4 + i]!;
-      // Irregular grain ridges taper into the sloped wooden partitions.
-      const mound = new SphereGeometry(1, 29, 12, 0, Math.PI * 2, 0, Math.PI / 2);
-      const p = mound.getAttribute("position");
-      const hues = new Float32Array(p.count * 3);
-      const peak = rng.range(0.095, 0.157);
-      const grain = new Color(tint);
-      for (let j = 0; j < p.count; j++) {
-        const h = p.getY(j);
-        // Coincident vertices at the peak and seam must agree in height.
-        const ripple = 0.002 * Math.sin(83 * p.getX(j) + 41 * p.getZ(j));
-        p.setXYZ(j, 0.215 * p.getX(j) + h * 0.018, peak * h * h + ripple,
-          0.283 * p.getZ(j) - h * 0.052);
-        grain.clone().multiplyScalar(rng.range(0.27, 1.24)).toArray(hues, j * 3);
-      }
-      mound.computeVertexNormals();
-      mound.setAttribute("color", new Float32BufferAttribute(hues, 3));
-      f.colored(glaze, mound.rotateX(0.29).translate(x + 0.216, y + 0.204, -1.223));
       f.block(iron, brass, 0.117, 0.056, 0.013, x + 0.216, y + 0.107, -0.916);
       f.block(iron, bronze, 0.067, 0.018, 0.02, x + 0.216, y + 0.107, -0.904);
     }
   }
   f.block(wood, walnut, 1.932, 0.072, 0.521, 0, 2.106, -1.263);
   for (let i = 0; i < 4; i++) {
-    const x = i * 0.267 - 0.72;
+    const x = i * .232 - .722 + .032 * Math.sin(i * 3.8);
     const h = 0.094 + i * 0.029;
-    f.add(iron, brass, new LatheGeometry([new Vector2(0, 0), new Vector2(0.072, 0),
-      new Vector2(0.083, h), new Vector2(0.072, h), new Vector2(0, 0.019)], 14).translate(x, 2.142, -1.191));
+    f.add(iron, i % 2 ? "#b67b4f" : brass, new LatheGeometry([new Vector2(0, 0), new Vector2(.054, 0),
+      new Vector2(.069, .012), new Vector2(.074, h * .5), new Vector2(.07, h - .018),
+      new Vector2(.082, h - .01), new Vector2(.083, h), new Vector2(.072, h),
+      new Vector2(.061, h - .02), new Vector2(0, .019)], 14).translate(x, 2.142, -1.191));
     f.add(iron, bronze, tube([new Vector3(x + 0.073, 2.15, -1.19), new Vector3(x + 0.135, 2.14 + h / 2, -1.19),
       new Vector3(x + 0.08, 2.135 + h, -1.19)], 0.012));
   }

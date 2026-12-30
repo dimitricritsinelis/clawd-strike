@@ -102,7 +102,7 @@ function stroke(ctx: Context, color: string, width: number, alpha: number) {
 export function drawBloodlust(ctx: Context, f: EdgeFrame): void {
   if (!sheet) warmMachinery();
   if (!sheet) return;
-  const stage = Math.max(0, Math.min(3, Math.round((f.rpm - 900) / 100)));
+  const stage = f.bloodlustStage;
   const fire = f.reduced ? 0 : clamp01(1 - f.shotAge * 3);
   const boost = f.reduced ? 0 : clamp01(1 - f.killAge * 3.5);
   const spine = f.right ? 405 : 427;
@@ -122,7 +122,7 @@ export function drawBloodlust(ctx: Context, f: EdgeFrame): void {
     ctx.transform(scale, -.41 * scale, 0, 1, -60 * (1 - deploy) ** 2, y - 31);
     ctx.globalAlpha = f.alpha * deploy * .96;
     ctx.drawImage(sheet, 160, 0, 128, 244, 0, -10, 64, 122);
-    // One louver per 100 RPM. When the regulator steps up, the banks
+    // One louver per Bloodlust tier. When the regulator steps up, the banks
     // follow one another. At the cap, kills vent heat without cycling them.
     const travel = f.reduced ? 1 : clamp01((f.rpmAge - bank * .045) / .14);
     for (let i = 0; i < 4; i++) {

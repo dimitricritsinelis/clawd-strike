@@ -40,24 +40,25 @@ export const GAMEPLAY_BALANCE_SEASON = "preseason-2026-08";
 // Keep this identifier stable across tuning patches and historical audits.
 export const AGENT_ASSAULT_SEASON = "assault-120-v1";
 /** First 12 hex characters of SHA-256(JSON.stringify(DESKTOP_HUMAN_BALANCE_BASELINE)). */
-export const GAMEPLAY_BALANCE_BASELINE_FINGERPRINT = "20b39e4fb1b7";
+export const GAMEPLAY_BALANCE_BASELINE_FINGERPRINT = "8deaf01ad51e";
 const MOBILE_AGENT_FALLBACK_PROFILE_ID = "desktop-agent" as const;
 
 const mobileHumanIdentity = Object.freeze({
   profileId: "mobile-human",
-  tuningRevision: `mobile-human-baseline-${GAMEPLAY_BALANCE_BASELINE_FINGERPRINT}-r18`,
+  tuningRevision: `mobile-human-baseline-${GAMEPLAY_BALANCE_BASELINE_FINGERPRINT}-r19`,
   balanceSeason: GAMEPLAY_BALANCE_SEASON,
 } satisfies GameplayProfileIdentity);
 
 const desktopHumanIdentity = Object.freeze({
   profileId: "desktop-human",
-  tuningRevision: `desktop-human-baseline-${GAMEPLAY_BALANCE_BASELINE_FINGERPRINT}-r18`,
+  tuningRevision: `desktop-human-baseline-${GAMEPLAY_BALANCE_BASELINE_FINGERPRINT}-r19`,
   balanceSeason: GAMEPLAY_BALANCE_SEASON,
 } satisfies GameplayProfileIdentity);
 
 const desktopAgentIdentity = Object.freeze({
   profileId: "desktop-agent",
-  tuningRevision: `desktop-agent-assault-baseline-${GAMEPLAY_BALANCE_BASELINE_FINGERPRINT}-r19`,
+  // Assault retains the original r19 tuning independently of the human baseline.
+  tuningRevision: "desktop-agent-assault-baseline-20b39e4fb1b7-r19",
   balanceSeason: AGENT_ASSAULT_SEASON,
 } satisfies GameplayProfileIdentity);
 

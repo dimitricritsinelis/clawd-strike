@@ -1,5 +1,7 @@
 import { Bone, MathUtils, Quaternion, Vector3, type Object3D } from "three";
 import { RaiderLimb } from "./RaiderLimb";
+import { hashString32 } from "../utils/Rng";
+import type { SquadId } from "../combat/CombatKit";
 
 /** Angles are relative to the controller, in radians, positive left and up. */
 export type RaiderPose = {
@@ -31,6 +33,7 @@ function impulse(age: number, peak: number): number {
 /** The rifle and both wrists reference the same rest frame. The clavicles
  * absorb the stock movement and the elbows can change angle independently. */
 export class RaiderPosture {
+  squad: SquadId = "raiders";
   readonly bones: Bone[] = [];
   private readonly barrel: Object3D | undefined;
   private readonly pack: Bone | undefined;
@@ -56,9 +59,17 @@ export class RaiderPosture {
   private breath: number | undefined;
   private waistTurn = 0;
   private counterTurn = 0;
+  private armSwing = 0;
+  private gripSwing = 0;
+  private sprint = 0;
   private absorbStep = 0;
   private lean = 0;
   private packLag = 0;
+  private packPitch = 0;
+  private packRoll = 0;
+  private packLoad = 0;
+  private strapPull = 0;
+  private carryBias = 0;
 
   constructor(model: Object3D, private readonly chest: Bone, private readonly head: Bone | null) {
     this.barrel = model.getObjectByName("MuzzleSocket");
@@ -89,11 +100,14 @@ export class RaiderPosture {
     }
   }
 
-  reset(): void {
+  reset(callsign?: string): void {
+    this.carryBias = callsign ? hashString32(callsign) / 0x80000000 - 1 : 0;
     this.ready = 1;
-    this.yaw = this.pitch = this.inverseRange = this.packLag = 0;
+    this.yaw = this.pitch = this.inverseRange = this.packLag = this.packPitch = 0;
     this.breath = undefined;
-    this.waistTurn = this.counterTurn = this.absorbStep = this.lean = 0;
+    this.packRoll = this.packLoad = this.strapPull = 0;
+    this.waistTurn = this.counterTurn = this.armSwing = this.absorbStep = this.lean = 0;
+    this.gripSwing = this.sprint = 0;
     this.restoreWeapon();
   }
 
@@ -101,13 +115,20 @@ export class RaiderPosture {
    * all hip rotation, so restore part of it and counterbalance the load.
    * Keep the rib cage free to track the target from its new position. */
   balance(spine: Bone, forward: Vector3, right: Vector3, hipTurn: number, hips: Vector3,
-    shift: Vector3, lean: number, dt: number): void {
+    shift: Vector3, lean: number, dt: number, sprint: number): void {
+    this.sprint = sprint;
     this.waistTurn += (hipTurn - this.waistTurn) * (1 - Math.exp(-dt * 14));
+    // A pair of 33 ms followers. Integrate the mean input over the frame
+    // so even a 30 Hz update retains the delay between elbow and grip.
+    const shoulder = this.counterTurn, elbow = this.armSwing;
+    const follow = 1 - Math.exp(-dt * 30);
     this.counterTurn = clamp((this.waistTurn - hipTurn) * .82, -.062, .062);
+    this.armSwing += (.5 * (shoulder + this.counterTurn) - this.armSwing) * follow;
+    this.gripSwing += (.5 * (elbow + this.armSwing) - this.gripSwing) * follow;
     this.absorbStep = clamp((1.01 - hips.y) * 1.1, -.025, .048);
     this.lean = clamp(lean, -.115, .115);
     const bank = clamp(-1.05 * hips.dot(right), -.08, .08);
-    const pitch = clamp(4.5 * shift.dot(forward) + .48 * this.absorbStep, -.13, .12);
+    const pitch = clamp(4.5 * shift.dot(forward) + .48 * this.absorbStep - .105 * sprint, -.18, .12);
     this.correction.setFromAxisAngle(UP, .33 * this.waistTurn)
       .premultiply(this.rotation.setFromAxisAngle(forward, bank))
       .premultiply(this.rotation.setFromAxisAngle(right, pitch));
@@ -123,16 +144,22 @@ export class RaiderPosture {
   }
 
   apply(pose: RaiderPose | undefined, position: Vector3, heading: number, dt: number, run: number, brake: number,
-    shotAge: number, brace: number, turnRate: number, moving: number): void {
+    shotAge: number, brace: number, turnRate: number, moving: number, twist: number): void {
     if (!this.barrel) return;
     this.restoreWeapon();
-    if (!pose && shotAge >= .6) return;
+    if (!pose && shotAge >= .6 && twist === 0 && this.strapPull === 0) return;
     if (this.breath === undefined) {
       // Offset each spawn's breathing without using the simulation RNG.
       this.breath = position.x * 1.37 + position.z * .83;
     }
+    const regular = this.squad === "british", scout = this.squad === "brazilian";
+    // The struck shoulder recoils first. The sling and loaded pack
+    // stretch, then tug back through centre after the muscle response.
+    this.strapPull += (twist - this.strapPull) * (1 - Math.exp(-dt * (regular ? 17 : scout ? 10 : 13)));
+    if (!twist && Math.abs(this.strapPull) < .0001) this.strapPull = 0;
+    const stretch = this.strapPull - twist;
     turnRate = clamp(turnRate, -3, 3);
-    this.packLag += (turnRate - this.packLag) * (1 - Math.exp(-dt * 7));
+    this.packLag += (turnRate - this.packLag) * (1 - Math.exp(-dt * (regular ? 12 : scout ? 5 : 7)));
     this.breath += dt * (1.84 + run * .94);
     const inhale = Math.sin(this.breath) * (1 - .65 * run);
     const kick = shotAge < .6 ? impulse(shotAge, .032) : 0;
@@ -144,7 +171,16 @@ export class RaiderPosture {
     const radio = MathUtils.smoothstep(Math.min(phase / .28, (1 - phase) / .25), 0, 1);
     const tracking = pose?.engaged;
     const response = pose ? 1 - Math.exp(-dt * (tracking ? 24 : 7)) : 0;
-    this.ready += (Number(!!tracking) - this.ready) * response;
+    // The collar starts to seat the stock, then the elbows guide the fore-end
+    // through its arc. Both wrists always move with the rifle. Reverse along
+    // the same curve if sight breaks rather than restarting the lift.
+    if (pose) this.ready = clamp(this.ready + dt * (tracking ? 5 : -3.2), 0, 1);
+    const shoulder = MathUtils.smoothstep(this.ready, 0, .73);
+    const elbow = MathUtils.smoothstep(this.ready, .09, .85);
+    // The regular brings the stock up early. The scout swings from
+    // a lower carry. Both curves end with zero speed on the same frame.
+    const grip = MathUtils.smoothstep(this.ready, regular ? .065 : .16, 1);
+    const lift = shoulder - grip;
     this.yaw += ((tracking ? clamp(pose.aimYaw, -.49, .49) : 0) - this.yaw) * response;
     this.pitch += ((tracking ? clamp(pose.aimPitch, -.36, .35) : 0) - this.pitch) * response;
     this.inverseRange += ((tracking ? 1 / Math.max(1.8, pose.distance) : 0) - this.inverseRange) * response;
@@ -166,59 +202,103 @@ export class RaiderPosture {
     const ray = Math.sqrt(this.direction.lengthSq() - this.offset.lengthSq() + along * along) - along;
     this.offset.addScaledVector(this.aim, ray).normalize();
     this.correction.setFromUnitVectors(this.offset, this.direction.normalize());
-    this.correction.slerp(IDENTITY, pose ? 1 - .98 * this.ready : 1);
+    this.correction.slerp(IDENTITY, pose ? 1 - .98 * grip : 1);
     // Walk at low ready. Tuck the stock closer and lower the muzzle
     // further when running, releasing the carry as sight is acquired.
-    const walk = (1 - this.ready) * (moving - run);
-    const carry = (1 - this.ready) * (.2 + .28 * run) + .062 * walk + .16 * radio;
-    // Let the shoulders finish the turn. Keep the chest and head upright
-    // when the arms lower the muzzle into a running carry.
-    // On the move let the arms carry the rifle across the chest. Keep
-    // the gaze up, and seat the stock again as the sights come up.
-    const jog = (1 - this.ready) * run;
-    const shoulderTurn = this.counterTurn * (1 + .6 * jog) - .021 * turnRate + .065 * jog;
-    const shoulderPitch = -.46 * carry + .085 * jog + .10 * walk + this.absorbStep;
+    const low = 1 - grip;
+    const walk = low * (moving - run);
+    // Personal sling length and scanning phase read at patrol distance.
+    // Fade out before the stock seats or the support hand goes to the ear.
+    const sling = this.carryBias * low * (1 - radio) * (regular ? .043 : scout ? .109 : .083);
+    const carry = low * (regular ? .13 + .20 * run : scout ? .29 + .23 * run : .2 + .28 * run)
+      + .062 * walk + .16 * radio + sling;
+    // On patrol the elbows lag the shoulder turn. The stock stays near
+    // the firing shoulder and settles in as the sights come up.
+    const jog = low * run;
+    // Let the head check the lane before the sights follow. Shift load
+    // between the shoulders while waiting, quieting both motions on aim.
+    const idle = low * (1-moving) * (1-radio);
+    const look = idle * (regular ? .055 : scout ? .18 : .106)
+      * Math.sin(this.breath*.67 + .52*Math.sin(this.breath*1.24) + Math.PI*this.carryBias);
+    const load = idle * (regular ? .012 : scout ? .041 : .028) * Math.sin(this.breath*.44);
+    const drive = regular ? .55 : scout ? 1.34 : 1;
+    const swing = this.gripSwing * (regular ? .60 : scout ? 1.54 : 1.24) * (walk + jog);
+    const pivot = low * (turnRate - this.packLag);
+    const shoulderTurn = this.counterTurn * (1 + .96 * jog + .74 * walk) - .021 * turnRate + .065 * jog
+      + (scout ? .23 : .08) * lift + .33 * look
+      + low * ((drive-1)*this.counterTurn - .036*drive*pivot);
+    const roll = (scout ? -.22 : regular ? -.046 : -.10) * lift + load + .132 * twist + .43 * sling
+      + low * drive * (.5*this.armSwing - .019*turnRate);
+    const shoulderPitch = -.46 * carry + .085 * jog + .10 * walk + this.absorbStep + .105 * lift - .081 * this.sprint * low
+      + low * ((regular ? -.017 : scout ? .028 : -.070) * jog
+      - (regular ? .021 : scout ? .043 : .079)*brake + .015*drive*inhale);
     this.weaponTurn.identity().slerp(this.correction, .23);
     this.correction.slerp(IDENTITY, .23);
     this.correction.premultiply(this.rotation.setFromAxisAngle(this.lateral,
       shoulderPitch - .034 * brake + .011 * absorb + .007 * inhale));
     this.correction.premultiply(this.rotation.setFromAxisAngle(UP, shoulderTurn));
+    this.correction.premultiply(this.rotation.setFromAxisAngle(this.direction, roll));
     this.rotateWorld(this.chest, this.correction);
     if (this.head) {
       this.correction.setFromAxisAngle(this.lateral,
-        -.8 * shoulderPitch + .026 * brake - .009 * absorb - .005 * inhale);
-      this.correction.premultiply(this.rotation.setFromAxisAngle(UP, .012 * turnRate - shoulderTurn));
-      this.correction.premultiply(this.rotation.setFromAxisAngle(this.direction, -.68 * this.lean));
+        -.8 * shoulderPitch + .026 * brake - .009 * absorb - .005 * inhale
+        - (scout ? .127 : regular ? .060 : 0) * grip * (1-radio));
+      this.correction.premultiply(this.rotation.setFromAxisAngle(UP, (.012 + .032 * low * drive) * turnRate - shoulderTurn + look));
+      this.correction.premultiply(this.rotation.setFromAxisAngle(this.direction, -.68 * this.lean - roll + (scout ? .082 : regular ? .044 : 0)*grip*(1-radio)));
       this.rotateWorld(this.head, this.correction);
     }
     if (this.pack) {
-      this.correction.setFromAxisAngle(this.lateral, .25 * carry + .052 * brake - .014 * absorb);
-      this.correction.premultiply(this.rotation.setFromAxisAngle(UP, -.029 * this.packLag));
+      // Resolve strap tension in two stages. The tightly strapped carrier
+      // tracks the shoulders. The lower roll swings past centre on a cut,
+      // then settles as the supporting foot takes the weight.
+      const compliance = regular ? .34 : scout ? 1.38 : .88;
+      const follow = 1 - Math.exp(-dt * (regular ? 18 : scout ? 8 : 11));
+      this.packPitch += (shoulderPitch - this.packPitch) * follow;
+      this.packLoad += (this.absorbStep + .074*brake - this.packLoad) * follow;
+      this.packRoll += (this.lean + roll + this.counterTurn - this.packRoll) * follow;
+      this.correction.setFromAxisAngle(this.lateral, .25 * carry + .052 * brake - .014 * absorb
+        + compliance * (.59 * (this.packPitch - shoulderPitch)
+        + .62 * (this.packLoad - this.absorbStep - .074*brake)));
+      this.correction.premultiply(this.rotation.setFromAxisAngle(UP, compliance * (.145 * stretch - .031 * this.packLag)));
+      this.correction.premultiply(this.rotation.setFromAxisAngle(this.direction,
+        compliance * (.85 * (this.packRoll - this.lean - roll) - .017 * (turnRate - this.packLag))));
       this.rotateWorld(this.pack, this.correction);
     }
 
     // Express the independent aim and recoil in chest space. Apply that
     // same transform to both gun nodes and the two fixed grip targets.
+    this.weaponTurn.premultiply(this.rotation.setFromAxisAngle(this.direction, -roll + swing + .19 * this.strapPull + sling));
     this.weaponTurn.premultiply(this.rotation.setFromAxisAngle(UP,
-      -shoulderTurn + jog * (.17 + .55 * this.counterTurn) + .13 * walk));
+      -shoulderTurn + .20 * jog + .17 * walk + 1.7 * swing + .45*look - .036*drive*pivot
+      + low * (scout ? .14 : regular ? -.055 : 0) + .090 * stretch));
     this.weaponTurn.premultiply(this.rotation.setFromAxisAngle(this.lateral,
-      -carry - shoulderPitch + .037 * kick - .011 * absorb - .005 * inhale));
+      -carry - shoulderPitch + .012*inhale*idle*drive - .035*low*brake*drive + .037 * kick
+      - .011 * absorb - .005 * inhale - .158 * Math.abs(this.strapPull)));
     this.chest.getWorldQuaternion(this.rotation);
     this.inverse.copy(this.rotation).invert();
     this.weaponTurn.premultiply(this.inverse).multiply(this.rotation);
-    const tuck = .032 * jog + .012 * brace;
-    this.offset.copy(this.direction).multiplyScalar(-.018 * kick - tuck)
+    const tuck = .032 * jog + .012 * brace + (regular ? .043 * low : 0) + .03 * lift;
+    this.offset.copy(this.direction).multiplyScalar(-.018 * kick - tuck + .28 * swing)
       .addScaledVector(UP, -.055 * jog - .067 * walk).applyQuaternion(this.inverse);
     for (const { node, position: rest, rotation } of this.mounts) {
       node.position.copy(rest).applyQuaternion(this.weaponTurn).add(this.offset);
       node.quaternion.multiplyQuaternions(this.weaponTurn, rotation);
     }
+    // The lead clavicle takes the final planted step, then releases
+    // against the sling. Resolve the grips after this compression so
+    // the aim line and the frame on which the stock seats stay fixed.
+    const compression = (regular ? .043 : scout ? .080 : .12) * brake
+      + (scout ? .46 : .18) * (this.packLoad - this.absorbStep);
     for (const arm of this.arms) {
       this.wrist.copy(arm.position).applyQuaternion(this.weaponTurn).add(this.offset).applyMatrix4(this.chest.matrixWorld);
-      this.correction.setFromAxisAngle(this.lateral, arm.side * (.018 * inhale - .042 * absorb));
+      this.correction.setFromAxisAngle(this.lateral, arm.side * (.018 * inhale - .042 * absorb - .14 * lift - compression));
+      const struck = Math.max(0, arm.side * twist);
+      if (struck) this.correction.premultiply(this.rotation.setFromAxisAngle(UP, arm.side * .18 * struck));
       this.rotateWorld(arm.shoulder, this.correction);
       this.chest.getWorldQuaternion(this.rotation).multiply(this.weaponTurn).multiply(arm.rotation);
-      let swivel = arm.side * (.10 * run + .055 * absorb + .045 * brake + .07 * brace);
+      let swivel = arm.side * (.10 * run + .055 * absorb + .045 * brake + .07 * brace
+        + .27 * (elbow - grip) + .56*compression + .27 * struck - (regular ? .23 : scout ? .073 : .13) * low
+        + this.armSwing * drive * (walk + jog) + load);
       if (radio && arm.side === 1 && this.head) {
         // Clear the handguard before lifting. Carry the elbow out on the
         // existing hinge and blend the same path in reverse on return.

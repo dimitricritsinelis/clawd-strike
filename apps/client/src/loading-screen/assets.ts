@@ -1,7 +1,6 @@
 // Give media range requests an immutable build URL. Revalidating the public
 // path made Chrome download the entire loop again on a warm visit.
-import ambientOpus from "../../public/loading-screen/assets/loading-ambient.ogg?url";
-import ambientMp3 from "../../public/loading-screen/assets/ClawdStriker_Audio_Loading_Trimmed.mp3?url";
+import { ambientMp3, ambientOpus } from "./ambientSources";
 
 export type LoadingScreenAudioSource = {
   src: string;

@@ -696,3 +696,34 @@ body {
   #start * { transition: none !important; animation: none !important; }
   .loading-track::after { width: 100%; }
 }
+
+/* Desktop ranked entry. Keep both launch paths and the clipboard fallback in reach. */
+#start[data-touch-layout="false"] .option-art:has(#multi-player-btn)::after {
+  content: "Watch it play";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 83%;
+  pointer-events: none;
+  font-size: clamp(11px, 1.6dvh, 16px);
+  color: var(--gold);
+  text-align: center;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  font-weight: 800;
+}
+.agent-choices { display: flex; width: 100%; justify-content: center; gap: 12px; }
+.agent-choices :is(#copy-agent-prompt, #watch-starter) {
+  width: 48%;
+  height: auto;
+  aspect-ratio: 5;
+  text-decoration: none;
+}
+#watch-starter span { font-size: clamp(14px, 6.1cqw, 20px); }
+#watch-starter { filter: sepia(.72) drop-shadow(0 5px 4px #0a0602c7); }
+#watch-starter:hover { filter: brightness(1.2); }
+@media (max-width: 590px), (orientation: landscape) and (max-height: 540px) {
+  .agent-choices { display: grid; justify-items: center; gap: 4px; }
+  .agent-choices :is(#copy-agent-prompt, #watch-starter) { width: min(74vw, 240px); height: 46px; }
+  #start[data-agent-submenu="true"] .lobby-actions :is(button, a) { padding: 0 7px; }
+}

@@ -9,11 +9,16 @@ import { clamp, clamp01, lerp } from "../utils/math";
 import {
   AK47_DSP_PEAK,
   ak47ShotVariantSteps,
+  shapeKitAttack,
+  kitReflections,
+  shapeAkContact,
+  shapeSmgContact,
   buildAk47ReloadFoley,
+  dressVestImpact,
   type Ak47ReloadEventId,
   type Ak47ReloadFoley,
 } from "./ak47AudioDsp";
-import { AK47_RELOAD_DURATION_S, AK47_RELOAD_MARKS, type Ak47ReloadMark } from "../weapons/ak47ReloadMarks";
+import { ORIGINAL_KIT, WEAPONS, type CombatKit, type WeaponId } from "../combat/CombatKit";
 
 const AK47_CLOSE_BASENAME = "/assets/audio/weapons/ak47/fire_close_01";
 const AK47_ATTACKS_BASENAME = "/assets/audio/weapons/ak47/attacks";
@@ -85,7 +90,7 @@ const AK47_AUDIO_TUNING = {
     compressorOffsetDb: -1.5,
     /**
      * Scheduled audio lands earlier by the device output latency, capped here.
-     * Events on the latch mark are exempt (see reloadEventLatencyS).
+     * Events at release, latch and the empty bolt tap are exempt (see reloadEventLatencyS).
      */
     latencyCompensationMaxS: 0.06,
     /** Fixed micro-offsets (slide-out, settle) shrink only below this duration. */
@@ -104,9 +109,11 @@ const AK47_AUDIO_TUNING = {
  * fixed in seconds (they shrink only once the reload is shorter than
  * microOffsetFullDurationS), "timeline" offsets scale with the reload.
  */
-type Ak47ReloadAudioEvent = {
-  id: Ak47ReloadEventId;
-  mark: Ak47ReloadMark;
+type ReloadMark = "leaveHandguard" | keyof (typeof WEAPONS)[WeaponId]["reload"];
+type ReloadEventId = Ak47ReloadEventId | "boltRelease";
+type ReloadAudioEvent = {
+  id: ReloadEventId;
+  mark: ReloadMark;
   offsetS: number;
   offsetKind: "micro" | "timeline";
   /** Peak level in dB against the measured player shot peak. */
@@ -120,15 +127,15 @@ type Ak47ReloadAudioEvent = {
  *
  * @public weapon-audio.spec.ts imports it through its dev-server URL.
  */
-export const AK47_RELOAD_AUDIO_TIMELINE: readonly Ak47ReloadAudioEvent[] = [
+export const AK47_RELOAD_AUDIO_TIMELINE: readonly ReloadAudioEvent[] = [
   { id: "liftCloth", mark: "leaveHandguard", offsetS: 0, offsetKind: "micro", levelDb: -15 },
   { id: "magRelease", mark: "release", offsetS: 0, offsetKind: "micro", levelDb: -11 },
   { id: "slideOut", mark: "release", offsetS: 0.035, offsetKind: "micro", levelDb: -14 },
   // The swell follows the outgoing hand. Cloth starts during the return arc,
   // leaving the short contact sound on the handOnHandguard mark.
   { id: "dropSwish", mark: "drop", offsetS: -.09, offsetKind: "timeline", levelDb: -18 },
-  { id: "grabCloth", mark: "newMagazineInView", offsetS: -0.14, offsetKind: "timeline", levelDb: -15 },
-  { id: "hookTick", mark: "hook", offsetS: 0, offsetKind: "micro", levelDb: -14 },
+  { id: "grabCloth", mark: "newMagazineInView", offsetS: -0.14, offsetKind: "timeline", levelDb: -17 },
+  { id: "hookTick", mark: "hook", offsetS: 0, offsetKind: "micro", levelDb: -11 },
   { id: "magSeat", mark: "latch", offsetS: 0, offsetKind: "micro", levelDb: -6 },
   { id: "settleRattle", mark: "latch", offsetS: 0.05, offsetKind: "micro", levelDb: -22 },
   { id: "readySlap", mark: "handOnHandguard", offsetS: 0, offsetKind: "micro", levelDb: -14 },
@@ -136,7 +143,7 @@ export const AK47_RELOAD_AUDIO_TIMELINE: readonly Ak47ReloadAudioEvent[] = [
 ];
 
 /**
- * Output-latency compensation for one reload event. Events on the two marks
+ * Output-latency compensation for one reload event. Events on the marks
  * where a cancel decision flips are scheduled on the uncompensated clock, so a
  * cancel on the gameplay side of the mark always reaches them before any
  * sample of their transient has been rendered:
@@ -144,23 +151,42 @@ export const AK47_RELOAD_AUDIO_TIMELINE: readonly Ak47ReloadAudioEvent[] = [
  *   the paddle click (and the slide-out after it) must not be rendered early.
  * - `latch`: the rounds are committed here; the seat and settle are heard at
  *   latch + output latency, inside the seat-punch window.
+ * - `readyEmpty`: the M4 bolt releases as firing becomes possible.
  * Every other event is compensated and lands on its mark.
  */
-function ak47ReloadEventLatencyS(mark: Ak47ReloadMark, latencyS: number): number {
-  return mark === "latch" || mark === "release" ? 0 : latencyS;
+function reloadEventLatencyS(mark: ReloadMark, latencyS: number): number {
+  return mark === "latch" || mark === "release" || mark === "readyEmpty" ? 0 : latencyS;
 }
 
-/** Hit times (seconds after reload start) of every reload event for a reload of `durationSeconds`. */
-function ak47ReloadAudioSchedule(durationSeconds: number): { id: Ak47ReloadEventId; mark: Ak47ReloadMark; atS: number; levelDb: number }[] {
-  const scale = durationSeconds / AK47_RELOAD_DURATION_S;
+// The M4 magazine falls free. Its bolt release is a tap followed by the
+// catch closing, heard only on an empty reload. The SMG has a shorter
+// friction slide and a palm strike under the grip instead of a lug tick.
+export function reloadAudioSchedule(weapon: WeaponId, empty: boolean, durationSeconds: number) {
+  const marks = { leaveHandguard: 0, ...WEAPONS[weapon].reload };
+  const scale = durationSeconds / marks.end;
   const microScale = Math.min(1, durationSeconds / AK47_AUDIO_TUNING.reload.microOffsetFullDurationS);
-  return AK47_RELOAD_AUDIO_TIMELINE.map((event) => ({
-    id: event.id,
-    mark: event.mark,
-    atS: Math.max(0, AK47_RELOAD_MARKS[event.mark] * scale
-      + event.offsetS * (event.offsetKind === "timeline" ? scale : microScale)),
-    levelDb: event.levelDb,
-  }));
+  const events = AK47_RELOAD_AUDIO_TIMELINE.map(({ id, mark, offsetS, offsetKind, levelDb }) => {
+    const atS = Math.max(0, marks[mark] * scale + offsetS * (offsetKind === "timeline" ? scale : microScale));
+    if (weapon === "ak47") return { id, mark, atS, levelDb, rate: 1 };
+    const compact = weapon === "smg";
+    // The action tracks are edited to length. Only the common sleeve and
+    // glove movements shorten when the magazine has less distance to travel.
+    switch (id) {
+      // Only the rocking AK magazine needs a pronounced lug contact.
+      case "hookTick": return { id, mark, atS, levelDb: -16, rate: 1 };
+      case "grabCloth": return { id, mark, atS, levelDb: -15, rate: compact ? 1.23 : 1.08 };
+      case "slideOut": return { id, mark, atS, levelDb: compact ? -14 : -16, rate: 1 };
+      case "magSeat": return { id, mark, atS, levelDb: compact ? -7 : -8, rate: 1 };
+      case "settleRattle": return { id, mark, atS: marks.latch * scale + .053 * microScale, levelDb: -20, rate: 1 };
+      case "liftCloth": case "dropSwish": case "readyCloth":
+        return { id, mark, atS, levelDb, rate: compact ? 1.23 : 1.08 };
+      default: return { id, mark, atS, levelDb: levelDb - 2, rate: 1 };
+    }
+  });
+  if (weapon === "m4" && empty) {
+    events.push({ id: "boltRelease", mark: "readyEmpty", atS: marks.readyEmpty * scale, levelDb: -10, rate: 1 });
+  }
+  return events;
 }
 
 type LoadedLayer = {
@@ -202,8 +228,17 @@ export type EnemyAk47ShotOptions = {
   behind?: number;
 };
 
+type SustainBus = { input: GainNode; eq: BiquadFilterNode };
 type Ak47Voice = { gain: GainNode; startTime: number; level: number };
-type Ak47Burst = { close?: Ak47Voice; tail?: Ak47Voice; lastVariant?: number };
+type Ak47Burst = { lastShotS?: number; close?: Ak47Voice; tail?: Ak47Voice; lastVariant?: number };
+
+// The 120 ms close recording can end before the 200 ms burst gap.
+// The room voice holds the shooter entry until well past that gap.
+function continueBurst(burst: Ak47Burst, at: number): boolean {
+  const previous = burst.lastShotS;
+  burst.lastShotS = at;
+  return previous !== undefined && at - previous < AK47_AUDIO_TUNING.shot.burstGapS;
+}
 
 type Ak47ShotVariant = {
   close: AudioBuffer;
@@ -218,9 +253,37 @@ type Ak47ShotVariant = {
 };
 
 type ReloadClip = { buffers: AudioBuffer[]; hitOffsetsS: number[] };
+type ReloadBank = Map<ReloadEventId, ReloadClip>;
+
+// See assets/source/audio/build_kits.py. The five direct takes per weapon
+// are already equalized and layered. Keep the room and sleeve recordings
+// shared, and split the short mono cuts just once at the device sample rate.
+function decodeKits(ctx: AudioContext, sprite: AudioBuffer) {
+  if (sprite.duration < 4.199 || sprite.numberOfChannels !== 1) return null;
+  const data = sprite.getChannelData(0);
+  const frame = (slot: number) => Math.round(slot * .12 * sprite.sampleRate);
+  const cut = (slot: number) => toAudioBuffer(ctx, [data.subarray(frame(slot), frame(slot + 1))], sprite.sampleRate);
+  const reports = (start: number) => Array.from({ length: 5 }, (_, i) => cut(start + i));
+  const action = (start: number, bolt: boolean) => {
+    const clips: ReloadBank = new Map();
+    let slot = start;
+    for (const id of ["magRelease", "slideOut", "hookTick", "magSeat", "settleRattle", "readySlap", "boltRelease"] as const) {
+      if (id === "boltRelease" && !bolt) continue;
+      const buffers = id === "magSeat" ? [cut(slot++), cut(slot++)] : [cut(slot++)];
+      clips.set(id, { buffers, hitOffsetsS: buffers.map(() => .002) });
+    }
+    return clips;
+  };
+  return {
+    m4: { shots: reports(0), action: action(20, true) },
+    smg: { shots: reports(5), action: action(28, false) },
+    british: reports(10), brazilian: reports(15),
+  };
+}
+
 type ReloadVoice = {
-  id: Ak47ReloadEventId;
-  mark: Ak47ReloadMark;
+  id: ReloadEventId;
+  mark: ReloadMark;
   /** When the event's transient is heard (context time). */
   hitTime: number;
   startTime: number;
@@ -228,6 +291,7 @@ type ReloadVoice = {
   gain: GainNode;
 };
 type ReloadRun = {
+  events: ReturnType<typeof reloadAudioSchedule>;
   durationS: number;
   /** Output-latency compensation fixed at reload start. */
   latencyS: number;
@@ -236,7 +300,7 @@ type ReloadRun = {
   variant: number;
   /** Reload position held while paused, or null while running. */
   pausedAtS: number | null;
-  foley: Map<Ak47ReloadEventId, ReloadClip>;
+  foley: Map<ReloadEventId, ReloadClip>;
 };
 
 /**
@@ -319,11 +383,16 @@ export class WeaponAudio {
   private compressor: DynamicsCompressorNode | null = null;
   private playerGunGain: GainNode | null = null;
   private enemyGunGain: GainNode | null = null;
+  private playerSustain: SustainBus | null = null;
+  private enemySustain: SustainBus | null = null;
+  private speechEndS = 0;
   private enemyGunLimiter: WaveShaperNode | null = null;
   private reloadGain: GainNode | null = null;
   private playerBurst: Ak47Burst = {};
   private lastPlayerEvent: { simulationS: number; audioS: number } | null = null;
   private enemyBursts = new Map<string, Ak47Burst>();
+  private kit: CombatKit = ORIGINAL_KIT;
+  private readonly activeCalls = new Set<AudioBufferSourceNode>();
   private voiceLoadPromise: Promise<void> | null = null;
   private squadVoices: AudioBuffer | null = null;
   private readonly previousCalls = new Map<string, number>();
@@ -335,9 +404,14 @@ export class WeaponAudio {
   private arcadeReturn: BiquadFilterNode | null = null;
 
   /** Gunshot variations rebuilt once from the decoded recordings. */
+  private recordedVariants: Ak47ShotVariant[] | null = null;
   private shotVariants: Ak47ShotVariant[] | null = null;
   /** Magazine-only reload events built from reload-foley.wav (synthesized if it fails to load). */
-  private reloadFoley: Map<Ak47ReloadEventId, ReloadClip> | null = null;
+  private reloadFoley: ReloadBank | null = null;
+  private readonly kitCloth: ReloadBank = new Map();
+  private kitBuffers: ReturnType<typeof decodeKits> = null;
+  private kitLoadPromise: Promise<void> | null = null;
+  private enemyVariants: Ak47ShotVariant[] | null = null;
   private lastReloadVariant = -1;
   private shotPeakCache: { variants: Ak47ShotVariant[]; peak: number } | null = null;
   private killDingBuffer: AudioBuffer | null = null;
@@ -353,7 +427,6 @@ export class WeaponAudio {
   private loadPromise: Promise<void> | null = null;
   private didLogMissingAssetWarning = false;
   private variationState = 0x12345678;
-  private hitThudNoisePool: AudioBuffer[] | null = null;
   private dryFireNoisePool: AudioBuffer[] | null = null;
   private combatFeedbackWarmed = false;
 
@@ -371,6 +444,80 @@ export class WeaponAudio {
   private marketplaceGain: GainNode | null = null;
   private marketplaceDuck: GainNode | null = null;
   private marketplaceLoadPromise: Promise<void> | null = null;
+
+  private resetBursts(): void {
+    for (const burst of [this.playerBurst, ...this.enemyBursts.values()]) {
+      burst.close?.gain.disconnect();
+      burst.tail?.gain.disconnect();
+    }
+    this.playerBurst = {};
+    this.lastPlayerEvent = null;
+    this.enemyBursts.clear();
+  }
+
+  setCombatKit(kit: CombatKit): Promise<void> | null {
+    const previous = this.kit;
+    this.kit = kit;
+    if (kit.weapon !== previous.weapon) {
+      this.stopReload();
+      this.lastPlayerVariant = this.lastReloadVariant = -1;
+      this.unusedPlayerTakes.length = 0;
+    }
+    if (kit.squad !== previous.squad) {
+      for (const source of this.activeCalls) source.stop();
+      this.activeCalls.clear();
+      this.voiceLoadPromise = this.squadVoices = null;
+      this.previousCalls.clear();
+      this.setSpeechWindow();
+    }
+    if (kit.weapon !== previous.weapon || kit.squad !== previous.squad) {
+      this.resetBursts();
+      this.selectBanks();
+    }
+    if (!this.muted && this.loadPromise) this.ensureBuffersLoaded();
+    const speech = this.muted || this.squadVoices ? null : this.voiceLoadPromise;
+    if (this.kitBuffers || !this.kitLoadPromise || (kit.weapon === "ak47" && kit.squad === "raiders")) return speech;
+    return Promise.all([speech, this.kitLoadPromise]).then(() => undefined);
+  }
+
+  private selectBanks(): void {
+    const { weapon, squad } = this.kit;
+    const opponents = squad === "raiders" ? null : this.kitBuffers?.[squad];
+    this.enemyVariants = opponents && this.recordedVariants
+      ? this.recordedVariants.map((variant, i) => ({
+        ...variant, enemyClose: opponents[i]!,
+        closeGain: variant.closeGain * (squad === "british" ? 1.24 : 1.12),
+        tailPlaybackRate: variant.tailPlaybackRate * (squad === "british" ? 1.14 : .96),
+      }))
+      : this.recordedVariants;
+    // A change of squad only needs the enemy bank. Don't rebuild the
+    // player's stereo returns unless its direct recordings changed.
+    if (weapon !== "ak47" && this.kitBuffers && this.shotVariants?.[0]?.close === this.kitBuffers[weapon].shots[0]) return;
+    const ctx = this.audioContext;
+    this.shotPeakCache = null;
+    this.shotVariants = this.recordedVariants;
+    if (!ctx || !this.recordedVariants || weapon === "ak47") return;
+    const compact = weapon === "smg";
+    this.shotVariants = this.recordedVariants.map((variant, take) => {
+      let close = this.kitBuffers?.[weapon].shots[take];
+      // Retain the legacy processed fallback for failed downloads.
+      if (!close) {
+        const channels = channelsOf(variant.close);
+        const rate = variant.close.sampleRate;
+        shapeKitAttack(channels, rate, weapon, take);
+        close = toAudioBuffer(ctx, channels, rate);
+      }
+      const tail = toAudioBuffer(ctx,
+        kitReflections(close.getChannelData(0),
+          [variant.tail.getChannelData(0), variant.tail.getChannelData(1)], close.sampleRate, weapon),
+        close.sampleRate);
+      return {
+        ...variant, close, tail,
+        playbackRate: variant.playbackRate * (this.kitBuffers ? 1 : compact ? 1.19 : 1.08),
+        tailGain: variant.tailGain * (compact ? .87 : .92),
+      };
+    });
+  }
 
   ensureResumedFromGesture(): void {
     const ctx = this.ensureAudioGraph();
@@ -398,9 +545,8 @@ export class WeaponAudio {
         this.worldSoundBuffer(ctx, material);
       }
     });
-    if (!this.hitThudNoisePool) {
-      this.hitThudNoisePool = this.buildNoisePool(ctx, 0.04);
-    }
+    this.worldSoundBuffer(ctx, "vest");
+    this.worldSoundBuffer(ctx, "head");
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -454,13 +600,14 @@ export class WeaponAudio {
     this.lastPlayerVariant = index;
     const variant = variants[index]!;
     const burst = this.playerBurst;
-    const sustained = !!burst.close && at - burst.close.startTime < AK47_AUDIO_TUNING.shot.burstGapS;
+    const sustained = continueBurst(burst, at);
     // Tighten the crack and mechanism as Bloodlust climbs. Leave the room
     // response and both calibrated gains alone.
+    const sustainBus = this.playerSustain?.input ?? this.playerGunGain;
     const attackRate = variant.playbackRate * (1 + .14 * clamp01(bloodlust));
     this.startShotVoice(burst, "close", variant.close, at,
       attackRate * (sustained ? this.randRange(0.987, 1.013) : this.randRange(.996, 1.004)),
-      variant.closeGain * this.randRange(0.93, 1), this.playerGunGain);
+      variant.closeGain * this.randRange(0.93, 1), sustained ? sustainBus : this.playerGunGain);
     // The arcade returns a closer, shorter reflection with a low-mid resonance.
     // Only the reflected layer changes as the player crosses a threshold.
     const cover = clamp01(enclosure);
@@ -468,19 +615,20 @@ export class WeaponAudio {
     if (reflection) {
       if (burst.close) this.reflectInArcade(ctx, burst.close.gain, cover);
       reflection.type = "peaking";
-      reflection.frequency.value = 780;
-      reflection.Q.value = 0.9;
+      reflection.frequency.value = 680;
+      reflection.Q.value = .75;
       reflection.gain.value = 4.5 * cover;
-      reflection.connect(this.playerGunGain);
+      reflection.connect(sustainBus);
     }
     const delay = lerp(variant.tailDelayS, 0.016, cover) + this.randRange(-0.004, 0.004);
     this.startShotVoice(burst, "tail", variant.tail, at + delay,
       variant.tailPlaybackRate * lerp(1, 1.14, cover) * (sustained ? this.randRange(.965, 1.035) : this.randRange(.995, 1.005)),
-      variant.tailGain * lerp(1, 1.08, cover) * this.randRange(0.88, 1.05),
-      reflection ?? this.playerGunGain, at, reflection ? () => reflection.disconnect() : undefined);
+      variant.tailGain * lerp(.99, 1, cover) * this.randRange(0.88, 1.05),
+      reflection ?? sustainBus, at, reflection ? () => reflection.disconnect() : undefined);
   }
 
-  /** Two damped side returns under cover. The source's existing burst fade
+  /** Short side returns and a quieter pair from down the arcade.
+   * The source's existing burst fade
    * feeds the send, so only the final sound has its full decay. */
   private reflectInArcade(ctx: AudioContext, voice: GainNode, cover: number): void {
     if (!this.playerGunGain) return;
@@ -489,14 +637,16 @@ export class WeaponAudio {
       wall.type = "lowpass";
       wall.frequency.value = 3700;
       wall.Q.value = .6;
-      for (const [seconds, pan, level] of [[.021, -.65, .117], [.038, .61, .078]] as const) {
-        const tap = ctx.createDelay(.05);
+      for (const [seconds, pan, level] of [
+        [.021, -.65, .117], [.038, .61, .078], [.067, .32, .076], [.109, -.49, .055],
+      ] as const) {
+        const tap = ctx.createDelay(.12);
         tap.delayTime.value = seconds;
         const placement = ctx.createStereoPanner();
         placement.pan.value = pan;
         const gain = ctx.createGain();
         gain.gain.value = level;
-        wall.connect(tap).connect(placement).connect(gain).connect(this.playerGunGain);
+        wall.connect(tap).connect(placement).connect(gain).connect(this.playerSustain?.input ?? this.playerGunGain);
       }
       this.arcadeReturn = wall;
     }
@@ -518,7 +668,7 @@ export class WeaponAudio {
       this.playDetail(ctx, "pass", pan, ctx.currentTime, .12 * (1 - options.pass.distanceM / PASS_RADIUS_M));
     }
     this.ensureBuffersLoaded();
-    const variants = this.shotVariants;
+    const variants = this.enemyVariants;
     if (!variants) return;
 
     const tuning = AK47_AUDIO_TUNING.enemy;
@@ -543,7 +693,8 @@ export class WeaponAudio {
     // The enemy limiter saturates nearby shots. Leave enough headroom for
     // a wall to attenuate the transient as well as darkening its spectrum.
     output.gain.value = distanceGain * lerp(1, tuning.behindGain, behind) * (options.occluded ? (options.solid ? .13 : .24) : 1);
-    output.connect(this.enemyGunGain);
+    const sustained = continueBurst(burst, now);
+    output.connect(sustained && this.enemySustain ? this.enemySustain.input : this.enemyGunGain);
     const nodes: AudioNode[] = [output];
     const chain = (panValue: number): AudioNode => {
       const lowpass = ctx.createBiquadFilter();
@@ -617,6 +768,7 @@ export class WeaponAudio {
       source.disconnect();
       gain.disconnect();
       if (burst[kind] === voice) delete burst[kind];
+      if (!burst.close && !burst.tail) delete burst.lastShotS;
       onEnded?.();
     };
     source.start(startTime);
@@ -631,49 +783,22 @@ export class WeaponAudio {
     return index;
   }
 
-  /**
-   * Short soft thud played when a bullet hits an enemy (non-lethal).
-   * Synthesized: noise burst bandpass-filtered to ~800-1200Hz (flesh impact zone),
-   * with a brief 40ms envelope.
-   */
-  playHitThud(): void {
+  // One physical return per connected round. A brief travel time separates
+  // the strike from the muzzle without falling a round behind on long shots.
+  playHitThud(isHeadshot: boolean, position: { x: number; y: number; z: number }, listener: Camera): void {
     const ctx = this.ensureAudioGraph();
-    if (!ctx || !this.compressor) return;
-    if (ctx.state === "suspended") return;
-
-    const now = ctx.currentTime;
-    const DURATION_S = 0.04;
-
-    if (!this.hitThudNoisePool) {
-      this.hitThudNoisePool = this.buildNoisePool(ctx, DURATION_S);
-    }
-
+    if (!ctx || !this.compressor || ctx.state === "suspended") return;
+    const matrix = listener.matrixWorld.elements;
+    const { x, y, z } = position;
+    const distanceM = Math.hypot(x - matrix[12], y - matrix[13], z - matrix[14]);
+    const kind = isHeadshot ? "head" : "vest";
     const source = ctx.createBufferSource();
-    source.buffer = this.pickPooledNoise(this.hitThudNoisePool);
-
-    // Bandpass: flesh impact sits ~900Hz
-    const bp = ctx.createBiquadFilter();
-    bp.type = "bandpass";
-    bp.frequency.value = this.randRange(800, 1100);
-    bp.Q.value = 1.8;
-
-    // Short fast-attack envelope
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(this.randRange(0.28, 0.38), now + 0.003);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + DURATION_S);
-
-    source.connect(bp);
-    bp.connect(gain);
-    gain.connect(this.compressor);
-
-    source.start(now);
-    source.stop(now + DURATION_S + 0.005);
-    source.onended = () => {
-      source.disconnect();
-      bp.disconnect();
-      gain.disconnect();
-    };
+    source.buffer = this.worldSoundBuffer(ctx, kind);
+    source.playbackRate.value = this.randRange(.91, 1.09);
+    this.placeEnemyCue(ctx, source, { sourceId: kind, distanceM, ...computeListenerSpatial(matrix, x, y, z) },
+      .149 * Math.exp(-distanceM / 34));
+    const shot = Math.max(ctx.currentTime, this.lastPlayerEvent?.audioS ?? 0);
+    source.start(shot + Math.min(.048, .023 + distanceM / 480));
   }
 
   private loadBuffPickup(ctx: AudioContext): Promise<LoadedLayer> {
@@ -957,33 +1082,35 @@ export class WeaponAudio {
   }
 
   /**
-   * Reload start: schedules every magazine-only reload event at its mark from
-   * ak47ReloadMarks.ts, scaled by `durationSeconds / AK47_RELOAD_DURATION_S`.
-   * Buffs change timing only: every voice plays at playbackRate 1. Levels are
-   * set in dB against the measured player shot peak on the separate reload bus.
+   * Buffs scale the shared gameplay marks. Keep each contact's pitch
+   * independent of speed, even when resuming halfway through a reload.
    */
-  playReloadStart(durationSeconds: number): void {
+  playReloadStart(durationSeconds: number, emptyReload = false): void {
     if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return;
     const ctx = this.ensureAudioGraph();
     if (!ctx || !this.reloadGain) return;
     this.ensureBuffersLoaded();
     if (ctx.state === "suspended") return;
     // Until the foley has decoded, the synthesized set keeps the timeline intact.
-    this.reloadFoley ??= this.createReloadFoley(ctx, null);
+    this.reloadFoley ??= this.createReloadFoley(ctx, null, true);
     this.stopReload();
     const tuning = AK47_AUDIO_TUNING.reload;
     const now = ctx.currentTime;
     const deviceLatency = ctx.outputLatency || ctx.baseLatency || 0;
     // Clips peak at AK47_DSP_PEAK: the bus maps that to the shot peak, each voice sets its dB offset.
     this.reloadGain.gain.setValueAtTime(this.playerShotPeak() * Math.pow(10, tuning.compressorOffsetDb / 20) / AK47_DSP_PEAK, now);
+    const { weapon } = this.kit;
+    const action = weapon === "ak47" ? null : this.kitBuffers?.[weapon].action;
+    const foley = action?.has("liftCloth") ? action : this.reloadFoley;
     this.reloadRun = {
+      events: reloadAudioSchedule(this.kit.weapon, emptyReload, durationSeconds),
       durationS: durationSeconds,
       latencyS: Math.min(tuning.latencyCompensationMaxS, Number.isFinite(deviceLatency) ? deviceLatency : 0),
       originTime: now,
       // Pick the take once so resuming from pause never changes its timbre.
-      variant: this.pickReloadVariant(this.reloadFoley.get("magSeat")?.buffers.length ?? 1),
+      variant: this.pickReloadVariant(foley.get("magSeat")?.buffers.length ?? 1),
       pausedAtS: null,
-      foley: this.reloadFoley,
+      foley,
     };
     this.scheduleReloadEvents(ctx, this.reloadRun, null);
   }
@@ -997,7 +1124,7 @@ export class WeaponAudio {
    * and settle) play whether or not their transient has been heard yet.
    */
   playReloadEnd(finishedEarly = false): void {
-    if (finishedEarly) this.releaseReloadVoices((voice, heard) => heard || voice.mark === "latch");
+    if (finishedEarly) this.releaseReloadVoices((voice, heard) => heard || voice.mark === "latch" || voice.mark === "readyEmpty");
     else this.reloadVoices.clear();
     this.reloadRun = null;
     this.updateMarketplaceDuck();
@@ -1090,24 +1217,24 @@ export class WeaponAudio {
     const tuning = AK47_AUDIO_TUNING.reload;
     const now = ctx.currentTime;
     this.updateMarketplaceDuck();
-    for (const event of ak47ReloadAudioSchedule(run.durationS)) {
-      const latencyS = ak47ReloadEventLatencyS(event.mark, run.latencyS);
+    for (const event of run.events) {
+      const latencyS = reloadEventLatencyS(event.mark, run.latencyS);
       if (resumedFromS !== null && event.atS - latencyS <= resumedFromS) continue;
-      const clip = run.foley.get(event.id);
+      const clip = run.foley.get(event.id) ?? (event.id === "boltRelease" ? run.foley.get("readySlap") : undefined);
       if (!clip || clip.buffers.length === 0) continue;
       const variant = run.variant % clip.buffers.length;
       const buffer = clip.buffers[variant]!;
-      const hitOffsetS = clip.hitOffsetsS[variant] ?? 0;
+      const hitOffsetS = (clip.hitOffsetsS[variant] ?? 0) / event.rate;
       const hitTime = run.originTime + event.atS - latencyS;
       // Align the clip's transient (not its pre-roll) with the mark; skip into it if that is already past.
       const idealStart = hitTime - hitOffsetS;
       const startTime = Math.max(now, idealStart);
-      const offset = startTime - idealStart;
+      const offset = (startTime - idealStart) * event.rate;
       if (offset >= buffer.duration) continue;
       const jitterDb = event.id === "magSeat" ? tuning.seatGainJitterDb : tuning.gainJitterDb;
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.playbackRate.value = 1;
+      source.playbackRate.value = event.rate;
       const gain = ctx.createGain();
       gain.gain.value = Math.pow(10, (event.levelDb + this.randRange(-jitterDb, jitterDb)) / 20);
       source.connect(gain);
@@ -1169,7 +1296,7 @@ export class WeaponAudio {
 
   /** Short mono cues share the rifle's listener coordinates. Web Audio releases
    * the one-shot chain when its source finishes. */
-  private placeEnemyCue(ctx: AudioContext, source: AudioNode, options: EnemyAk47ShotOptions, level: number): void {
+  private placeEnemyCue(ctx: AudioContext, source: AudioNode, options: EnemyAk47ShotOptions, level: number) {
     if (!this.compressor) return;
     const pan = ctx.createStereoPanner();
     pan.pan.value = clamp(options.pan ?? 0, -1, 1);
@@ -1183,6 +1310,7 @@ export class WeaponAudio {
     const gain = ctx.createGain();
     gain.gain.value = level * (options.occluded ? (options.solid ? .28 : .55) : 1) * lerp(1, .78, behind);
     source.connect(filter).connect(gain).connect(pan).connect(this.compressor);
+    return gain;
   }
 
   /** A short double squelch. Use the same master mute and limiter as the squad. */
@@ -1218,18 +1346,66 @@ export class WeaponAudio {
     }
   }
 
+  // Leave the first crack, near misses and positional foley on the dry
+  // path. Trim sustained reports by 2.5 dB during nearby calls. The AK
+  // masks more speech, so give its consonant band another 2 dB of room.
+  // Retriggering extends the window without stacking gain changes.
+  private setSpeechWindow(durationS = 0): void {
+    const now = this.audioContext?.currentTime;
+    if (now === undefined) return;
+    this.speechEndS = durationS ? Math.max(this.speechEndS, now + durationS) : 0;
+    const recover = Math.max(now, this.speechEndS - .045);
+    const shape = (param: AudioParam, level: number, normal: number) => {
+      param.cancelScheduledValues(now);
+      if (durationS) param.setTargetAtTime(level, now, .012);
+      param.setTargetAtTime(normal, recover, .066);
+    };
+    const duck = (bus: SustainBus | null, bandDb: number) => {
+      if (!bus) return;
+      shape(bus.input.gain, 10 ** (-2.5 / 20), 1);
+      shape(bus.eq.gain, bandDb, 0);
+    };
+    duck(this.playerSustain, this.kit.weapon === "ak47" ? -6 : -4);
+    duck(this.enemySustain, -4);
+  }
+
   playEnemyCall(kind: SquadCue, options: EnemyAk47ShotOptions) {
     const ctx = this.audioContext;
     if (!ctx || ctx.state === "suspended" || !this.squadVoices) return;
-    const key = squadVoice(options.sourceId) + kind;
-    const take = squadTake(kind, options.sourceId, this.previousCalls.get(key));
+    const actor = squadVoice(options.sourceId);
+    const key = actor + kind;
+    const take = squadTake(kind, options.sourceId, this.previousCalls.get(key), this.kit.squad);
     if (!take || take.offset + take.duration > this.squadVoices.duration + .001) return;
-    this.previousCalls.set(key, take.variant);
+    // A confirmation borrows the second contact take. Don't immediately
+    // reuse those exact words the next time this actor spots the player.
+    if (kind === "eyesOn") this.previousCalls.set(actor + "contact", 1);
+    else this.previousCalls.set(key, take.variant);
     const source = ctx.createBufferSource();
     source.buffer = this.squadVoices;
+    this.activeCalls.add(source);
+    source.onended = () => this.activeCalls.delete(source);
     const distance = Math.max(0, options.distanceM - 3);
-    this.placeEnemyCue(ctx, source, options, .097 * Math.exp(-distance / 18));
+    const dry = this.placeEnemyCue(ctx, source, options, .097 * Math.exp(-distance / 18));
+    if (dry && this.compressor) {
+      // Feed the room after distance and wall filtering. Keep reflections
+      // nearer the centre so the direct voice leads localisation.
+      const cover = clamp01(options.enclosure ?? 0);
+      const wall = ctx.createBiquadFilter();
+      wall.type = "lowpass";
+      wall.frequency.value = lerp(2150, 3400, cover);
+      dry.connect(wall);
+      for (const [open, arcade, side, level] of [[.062, .021, -.35, .14], [.119, .043, .37, .09]] as const) {
+        const delay = ctx.createDelay(.13);
+        delay.delayTime.value = lerp(open, arcade, cover);
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = (options.pan ?? 0) * .58 + side;
+        const send = ctx.createGain();
+        send.gain.value = level * lerp(.62, 1.42, cover);
+        wall.connect(delay).connect(send).connect(pan).connect(this.compressor);
+      }
+    }
     source.start(ctx.currentTime, take.offset, take.duration);
+    if (options.distanceM <= 18 && !options.occluded) this.setSpeechWindow(take.duration);
     return take;
   }
 
@@ -1238,8 +1414,9 @@ export class WeaponAudio {
     if (!ctx || ctx.state === "suspended" || !this.reloadFoley || options.distanceM >= 20) return;
     // Only the release and slide. Never imply that a distant reload completed.
     const volume = .029 * clamp01(1 - options.distanceM / 20);
+    const action = this.kit.squad === "british" ? this.kitBuffers?.m4.action ?? this.reloadFoley : this.reloadFoley;
     for (const id of ["magRelease", "slideOut"] as const) {
-      const clip = this.reloadFoley.get(id)?.buffers[0];
+      const clip = action.get(id)?.buffers[0];
       if (!clip) continue;
       const source = ctx.createBufferSource();
       source.buffer = clip;
@@ -1391,8 +1568,11 @@ export class WeaponAudio {
     this.ambience = null;
     this.loadPromise = null;
     this.stopReload();
-    this.shotVariants = null;
+    this.shotVariants = this.recordedVariants = this.enemyVariants = null;
+    this.kitLoadPromise = this.kitBuffers = null;
+    this.activeCalls.clear();
     this.reloadFoley = null;
+    this.kitCloth.clear();
     this.shotPeakCache = null;
     this.lastReloadVariant = -1;
     this.killDingBuffer = null;
@@ -1404,19 +1584,12 @@ export class WeaponAudio {
     this.enemyShotRate = 1;
     this.rushVoice?.source.stop();
     this.rushVoice = null;
-    this.hitThudNoisePool = null;
     this.dryFireNoisePool = null;
     this.footstepNoiseBuffer = null;
     this.worldSounds.clear();
     this.combatFeedbackWarmed = false;
     this.lastPassS = this.lastImpactS = -Infinity;
-    for (const burst of [this.playerBurst, ...this.enemyBursts.values()]) {
-      burst.close?.gain.disconnect();
-      burst.tail?.gain.disconnect();
-    }
-    this.playerBurst = {};
-    this.lastPlayerEvent = null;
-    this.enemyBursts.clear();
+    this.resetBursts();
     this.voiceLoadPromise = null;
     this.squadVoices = null;
     this.previousCalls.clear();
@@ -1430,6 +1603,12 @@ export class WeaponAudio {
     this.playerGunGain?.disconnect();
     this.enemyGunGain?.disconnect();
     this.enemyGunLimiter?.disconnect();
+    for (const bus of [this.playerSustain, this.enemySustain]) {
+      bus?.input.disconnect();
+      bus?.eq.disconnect();
+    }
+    this.playerSustain = this.enemySustain = null;
+    this.speechEndS = 0;
     this.reloadGain?.disconnect();
 
     this.masterGain = null;
@@ -1497,6 +1676,18 @@ export class WeaponAudio {
     // Set per reload from the measured shot peak (see scheduleReloadEvents).
     reloadGain.gain.value = AK47_AUDIO_TUNING.reload.shotPeakFallback / AK47_DSP_PEAK;
 
+    const sustain = (bus: GainNode) => {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "peaking";
+      filter.frequency.value = 2150;
+      filter.Q.value = .55;
+      filter.gain.value = 0;
+      const gain = ctx.createGain();
+      gain.connect(filter).connect(bus);
+      return { input: gain, eq: filter };
+    };
+    this.playerSustain = sustain(playerGunGain);
+    this.enemySustain = sustain(enemyGunGain);
     playerGunGain.connect(compressor);
     reloadGain.connect(compressor);
     enemyGunGain.connect(enemyGunLimiter);
@@ -1514,20 +1705,34 @@ export class WeaponAudio {
     return ctx;
   }
 
-  private ensureBuffersLoaded(): void {
-    if (this.loadPromise) return;
-
-    const ctx = this.audioContext;
-    if (!ctx) return;
-
-    // A delayed voice download must never hold up the first rifle shot.
-    this.voiceLoadPromise ??= this.loadLayerWithExtensions(ctx, "/assets/audio/squad/calls", [".mp3"])
+  // A delayed voice download must never hold up the first rifle shot,
+  // or replace the active bank after another run begins.
+  private loadSquad(ctx: AudioContext): void {
+    const { squad } = this.kit;
+    const bank = squad === "raiders" ? "calls" : squad;
+    const pending = this.loadLayerWithExtensions(ctx, "/assets/audio/squad/" + bank, [".mp3"])
       .then(({ buffer }) => {
-        if (this.audioContext !== ctx) return;
+        if (this.voiceLoadPromise !== pending) return;
         this.squadVoices = buffer;
         if (!buffer) console.warn("[WeaponAudio] squad calls unavailable");
       });
+    this.voiceLoadPromise = pending;
+  }
 
+  private ensureBuffersLoaded(): void {
+    const ctx = this.audioContext;
+    if (!ctx) return;
+    if (!this.voiceLoadPromise) this.loadSquad(ctx);
+    if (!this.kitLoadPromise && (this.kit.weapon !== "ak47" || this.kit.squad !== "raiders")) {
+      this.kitLoadPromise = this.loadLayerWithExtensions(ctx, "/assets/audio/weapons/kits", [".wav"])
+        .then(({ buffer }) => {
+          if (this.audioContext !== ctx || !buffer) return;
+          this.kitBuffers = decodeKits(ctx, buffer);
+          this.prepareKitActions(ctx);
+          if (this.recordedVariants) this.selectBanks();
+        });
+    }
+    if (this.loadPromise) return;
     this.loadPromise = (async () => {
       const [closeLayer, tailLayer, reloadLayer, killDingLayer, reloadFoleyLayer, attacks] = await Promise.all([
         this.loadLayerWithExtensions(ctx, AK47_CLOSE_BASENAME),
@@ -1542,9 +1747,12 @@ export class WeaponAudio {
       if (this.audioContext !== ctx) return;
       this.killDingBuffer = killDingLayer.buffer;
       this.reloadFoley = this.createReloadFoley(ctx, reloadFoleyLayer.buffer);
+      this.prepareKitActions(ctx);
       const variants = await this.buildShotVariants(ctx, closeLayer.buffer, tailLayer.buffer, reloadLayer.buffer, attacks.buffer);
       if (this.audioContext !== ctx) return;
-      this.shotVariants = variants;
+      this.recordedVariants = variants;
+      this.selectBanks();
+      await this.kitLoadPromise;
 
       if (!this.didLogMissingAssetWarning && !closeLayer.buffer) {
         console.warn(
@@ -1597,18 +1805,53 @@ export class WeaponAudio {
   }
 
   /** Builds the reload events from the decoded foley, or synthesizes them when it is missing. */
-  private createReloadFoley(ctx: AudioContext, foley: AudioBuffer | null): Map<Ak47ReloadEventId, ReloadClip> {
+  private createReloadFoley(ctx: AudioContext, foley: AudioBuffer | null, pending = false): ReloadBank {
     const sampleRate = foley?.sampleRate ?? ctx.sampleRate;
     const mono = foley ? downmixToMono(foley) : null;
+    if (mono) {
+      const vest = dressVestImpact(makeWorldSound("vest", sampleRate), mono, sampleRate);
+      this.worldSounds.set("vest", toAudioBuffer(ctx, [vest], sampleRate));
+    }
     const built: Ak47ReloadFoley = buildAk47ReloadFoley(mono, sampleRate);
-    const result = new Map<Ak47ReloadEventId, ReloadClip>();
+    const result: ReloadBank = new Map();
     for (const [id, clip] of Object.entries(built) as [Ak47ReloadEventId, Ak47ReloadFoley[Ak47ReloadEventId]][]) {
-      result.set(id, {
-        buffers: clip.variants.map((data) => toAudioBuffer(ctx, [data], sampleRate)),
-        hitOffsetsS: clip.hitOffsetsS,
-      });
+      const buffers = clip.variants.map(data =>
+        toAudioBuffer(ctx, [shapeAkContact(data, id, built, sampleRate)], sampleRate));
+      result.set(id, { buffers, hitOffsetsS: clip.hitOffsetsS });
+      if (pending) continue;
+      // Keep clean sleeve takes for the straight magazine paths.
+      if (id === "grabCloth" || id === "readyCloth") {
+        this.kitCloth.set(id, {
+          buffers: clip.variants.map(data => toAudioBuffer(ctx, [data], sampleRate)),
+          hitOffsetsS: clip.hitOffsetsS,
+        });
+      } else if (id === "liftCloth" || id === "dropSwish") this.kitCloth.set(id, result.get(id)!);
     }
     return result;
+  }
+
+  // The action and sleeve sprites can arrive in either order. Once both
+  // are ready, cache the complete banks so firing and reloading do no DSP.
+  private prepareKitActions(ctx: AudioContext): void {
+    if (!this.kitBuffers || !this.kitCloth.size) return;
+    const { m4, smg } = this.kitBuffers;
+    for (const [id, clip] of this.kitCloth) {
+      m4.action.set(id, clip);
+      smg.action.set(id, clip);
+    }
+    const grab = this.kitCloth.get("grabCloth")!.buffers;
+    const ready = this.kitCloth.get("readyCloth")!.buffers;
+    for (const [id, clip] of smg.action) {
+      if (id === "boltRelease") continue;
+      const drag = id === "slideOut" || id === "hookTick";
+      const buffers = (drag ? grab : clip.buffers).map((_, i) => {
+        const source = clip.buffers[i % clip.buffers.length]!;
+        const shaped = shapeSmgContact(source.getChannelData(0), id, ctx.sampleRate,
+          grab[i % grab.length]!.getChannelData(0), ready[i % ready.length]!.getChannelData(0));
+        return toAudioBuffer(ctx, [shaped], ctx.sampleRate);
+      });
+      smg.action.set(id, { buffers, hitOffsetsS: buffers.map(() => clip.hitOffsetsS[0]!) });
+    }
   }
 
   private async loadLayerWithExtensions(
@@ -1901,7 +2144,6 @@ export class WeaponAudio {
     if (!this.audioContext || !this.compressor || !this.footstepNoiseBuffer) return;
 
     const ctx = this.audioContext;
-    const DURATION_S = 0.08; // 80ms thud
 
     const source = ctx.createBufferSource();
     source.buffer = this.footstepNoiseBuffer;
@@ -1919,11 +2161,14 @@ export class WeaponAudio {
     lowShelf.frequency.value = 120;
     lowShelf.gain.value = 6;
 
-    // Gain envelope: fast attack (6ms), decay to silence at 80ms
+    // A softer second contact rolls the sole off the heel. Keep it under
+    // the same wall filter and panner as the initial contact.
     const gainNode = ctx.createGain();
     gainNode.gain.setValueAtTime(0.0001, startTime);
-    gainNode.gain.exponentialRampToValueAtTime(gain, startTime + 0.006);
-    gainNode.gain.exponentialRampToValueAtTime(0.0001, startTime + DURATION_S);
+    gainNode.gain.exponentialRampToValueAtTime(gain * .87, startTime + .006);
+    gainNode.gain.exponentialRampToValueAtTime(gain * .22, startTime + .023);
+    gainNode.gain.exponentialRampToValueAtTime(gain * .39, startTime + this.randRange(.031, .043));
+    gainNode.gain.exponentialRampToValueAtTime(.0001, startTime + .102);
 
     // Drive: tanh saturation for physical impact punch
     const drive = ctx.createWaveShaper();

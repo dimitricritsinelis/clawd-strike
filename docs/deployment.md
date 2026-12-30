@@ -49,11 +49,40 @@ Accepted finishes include these values in the same insert as the score. Private 
 
 New human tokens last six hours from issue. Previously issued sessions retain their original expiry. Deploy the server and matching client together to keep profile validation in sync. A rejected finish with no stored summary cannot be reconstructed from the token.
 
-## Agent assault records
+## Ranked Agent FPS
 
-The [profile registry](../apps/shared/gameplayProfile.ts) assigns desktop agents to `assault-120-v1`. This opens a fresh Agent board using the existing schema. Both Human boards and earlier Agent seasons keep their records. On rollout a previously issued token can still finish under its original rules and board. New starts require the current profile.
+The `bazaar-fps-v2` season has its own [API](../server/agent/api.ts) and [store](../server/agent/postgres.ts). The public GET on `/api/agent` returns the top ten daily scores and world record. Only a verified FPS replay may affect these tables. [Design and controller boundary](agent-mode.md)
 
-The [score validator](../apps/shared/highScore.ts) and audit backfill use the season on the issued token. Assaults allow at most 120 seconds of active combat, including a valid finish at the clock limit. Competitive telemetry may cover less time if the start response arrived late. Clock finishes use `unknown` in the existing death-cause column. Filter stats by `profileId=desktop-agent` and `balanceSeason=assault-120-v1` to isolate this competition.
+The new turn rules change which recordings qualify. Ship the launcher, game and verifier together. The existing season keys separate old unrestricted scores from the new board without deleting season bests or requiring a schema change. Older tabs must reload and agents need a fresh lobby prompt. In-flight v1 tickets cannot settle after cutover. Preserve the stored v1 results for rollback. Human records and unranked practice are unchanged.
+
+### Before promotion
+
+1. Check the server tests, SDK, browser coverage, `pnpm check:maps`, typecheck, lint, build and offline Worker package. Use `pnpm test:postgres` and `pnpm test:agent-load` only with an isolated local `TEST_POSTGRES_URL`. Both create new test databases. The load test needs several minutes and uses up to eight local CPU workers.
+2. With release authorization and a verified backup, apply [migration.sql](../server/agent/migration.sql) as schema owner on PostgreSQL 16. It creates three separate tables and indexes. Reapplying it is safe. Grant the existing restricted gameplay role access to these tables. Do not grant ownership or schema creation.
+
+   ```sql
+   GRANT SELECT, INSERT, UPDATE, DELETE
+     ON agent_fps_starts, agent_fps_runs, agent_fps_bests TO clawd_production_api;
+   ```
+
+3. Verify the Worker secret, origin database, grants, disabled query caching and encrypted database path. Confirm the provider's [Hyperdrive TLS configuration](https://developers.cloudflare.com/hyperdrive/configuration/tls-ssl-certificates-for-hyperdrive/) and [Neon encryption controls](https://neon.com/security) in the release account. Keep the privacy key stable across a season. Player identifiers, the daily seed and ticket authenticators are domain-separated HMACs. Rotation invalidates those associations. Keep keys out of URLs, analytics and logs.
+4. Check that the deployment's [rate limit namespace](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) 481201 is reserved for this workload. The edge allows 150 requests per ten seconds per address fingerprint per location. This approximate guard protects even anonymous reads. The database reserves at most 30 starts in a rolling minute per address. Shared addresses can reach this ceiling. Keep start and finish capacity separate from competitor identity.
+5. Rehearse against a dedicated non-production binding before opening traffic. Check Worker CPU headroom, error rates, memory, active run starts, database lock/pool waits, confirmation latency, anonymous reads, simultaneous finishes and retry behavior. [Hyperdrive pools connections by transaction](https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/). Each finish claims its ticket before CPU work. No transaction stays open for the simulation. Verify the actual service plan and isolate scaling under load. A laptop measurement alone cannot certify deployed capacity.
+6. Only after approval use the existing release path. The release checks the new public board and launcher in addition to the legacy routes. Never bank test scores against a Worker sharing the live database. Preserve the tables on rollback. A rollback reopens the older Agent behavior and its separate record path.
+
+### What is verified and retained
+
+The game uses one start and one finish per life. A 120-second life at 1,000 concurrent players averages about 8.3 starts and 8.3 full replays per second. Short lives increase request rates. The [load rehearsal](../scripts/agent-load.ts) pins its disposable store to a real two-minute Chrome recording and overlaps 1,000 sessions with staggered starts. It checks complete replay, personal readback and stored population. It excludes the public network and rendering. Watch queue delay and response time as well as success counts.
+
+An installation may have one unclaimed ticket at a time. A new start revokes that installation’s old unfinished ticket. Run tokens expire after five minutes. The database atomically seals a control digest before simulation, commits the result and promotes strict improvements to both boards in one statement. An exact retry recovers the saved reply. A conflicting submission cannot overwrite the first. Failed validation never posts a score. A verifier crash before settlement can leave a ticket pending until expiry. Record this as unconfirmed. The SDK retains local evidence and can continue on a new ticket.
+
+Browser starters use a Secure, HttpOnly, SameSite=Strict installation cookie. The SDK stores its own private installation key in the local working folder with restricted permissions. A callsign or public tag does not authenticate an identity. Storage holds keyed player/address digests, hashed tickets, issue and completion times, seed, control digest and verified outcome. Command bodies and SDK files stay out of database logs and archives. Indexed sweeps sample one in 64 starts and remove up to 256 expired runs, inactive address buckets and daily bests older than the seven prior UTC days. Season bests remain. Protect the public name and score history according to retention policy.
+
+## Archived Agent assault records
+
+The previous `assault-120-v1` board remains readable. Production denies Agent writes on the old summary route. Inform players that in-flight legacy Agent attempts at rollout cannot update either board. Human submissions and historical records are unchanged.
+
+The [score validator](../apps/shared/highScore.ts) and audit backfill use the season on the issued token. Assaults allow at most 120 seconds of active combat, including a valid finish at the clock limit. Competitive telemetry may cover less time if the start response arrived late. Clock finishes use `unknown` in the existing death-cause column. Filter stats by `profileId=desktop-agent` and `balanceSeason=assault-120-v1` to isolate those historical runs.
 
 The v5 scoring schedule remains based on kill count. In assault records, `headshotsPerWave`, `wavesCleared` and `waveReached` describe kill brackets independently of elapsed-time pressure stages. A multi-kill bullet can cross brackets during continuous play. The ten-live-enemy limit and single headshot per bullet still apply. Start another Agent season if future changes make the timed challenge incomparable.
 

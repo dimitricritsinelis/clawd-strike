@@ -126,6 +126,13 @@ async function buildSnapshot(): Promise<Snapshot> {
     propModels,
   });
   const colliders = [...builtBlockout.colliders, ...builtProps.colliders];
+  // The ranked verifier has no renderer or GLB loader. Preserve full precision
+  // and the very same collision order as Game.rebuildWorld.
+  const replayPath = new URL("../../../../../../server/agent/colliders.json", import.meta.url);
+  const exact = [...colliders].sort((a, b) => a.id.localeCompare(b.id));
+  const payload = "[\n" + exact.map(row => JSON.stringify(row)).join(",\n") + "\n]\n";
+  if (process.env.EXPORT_AGENT_COLLIDERS === "1") await writeFile(replayPath, payload);
+  assert.equal(await readFile(replayPath, "utf8"), payload, "Regenerate and review the ranked collision export");
   const traversalSurfaces = blockout.traversalSurfaces ?? [];
   const world = new WorldColliders(colliders, blockout.playable_boundary, traversalSurfaces);
 

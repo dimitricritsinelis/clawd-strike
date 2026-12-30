@@ -337,8 +337,8 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       };
       const finish = await handleSharedChampionRunFinishRequest(request("/api/run/finish", {
         ...human, runToken, summary: {
-          survivalTimeS: 1677, kills: 702, extraKills: 4, headshots: 0, headshotsPerWave: Array(51).fill(0),
-          shotsFired: 1404, shotsHit: 702, accuracy: 50, finalScore: 39182, buffUsage,
+          survivalTimeS: 1677, kills: 790, extraKills: 4, headshots: 0, headshotsPerWave: Array(51).fill(0),
+          shotsFired: 1580, shotsHit: 790, accuracy: 50, finalScore: 44638, buffUsage,
         },
       }), store);
       assert.equal(finish.status, 200);
@@ -346,6 +346,8 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       assert.equal(history.items.length, 1);
       const run = history.items[0]!;
       assert.equal(run.elapsedMs, 1677000);
+      assert.equal(run.wavesCleared, 51);
+      assert.equal(run.waveReached, 52);
       assert.equal(run.extraKills, 4);
       assert.deepEqual(run.buffUsage, buffUsage);
       const audit = await control.query(`

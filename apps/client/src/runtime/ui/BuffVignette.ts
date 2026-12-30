@@ -1,6 +1,8 @@
 import { EdgeFrame, type CombatState } from "./buffEdges/EdgeFrame";
 import { createFlareArt, createFlareStrip, drawBuffMotion } from "./BuffVeins";
 import { type BuffType, BUFF_DEFINITIONS } from "../buffs/BuffTypes";
+import type { GameplayTuning } from "../tuning/gameplayTuning";
+import { clamp01, lerp } from "../utils/math";
 
 const PICKUP_DURATION_S = .32;
 const FADE_OUT_S = .22;
@@ -43,6 +45,7 @@ export class BuffVignette {
   private currentColor: BuffType | null = null;
   private speed = 0;
   private speedPhase = 0;
+  private readonly rushStrength: number;
   private boostS = 0;
   private timeReleaseS = 0;
   private surgeS = 0;
@@ -58,7 +61,9 @@ export class BuffVignette {
   private lastPulseOpacity = 0;
   private lastFlashOpacity = 0;
 
-  constructor(mountEl: HTMLElement) {
+  constructor(mountEl: HTMLElement, buffs?: GameplayTuning["buffs"]) {
+    // The original streaks were drawn for Assault's 1.2× to 2× jump.
+    this.rushStrength = buffs ? clamp01((buffs.rushKillMultiplier - buffs.speedMultiplier) / .8) : 1;
     this.root.className = "hud-buff-edges";
     this.root.setAttribute("aria-hidden", "true");
     this.veins.className = "hud-buff-veins";
@@ -81,7 +86,7 @@ export class BuffVignette {
     if (bonus && rage) rage.bonusAge = 0;
     // Insertion order doubles as priority. A refresh promotes its color.
     this.activeBuffs.delete(type);
-    this.activeBuffs.set(type, new EdgeFrame(type));
+    this.activeBuffs.set(type, new EdgeFrame(type, this.rushStrength));
     this.supportHoldS = 0;
     if (this.leaving?.type === type) this.leaving = null;
     this.paintedFrame = -1;
@@ -176,14 +181,12 @@ export class BuffVignette {
 
   update(deltaSeconds: number, speedMps: number | boolean = 0, reloading = false, renderFrame = true, state?: CombatState): void {
     if (!this.dominantBuff && this.visibility === 0) return;
-    const rushBurst = (state?.rushS ?? 0) > 0;
     if (deltaSeconds > 0) {
       this.heartbeatPhase = (this.heartbeatPhase + deltaSeconds * (.92 + .8 * this.rage)) % 1;
       const pace = typeof speedMps === "boolean" ? Number(speedMps) : Math.min(1, Math.max(0, (speedMps - 1) / 6));
       const speed = this.activeBuffs.has("speed_boost") ? pace : 0;
       if (!this.speed && speed) this.boostS = SURGE_S;
       this.speed = speed;
-      this.speedPhase = (this.speedPhase + deltaSeconds * speed * (rushBurst ? 2.75 : 1.65)) % 1;
       this.boostS = Math.max(0, this.boostS - deltaSeconds);
       this.timeReleaseS = Math.max(0, this.timeReleaseS - deltaSeconds);
       this.surgeS = Math.max(0, this.surgeS - deltaSeconds);
@@ -216,6 +219,8 @@ export class BuffVignette {
       if (lead && (!support || lead.reaction >= support.reaction)) support = lead;
       lead = layer;
     }
+    const rushBurst = this.activeBuffs.get("speed_boost")?.rush ?? 0;
+    this.speedPhase = (this.speedPhase + deltaSeconds * this.speed * lerp(1.65, 2.75, rushBurst)) % 1;
     // A shot and a kill can change priority on adjacent ticks. Hold the
     // chosen reaction long enough to see it. Pickups and expiry bypass this.
     this.supportHoldS = Math.max(0, this.supportHoldS - deltaSeconds);
@@ -277,9 +282,9 @@ export class BuffVignette {
     const release = time ? 0 : 1 - this.timeReleaseS / FADE_OUT_S;
     const breath = .5 - .5 * Math.cos(this.elapsedS * 2.6);
     const style = this.motion.style;
-    const streak = rushBurst ? 1.32 : .84;
+    const streak = lerp(.84, 1.32, rushBurst);
     style.setProperty("--rush", rush ? String(this.speed * (streak * Math.sin(phase * Math.PI) + .3 * kick)) : "0");
-    style.setProperty("--travel", `translateX(${-phase * 45}%) scaleY(${1 + (rushBurst ? .31 : .17) * phase})`);
+    style.setProperty("--travel", `translateX(${-phase * 45}%) scaleY(${1 + lerp(.17, .31, rushBurst) * phase})`);
     style.setProperty("--slow", String((.52 + breath * .27) * (1 - release)));
     style.setProperty("--drift", `translateX(${-5 * breath - release * 56}%) scaleY(${1 + .02 * breath + release * .18})`);
   }

@@ -548,3 +548,71 @@ test("reset mid-reload after the latch cancels and restores the profile ammo", (
   assert.equal(weapon.getAmmoSnapshot().mag, 30);
   assert.equal(weapon.getAmmoSnapshot().reserve, 39);
 });
+
+for (const [id, duration, latch, ready, rpm] of [
+  ["m4", 1.55, .97, 1.16, 750], ["smg", 1.35, .87, .87, 960],
+] as const) {
+  test(id + " seats ammo once and gates an empty trigger until the action closes", () => {
+    const world = new WorldColliders([], PLAYABLE_BOUNDARY);
+    const weapon = new Ak47Weapon({ seed: 3, magazineCapacity: 2 });
+    weapon.setWeapon(id);
+    const starts: [number, boolean][] = [];
+    weapon.onReloadStart = (seconds, empty) => starts.push([seconds, empty]);
+    const step = (held: boolean, dt: number) => weapon.update({ ...makeInput(held, world), deltaSeconds: dt });
+    step(true, 0);
+    step(true, 60 / rpm);
+    assert.deepEqual(starts, [[duration, true]]);
+    assert.equal(weapon.getAmmoSnapshot().emptyReload, true);
+    step(false, latch - .01);
+    assert.equal(weapon.getAmmoSnapshot().mag, 0);
+    if (ready > latch) {
+      assert.equal(step(true, .02).shotsFired, 0);
+      assert.equal(weapon.getAmmoSnapshot().mag, 2);
+      assert.equal(weapon.hasFirstShotAccuracy(), false);
+      assert.equal(weapon.getAmmoSnapshot().reserve, 88);
+      assert.equal(step(true, ready - latch).shotsFired, 1);
+    } else {
+      assert.equal(step(true, .02).shotsFired, 1);
+    }
+    assert.equal(weapon.getAmmoSnapshot().mag, 1);
+    assert.equal(weapon.getAmmoSnapshot().reserve, 88);
+    assert.equal(weapon.getAmmoSnapshot().reloading, false);
+    weapon.queueReload();
+    step(false, .01);
+    assert.deepEqual(starts[1], [duration, false]);
+    assert.equal(step(true, latch + .01).shotsFired, 1);
+    assert.equal(weapon.getAmmoSnapshot().reserve, 87);
+    assert.equal(weapon.getAmmoSnapshot().mag, 1);
+  });
+
+  test(id + " respects a boosted reload, pre-release cancel, Bottomless interruption and wave reset", () => {
+    const world = new WorldColliders([], PLAYABLE_BOUNDARY);
+    const weapon = new Ak47Weapon({ seed: 3 });
+    weapon.setWeapon(id);
+    const step = (held: boolean, dt: number) => weapon.update({ ...makeInput(held, world), deltaSeconds: dt });
+    step(true, 0);
+    weapon.queueReload();
+    step(false, .01);
+    assert.equal(step(true, .1).shotsFired, 1);
+    assert.equal(weapon.getAmmoSnapshot().mag, 28);
+    weapon.setReloadSpeedMultiplier(1.35);
+    weapon.queueReload();
+    step(false, .1);
+    weapon.setReloadSpeedMultiplier(1);
+    step(false, latch / 1.35 + .01);
+    assert.equal(weapon.getAmmoSnapshot().mag, 30);
+    assert.equal(weapon.getAmmoSnapshot().reloading, true);
+    step(false, (duration - latch) / 1.35);
+    assert.equal(weapon.getAmmoSnapshot().reloading, false);
+    step(true, .01);
+    weapon.queueReload();
+    step(false, .01);
+    weapon.setFreeReloads(true);
+    assert.equal(weapon.getAmmoSnapshot().reloading, false);
+    assert.equal(weapon.getAmmoSnapshot().reserve, 88);
+    weapon.reset();
+    assert.equal(step(true, 0).shotsFired, 1);
+    assert.equal(step(true, 60 / rpm).shotsFired, 1);
+    assert.equal(weapon.getAmmoSnapshot().mag, 28);
+  });
+}

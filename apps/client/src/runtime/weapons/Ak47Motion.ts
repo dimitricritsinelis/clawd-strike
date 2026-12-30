@@ -85,6 +85,9 @@ export class Ak47Motion {
   private readonly strafe = new Spring();
   private readonly retreat = new Spring();
   readonly pose = { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 };
+  // Breathing moves the shoulder and stock together. Only the relative
+  // motion from travel, look and recoil should bend the elbow.
+  readonly armPose = { x: 0, y: 0, z: 0, pitch: 0, yaw: 0 };
   private readonly rng = new DeterministicRng(0x47a11);
   private breathPhase = 0;
   private stepPhase = 0;
@@ -206,20 +209,32 @@ export class Ak47Motion {
     const still = Math.min(1, Math.max(0, 1 - move));
     const eight = Math.sin(this.breathPhase / 2) * still;
     const breathe = Math.sin(this.breathPhase);
+    // Settle onto the foot briskly, then rise through a broader apex. The
+    // correction vanishes at both extremes, preserving the calibrated travel.
     const stride = Math.sin(this.stepPhase);
-    const bounce = Math.cos(this.stepPhase * 2);
+    const transfer = Math.sin(this.stepPhase * 2);
+    const bounce = Math.cos(this.stepPhase * 2) + transfer * transfer * (.18 - .08 * transfer);
+    // Work in stride phase so a speed change cannot skip the follow-through.
+    const follow = this.stepPhase - bob.followRad;
     const kickPitch = this.pitch.value + this.sustainPitch.value;
-    this.pose.x = stride * bob.x * move + this.lookYaw.value * sway.yawToX + this.side.value
-      + eight * breath.figure8X + this.strafe.value * bob.strafeX;
-    this.pose.y = breathe * breath.y + bounce * bob.y * move + this.landing.value + kickPitch * kick.pitchToLift;
-    this.pose.z = this.back.value + this.sustainBack.value + Math.cos(this.breathPhase) * breath.z + move * bob.moveZ;
-    this.pose.pitch = kickPitch + this.lookPitch.value + breathe * breath.figure8Pitch * still
-      + move * bob.movePitch + bounce * bob.pitch * move + this.retreat.value * bob.retreatPitch
+    const arm = this.armPose;
+    arm.x = stride * bob.x * move + this.lookYaw.value * sway.yawToX + this.side.value
+      + this.strafe.value * bob.strafeX;
+    arm.y = bounce * bob.y * move + this.landing.value + kickPitch * kick.pitchToLift;
+    arm.z = this.back.value + this.sustainBack.value
+      + move * (bob.moveZ + transfer * bob.compressionZ);
+    arm.pitch = kickPitch + this.lookPitch.value
+      + move * bob.movePitch + Math.cos(follow * 2) * bob.pitch * move + this.retreat.value * bob.retreatPitch
       + this.landing.value * landing.pitchPerMetre;
-    this.pose.yaw = this.yaw.value + this.sustainYaw.value + this.lookYaw.value - eight * breath.figure8Yaw
+    arm.yaw = this.yaw.value + this.sustainYaw.value + this.lookYaw.value
       + this.strafe.velocity * bob.strafeYawPerRate;
+    this.pose.x = arm.x + eight * breath.figure8X;
+    this.pose.y = arm.y + breathe * breath.y;
+    this.pose.z = arm.z + Math.cos(this.breathPhase) * breath.z;
+    this.pose.pitch = arm.pitch + breathe * breath.figure8Pitch * still;
+    this.pose.yaw = arm.yaw - eight * breath.figure8Yaw;
     this.pose.roll = this.roll.value + this.sustainRoll.value + this.lookYaw.value * sway.yawToRoll
-      + stride * bob.roll * move - eight * breath.figure8Roll + this.strafe.value * bob.strafeRoll
+      + Math.sin(follow) * bob.roll * move - eight * breath.figure8Roll + this.strafe.value * bob.strafeRoll
       + this.strafe.velocity * bob.strafeRollPerRate;
   }
 
@@ -234,5 +249,6 @@ export class Ak47Motion {
     this.sinceShotS = Number.POSITIVE_INFINITY;
     this.recoilScale = 1;
     Object.assign(this.pose, { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 });
+    Object.assign(this.armPose, { x: 0, y: 0, z: 0, pitch: 0, yaw: 0 });
   }
 }

@@ -3,6 +3,7 @@ import {
   type AnimationAction, type AnimationClip, type Object3D,
 } from "three";
 import type { EnemyHitDamage } from "../combat/enemyHitZone";
+import type { SquadId } from "../combat/CombatKit";
 import type { TraversalSurfaceResolver } from "../sim/TraversalSurfaceResolver";
 import type { WorldColliders } from "../sim/collision/WorldColliders";
 import { RaiderLimb } from "./RaiderLimb";
@@ -16,6 +17,7 @@ const FOOT_HEIGHT_M = .13;
 const WALK_STRIDE_M = 1.35;
 const BACKWARD_WALK_STRIDE_M = 1.1;
 const RUN_STRIDE_M = 2;
+const SPRINT_STRIDE_M = 2.25;
 const STRAFE_WALK_STRIDE_M = .72;
 const STRAFE_RUN_STRIDE_M = 1.2;
 const TRANSFER_S = .12;
@@ -51,8 +53,8 @@ export class FlinchSpring {
   value = 0;
   velocity = 0;
 
-  kick(): void {
-    this.velocity += FLINCH_KICK_VELOCITY;
+  kick(strength = 1): void {
+    this.velocity += strength * FLINCH_KICK_VELOCITY;
   }
 
   step(deltaSeconds: number): void {
@@ -112,6 +114,7 @@ export class RaiderMotion {
   idleTime = 0;
   moveWeight = 0;
   runWeight = 0;
+  sprintWeight = 0;
   forward = 1;
   right = 0;
   forwardWeight = 1;
@@ -129,7 +132,7 @@ export class RaiderMotion {
   private previousYaw = 0;
 
   reset(): void {
-    this.phase = this.idleTime = this.moveWeight = this.runWeight = 0;
+    this.phase = this.idleTime = this.moveWeight = this.runWeight = this.sprintWeight = 0;
     this.forward = 1;
     this.right = 0;
     this.forwardWeight = 1;
@@ -164,14 +167,20 @@ export class RaiderMotion {
     // gradually into the new stride, including a complete stop mid-step.
     const load = this.continuous && grounded ? MathUtils.clamp((this.speed - speed) / (dt * BRAKE_DECELERATION_MPS2), 0, 1) : 0;
     this.braking += (load - this.braking) * (1 - Math.exp(-dt * (load > this.braking ? 28 : 15)));
+    this.sprintWeight = MathUtils.clamp((speed - 3.15) / .6, 0, 1);
+    // The root can spend one sample at rest on a strafe reversal. Ease
+    // into idle when coasting through zero so that frame doesn't yank the
+    // support elbow. A sudden stop at speed needs the full braking response.
+    const response = this.moving ? 17 : 24 - 17 * this.moveWeight * (1 - MathUtils.smoothstep(this.speed, .1, .7));
     this.speed = speed;
-    this.moveWeight += (Number(this.moving) - this.moveWeight) * (1 - Math.exp(-dt * (this.moving ? 17 : 24)));
+    this.moveWeight += (Number(this.moving) - this.moveWeight) * (1 - Math.exp(-dt * response));
     if (this.moving) {
       this.forward = -(Math.sin(yaw) * dx + Math.cos(yaw) * dz) / distance;
       this.right = (Math.cos(yaw) * dx - Math.sin(yaw) * dz) / distance;
       this.runWeight = Math.max(0, Math.min(1, (speed - 1.1) / 1.9));
       const walkStride = this.forward >= 0 ? WALK_STRIDE_M : BACKWARD_WALK_STRIDE_M;
-      const forwardStride = walkStride + (RUN_STRIDE_M - walkStride) * this.runWeight;
+      const forwardStride = walkStride + (RUN_STRIDE_M - walkStride) * this.runWeight
+        + (this.forward > 0 ? (SPRINT_STRIDE_M - RUN_STRIDE_M) * this.sprintWeight : 0);
       // A short peek needs the trailing foot back under the hip before
       // firing. Keep the walking rhythm near three landings a second
       // by taking a shorter step at low speed.
@@ -202,6 +211,7 @@ type Leg = {
   plantPivot: Vector3; plantPosition: Vector3; plantRotation: Quaternion; rollingPlant: boolean;
   idlePosition: Vector3; idleRotation: Quaternion; targetRotation: Quaternion;
   grip: RaiderFootContact | null; groundY: number; limb: RaiderLimb; ankleBind: Quaternion;
+  swing: number;
 };
 
 /** Lowest rigid boot point along a surface normal expressed in foot space. */
@@ -252,11 +262,11 @@ export class RaiderAnimation {
   private readonly head: Bone | null;
   private readonly spine: Bone | null;
   private readonly flinch = new FlinchSpring();
+  private readonly twist = new FlinchSpring();
   private headFollow = 0;
   private hitZone: EnemyHitDamage["zone"] = "body";
   private brace = 0;
   private readonly flinchLeanAxis = new Vector3(1, 0, 0);
-  private flinchTwistSign: 1 | -1 = 1;
   /** Stop the live mixer at death. The fall starts from that exact pose. */
   private fall: RaiderFall | null = null;
   private readonly momentum = new Map<Object3D, Vector3>();
@@ -269,6 +279,7 @@ export class RaiderAnimation {
   private stepLift = 0;
   private stopAge = 0;
   private brakingFoot: Leg | null = null;
+  private readonly pushOff = new Vector3();
   private readonly brakeStart = new Vector3();
   private readonly brakePlant = new Vector3();
   private brakeTime = 0;
@@ -281,6 +292,7 @@ export class RaiderAnimation {
   private readonly weightShift = new Vector3();
   private readonly directionWeights = { Forward: 1, Backward: 0, Left: 0, Right: 0 };
   private runBlend = 0;
+  private sprintBlend = 0;
   private patrolBlend = 0;
   private readonly high: Object3D;
   private readonly low: Object3D;
@@ -301,7 +313,7 @@ export class RaiderAnimation {
   private readonly deltaRotation = new Quaternion();
   private readonly footRotation = new Quaternion();
 
-  constructor(private readonly model: Object3D, clips: readonly AnimationClip[]) {
+  constructor(private readonly model: Object3D, clips: readonly AnimationClip[], callsign?: string) {
     this.mixer = new AnimationMixer(model);
     for (const clip of clips) {
       const action = this.mixer.clipAction(clip);
@@ -357,7 +369,7 @@ export class RaiderAnimation {
         solePoints, contactHeight: FOOT_HEIGHT_M,
         plantPivot: new Vector3(), plantPosition: new Vector3(), plantRotation: new Quaternion(), rollingPlant: false,
         idlePosition: new Vector3(), idleRotation: new Quaternion(), targetRotation: new Quaternion(),
-        grip: null, groundY: 0,
+        grip: null, groundY: 0, swing: 0,
       };
     });
     const spine = model.getObjectByName("Spine");
@@ -379,7 +391,7 @@ export class RaiderAnimation {
     });
     // The sun map stays cached. Each foot has its own soft contact on slopes.
     model.add(...this.shadows);
-    this.reset();
+    this.reset(callsign);
     // Neutral foot lanes in model space. Use the actual bind and facing fixup.
     model.getWorldQuaternion(this.worldRotation).invert();
     for (const leg of this.legs) {
@@ -388,8 +400,11 @@ export class RaiderAnimation {
     }
   }
 
-  reset(): void {
+  setSquad(id: SquadId): void { this.posture.squad = id; }
+
+  reset(callsign?: string): void {
     this.fall = null;
+    this.pushOff.setScalar(0);
     for (const sample of this.lastPose) sample.velocity.setScalar(0);
     for (const mesh of [this.high, this.low]) {
       if (mesh instanceof SkinnedMesh) mesh.morphTargetInfluences?.fill(0);
@@ -399,8 +414,9 @@ export class RaiderAnimation {
       shadow.scale.setScalar(1);
       shadow.material.opacity = 1;
     }
-    this.posture.reset();
+    this.posture.reset(callsign);
     this.flinch.reset();
+    this.twist.reset();
     this.headFollow = this.brace = 0;
     this.hitZone = "body";
     this.stepping = null;
@@ -408,6 +424,7 @@ export class RaiderAnimation {
     this.stopAge = 0;
     this.transferAge = TRANSFER_S;
     this.patrolBlend = 0;
+    this.sprintBlend = 0;
     this.filteredVelocity.set(0, 0, 0);
     this.weightShift.set(0, 0, 0);
     this.recoveryDrop = 0;
@@ -427,8 +444,10 @@ export class RaiderAnimation {
     if (this.flinchLeanAxis.lengthSq() < 1e-12) return;
     this.flinchLeanAxis.normalize();
     this.hitZone = zone;
-    this.flinchTwistSign = twistSign;
     this.flinch.kick();
+    // Carry angular momentum between rounds, including a hit on the
+    // other shoulder while the first is still recoiling.
+    this.twist.kick(twistSign * (zone === "legs" ? .28 : zone === "head" ? .5 : 1));
   }
 
   /** Keep live actions paused. Stopping them would restore the bind pose. */
@@ -446,6 +465,12 @@ export class RaiderAnimation {
     for (const leg of this.legs) {
       leg.foot.getWorldPosition(leg.target);
       leg.foot.getWorldQuaternion(leg.plantRotation);
+      // A recovering toe follows the shin after IK. Hand the actual sole
+      // clearance to the fall, including that last free rotation.
+      if (!leg.planted) {
+        this.axis.copy(leg.normal).applyQuaternion(this.footRotation.copy(leg.plantRotation).invert());
+        leg.contactHeight = bootHeight(leg, this.axis) / leg.normal.y;
+      }
       const lift = Math.max(0, leg.target.y - leg.groundY - leg.contactHeight);
       leg.grip = new RaiderFootContact(this.fall, leg.shift === 0 ? 1 : -1, leg.solePoints,
         leg.thigh, leg.shin, leg.foot, leg.limb.hinge, this.forward, leg.target, leg.plantRotation, lift);
@@ -542,7 +567,11 @@ export class RaiderAnimation {
         // On a reversal push back from the foot ahead of the old
         // direction. The other boot is already free to step away.
         const pushingOff = reversed && !wasIdle;
-        const leftSupports = pushingOff ? stagger * this.motion.forward < 0 : stagger * this.motion.forward > .01;
+        // On the first forward patrol step either boot can take the load.
+        // Desynchronise partners without consuming a simulation random draw.
+        const neutral = wasIdle && pose?.engaged === false && Math.abs(stagger) < .025;
+        const leftSupports = neutral ? Math.sin(position.x * 7 + position.z * 3) > 0
+          : pushingOff ? stagger * this.motion.forward < 0 : stagger * this.motion.forward > .01;
         this.motion.phase = (leftSupports ? left.shift : right.shift) + (pushingOff ? .36 : .25);
       }
     }
@@ -574,6 +603,7 @@ export class RaiderAnimation {
     this.brace += (Number(firing) - this.brace) * (1 - Math.exp(-dt * (firing ? 22 : 8)));
     this.model.updateWorldMatrix(true, true);
     this.flinch.step(Math.min(dt, .1));
+    this.twist.step(Math.min(dt, .1));
     const flinch = this.flinch.amount();
     this.headFollow += (flinch - this.headFollow) * (1 - Math.exp(-Math.min(dt, .1) * 20));
     const legHit = this.hitZone === "legs";
@@ -592,6 +622,15 @@ export class RaiderAnimation {
     this.filteredVelocity.lerp(this.axis, 1 - Math.exp(-dt * 10));
     this.from.subVectors(this.filteredVelocity, this.axis).multiplyScalar(.018).clampLength(0, .026);
     const continuous = this.groundedLastFrame && this.motion.continuous;
+    // Keep the load over the outside boot through the first part of a cut.
+    // Measure the old approach in world space, including a brief stop, then
+    // let the ankle drive the pelvis back through centre on the new stride.
+    if (!continuous) this.pushOff.setScalar(0);
+    if (starting && continuous && !wasIdle && reversed) {
+      this.pushOff.copy(this.filteredVelocity).multiplyScalar(.044).clampLength(0, .045);
+    }
+    this.from.add(this.pushOff);
+    this.pushOff.multiplyScalar(Math.exp(-dt * 9));
     const gather = this.motion.braking * (1 - MathUtils.smoothstep(this.motion.speed, .4, 2.3));
     if (!continuous || starting || !this.motion.moving || gather < .03 || this.motion.speed > oldSpeed + .01) {
       this.brakingFoot = null;
@@ -605,8 +644,17 @@ export class RaiderAnimation {
     }
     if (flinch > 0) {
       // Transfer the impulse into the hips while IK holds the boots.
-      const shift = legHit ? .048 : headHit ? .009 : .02;
+      const shift = legHit ? .055 : headHit ? .009 : .037;
       this.from.addScaledVector(this.to.crossVectors(this.flinchLeanAxis, UP), shift * flinch);
+      // Catch the weight over the boot already carrying the stride.
+      // Keep the sampled foot targets, cadence and controller untouched.
+      if (continuous && this.motion.moving) {
+        for (const leg of this.legs) {
+          if (!leg.planted) continue;
+          this.to.subVectors(leg.plantPosition, position).setY(0).clampLength(0, .23);
+          this.from.addScaledVector(this.to, .14 * flinch);
+        }
+      }
     }
     // Once the boots stop, fold the knees and tip toward the committed
     // exit. Let the same filter unload the hips as the first step begins.
@@ -627,7 +675,9 @@ export class RaiderAnimation {
     }
     const advance = this.directionWeights.Forward ** 2 * this.motion.moveWeight;
     const straight = advance / (1 + this.motion.turnRate ** 2);
+    this.sprintBlend += (this.motion.sprintWeight * straight - this.sprintBlend) * (1 - Math.exp(-dt * 14));
     for (const leg of this.legs) {
+      leg.swing = 0;
       if (!grounded) { leg.planted = leg.rollingPlant = false; leg.releaseOffset.set(0, 0, 0); continue; }
       if (!this.motion.moving) continue;
       leg.foot.getWorldPosition(this.target);
@@ -637,7 +687,8 @@ export class RaiderAnimation {
       const sideBlend = this.directionWeights.Left + this.directionWeights.Right;
       const trailing = leg.shift === 0 ? this.directionWeights.Left : this.directionWeights.Right;
       const walkContact = .56 - .01 * sideBlend - .035 * trailing;
-      const runContact = .32 * this.directionWeights.Forward + .35 * this.directionWeights.Backward + .27 * sideBlend - .03 * trailing;
+      const runContact = (.32 - .04 * this.sprintBlend) * this.directionWeights.Forward
+        + .35 * this.directionWeights.Backward + .27 * sideBlend - .03 * trailing;
       // At a jog the hips have already passed the walking contact
       // when the running knee starts through. Unload the toe earlier
       // so the two cuffs still have separate lanes at the crossover.
@@ -648,7 +699,7 @@ export class RaiderAnimation {
       // heel folds up. Rolling too far too early crouches the runner.
       this.axis.set(-this.forward.z, 0, this.forward.x);
       const push = 1 - MathUtils.smoothstep(Math.abs(phase - stanceEnd + .055), 0, .118);
-      this.deltaRotation.setFromAxisAngle(this.axis, .12 * push * this.runBlend * advance);
+      this.deltaRotation.setFromAxisAngle(this.axis, (.066 + .042 * this.runBlend - .19 * this.sprintBlend) * push * advance);
       leg.targetRotation.premultiply(this.deltaRotation);
       // Roll across the planted boot to absorb part of the lateral travel.
       // This lets the leading leg land closer without the cuffs crossing.
@@ -682,8 +733,8 @@ export class RaiderAnimation {
       if (phase > stanceEnd) {
         const s = (phase - stanceEnd) / (1 - stanceEnd);
         const recovery = 16 * s * s * (1 - s) * (1 - s) * this.motion.moveWeight * this.directionWeights.Forward;
-        this.target.y += .114 * this.runBlend * recovery;
-        this.target.addScaledVector(this.forward, this.runBlend * (.36 * s - .098) * recovery);
+        this.target.y += (.013 + .11 * this.runBlend) * recovery;
+        this.target.addScaledVector(this.forward, (.076 + .317 * this.runBlend) * (s - .31) * recovery);
       }
       // The walking clip already includes the stagger. Open the lead
       // lane further during the shorter, airborne running contact.
@@ -731,6 +782,7 @@ export class RaiderAnimation {
         // Let the toe leave the floor before unwinding the plant correction.
         // The offset must be gone at touchdown, even on a short running step.
         const swing = (phase - stanceEnd) / (1 - stanceEnd);
+        leg.swing = swing;
         const residual = 1 - swing * swing * (3 - 2 * swing);
         const clearance = this.target.y - position.y - footHeight;
         if (!continuous) leg.releaseOffset.set(0, 0, 0);
@@ -741,7 +793,11 @@ export class RaiderAnimation {
         this.target.addScaledVector(leg.releaseOffset, residual);
         // Blending opposite thigh rotations can lower a swinging boot all
         // the way to the floor. Preserve clearance between the two contacts.
-        lift = Math.max(.10 * swing * (1 - swing) * this.motion.moveWeight, clearance + leg.releaseOffset.y * residual);
+        // A blended clip can already be airborne when its contact ends.
+        // Start from the sole instead of inheriting that jump in height.
+        const travel = straight + this.directionWeights.Backward ** 2 * this.motion.moveWeight;
+        const unload = 1 - travel * (1 - MathUtils.smoothstep(swing, 0, .13 - .06 * this.sprintBlend)) * (1 - transfer);
+        lift = Math.max(.10 * swing * (1 - swing) * this.motion.moveWeight, (clearance + leg.releaseOffset.y * residual) * unload);
         lift *= 1 - gather * gather;
         // Retain the actual sole clearance across a restart. A mixed
         // ankle rotation can otherwise create a second lift at toe-off.
@@ -781,7 +837,7 @@ export class RaiderAnimation {
         this.target.addScaledVector(this.axis.normalize(), -extension);
         stance = false;
       } else leg.releasingEarly = false;
-      if (!stance) lift = Math.max(lift, .003);
+      if (!stance) lift = Math.max(lift, .003 * (1 - straight));
       if (stance && !leg.planted) this.stepped = true;
       leg.planted = stance;
       leg.rollingPlant = stance;
@@ -812,7 +868,8 @@ export class RaiderAnimation {
     }
     // Flex into the loaded part of each step, before the pelvis rises over it.
     const load = .5 + .5 * Math.cos(4 * Math.PI * (this.motion.phase - .08));
-    const compression = legHit ? .085 : headHit ? .012 : .023;
+    const compression = legHit ? .10 : headHit ? .012 : .045;
+    const carriedDrop = continuous ? this.recoveryDrop * Math.exp(-dt * 15) : 0;
     let pelvisDrop = compression * Math.max(0, this.headFollow) + .03 * this.brace + .036 * this.motion.braking
       + .008 * load * this.motion.moveWeight * this.directionWeights.Forward + .037 * pivot * (1 - this.motion.moveWeight);
     for (const leg of this.legs) {
@@ -824,17 +881,29 @@ export class RaiderAnimation {
       const reach = this.hip.distanceTo(this.knee) + this.knee.distanceTo(this.ankle) - .005;
       this.hip.add(this.weightShift);
       const horizontalSq = (this.hip.x - this.target.x) ** 2 + (this.hip.z - this.target.z) ** 2;
-      pelvisDrop = Math.max(pelvisDrop, this.hip.y - this.target.y - Math.sqrt(Math.max(0, reach * reach - horizontalSq)));
+      const drop = this.hip.y - this.target.y - Math.sqrt(Math.max(0, reach * reach - horizontalSq));
+      // A free leg cannot pull the pelvis down. Fold the trailing knee
+      // instead. Smooth the last centimetre before the leg reaches its limit.
+      if (leg.swing > 0 && leg.swing < .5 && straight > 0) {
+        const release = straight * MathUtils.smoothstep(leg.swing, 0, .045) * (1 - MathUtils.smoothstep(leg.swing, .25, .5));
+        const excess = drop - carriedDrop;
+        leg.target.y += release * .5 * (excess + Math.sqrt(excess * excess + .00025));
+        pelvisDrop = Math.max(pelvisDrop, drop - release * excess);
+      } else pelvisDrop = Math.max(pelvisDrop, drop);
     }
     // Drop immediately to reach a downhill plant. Recover over several
     // frames so a released boot cannot snap the hips back up.
     this.pelvis.getWorldPosition(this.target).add(this.weightShift);
-    this.recoveryDrop = Math.max(Math.min(.18, pelvisDrop), continuous ? this.recoveryDrop * Math.exp(-dt * 15) : 0);
+    this.recoveryDrop = Math.max(Math.min(.18, pelvisDrop), carriedDrop);
     this.target.y -= this.recoveryDrop;
     this.pelvis.position.copy(this.pelvis.parent!.worldToLocal(this.target));
     this.pelvis.updateWorldMatrix(false, true);
     for (const leg of this.legs) {
-      leg.limb.solveLeg(leg.target, leg.targetRotation, this.forward);
+      if (leg.swing > 0 && straight > 0) {
+        this.recoverLeg(leg, straight * (1 - transfer) * (1 - this.motion.braking));
+      }
+      const clearance = leg.swing > 0 ? leg.target.y - leg.groundY - leg.contactHeight : 0;
+      leg.limb.solveLeg(leg.target, leg.targetRotation, this.forward, clearance);
       leg.foot.getWorldPosition(leg.plantPosition);
       // Keep the requested orientation. Repeated matrix decomposition drifts
       // under a stationary parent, eventually triggering a false turn step.
@@ -868,6 +937,32 @@ export class RaiderAnimation {
       shadow.material.opacity = .98 - .87 * Math.sqrt(fade);
       shadow.scale.setScalar(1 + .55 * fade);
     }
+  }
+
+  /** Lead with the thigh while the knee folds, then brake the thigh and
+   * let the shin pass through. FK supplies the free ankle in the sagittal
+   * plane. Keep the clip's lateral lane and blend back to terrain IK before
+   * contact, so neither a change of direction nor a step can bury the toe. */
+  private recoverLeg(leg: Leg, weight: number): void {
+    const s = leg.swing;
+    const { smoothstep, lerp } = MathUtils;
+    const blend = weight * smoothstep(s, 0, .28) * (1 - smoothstep(s, .65, .95));
+    if (blend <= 0) return;
+    const run = this.runBlend, sprint = this.sprintBlend;
+    const drive = smoothstep(s, .07, .65);
+    const reach = smoothstep(s, .65, 1);
+    const thigh = DEG * (lerp(-4, -18, run) + (lerp(34, 66, run) + 9 * sprint) * drive
+      - (lerp(3, 21, run) + 9 * sprint) * reach);
+    const knee = DEG * (lerp(46, 23, run) + (lerp(20, 80, run) + 12 * sprint) * smoothstep(s, 0, .45)
+      - (lerp(51, 77, run) + 12 * sprint) * smoothstep(s, .45, .96));
+    const shin = thigh - knee;
+    const upper = leg.shin.position.length(), lower = leg.foot.position.length();
+    leg.thigh.getWorldPosition(this.hip);
+    const depth = upper * Math.sin(thigh) + lower * Math.sin(shin);
+    const height = this.hip.y - upper * Math.cos(thigh) - lower * Math.cos(shin);
+    this.from.subVectors(leg.target, this.hip);
+    leg.target.addScaledVector(this.forward, blend * (depth - this.from.dot(this.forward)));
+    leg.target.y = lerp(leg.target.y, Math.max(height, leg.groundY + leg.contactHeight + .015), blend);
   }
 
   /** Place the recovering boot across the expected stopping point
@@ -908,21 +1003,22 @@ export class RaiderAnimation {
       // pace the clip already supplies the lean. During a planted turn
       // the torso follows the weight across to the supporting leg.
       const lean = (2.8 - 8 * this.motion.moveWeight) * this.weightShift.dot(this.axis);
-      this.posture.balance(this.spine, this.forward, this.axis, hipTurn, this.to, this.weightShift, lean, dt);
+      this.posture.balance(this.spine, this.forward, this.axis, hipTurn, this.to, this.weightShift, lean, dt, this.sprintBlend);
     }
-    this.posture.apply(pose, position, yaw, Math.min(dt, .1), this.runBlend * this.motion.moveWeight,
-      this.motion.braking, this.shotAge, this.brace, this.motion.turnRate, this.motion.moveWeight);
     const flinch = this.flinch.amount();
+    const twist = this.twist.amount();
     const legHit = this.hitZone === "legs";
     const headHit = this.hitZone === "head";
+    this.posture.apply(pose, position, yaw, Math.min(dt, .1), this.runBlend * this.motion.moveWeight,
+      this.motion.braking, this.shotAge, this.brace, this.motion.turnRate, this.motion.moveWeight, twist);
     // Hit flinch, additive on top of the sampled clip and recoil.
-    if (flinch !== 0) {
+    if (flinch !== 0 || twist !== 0) {
       const torso = flinch * (legHit ? .28 : headHit ? .5 : 1);
       this.chest.getWorldQuaternion(this.worldRotation).invert();
       this.axis.copy(this.flinchLeanAxis).applyQuaternion(this.worldRotation);
       this.chest.rotateOnAxis(this.axis, torso * FLINCH_PITCH_RAD);
       this.axis.copy(UP).applyQuaternion(this.worldRotation);
-      this.chest.rotateOnAxis(this.axis, torso * FLINCH_YAW_RAD * this.flinchTwistSign * 1.25);
+      this.chest.rotateOnAxis(this.axis, twist * FLINCH_YAW_RAD * 2.55);
     }
     this.chest.updateWorldMatrix(false, true);
     // The head follows a chest hit, but leads when struck directly.

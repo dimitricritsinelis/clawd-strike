@@ -1,12 +1,14 @@
-import { Mesh, SkinnedMesh, Vector3, type Bone, type BufferGeometry, type Object3D } from "three";
+import { Mesh, SkinnedMesh, Vector3, type Bone, type BufferGeometry, type Matrix4, type Object3D } from "three";
+import type { WorldColliderEntry } from "../sim/collision/WorldColliders";
 import type { FallGround } from "./RaiderRagdoll";
 
 type SupportSample = {
   index: number;
+  bind: Vector3 | null;
   influences: { offset: number; weight: number }[];
   leg: boolean;
 };
-type Samples = { body: SupportSample[]; edge: SupportSample[] };
+type Samples = { matrix: Matrix4; body: SupportSample[]; edge: SupportSample[] };
 const cache = new WeakMap<BufferGeometry, Samples>();
 
 /** Share the outer support vertices of each skin region across clones. The
@@ -14,7 +16,7 @@ const cache = new WeakMap<BufferGeometry, Samples>();
 export function supportSamples(mesh: SkinnedMesh): Samples {
   const geometry = mesh.geometry;
   const cached = cache.get(geometry);
-  if (cached) return cached;
+  if (cached?.matrix.equals(mesh.bindMatrix)) return cached;
   const position = geometry.getAttribute("position");
   const joints = geometry.getAttribute("skinIndex");
   const weights = geometry.getAttribute("skinWeight");
@@ -42,7 +44,8 @@ export function supportSamples(mesh: SkinnedMesh): Samples {
     }
   }
   const selected = new Set<number>();
-  const result: Samples = { body: [], edge: [] };
+  const result: Samples = { matrix: mesh.bindMatrix.clone(), body: [], edge: [] };
+  const morphs = geometry.morphAttributes.position;
   for (const groups of [body, edge]) for (const group of groups.values()) {
     for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
       if (!x && !y && !z) continue;
@@ -59,7 +62,12 @@ export function supportSamples(mesh: SkinnedMesh): Samples {
         if (weight) influences.push({ offset: joints.getComponent(index, i) * 16, weight });
       }
       const leg = influences.some(m => /Thigh|Shin|Foot/.test(mesh.skeleton.bones[m.offset / 16]!.name));
-      (groups === body ? result.body : result.edge).push({ index, influences, leg });
+      // Only the opening gloves change shape. Cache the other bind
+      // positions across actors and reapply their bone weights each tick.
+      const changes = morphs && (!geometry.morphTargetsRelative || morphs.some(
+        m => m.getX(index) || m.getY(index) || m.getZ(index)));
+      const bind = changes ? null : new Vector3().fromBufferAttribute(position, index).applyMatrix4(mesh.bindMatrix);
+      (groups === body ? result.body : result.edge).push({ index, influences, leg, bind });
     }
   }
   result.edge = result.body.concat(result.edge);
@@ -82,7 +90,7 @@ export class RaiderSupport {
     });
   }
 
-  fit(pelvis: Bone, origin: Vector3, recheck: boolean): number {
+  fit(pelvis: Bone, origin: Vector3, recheck: boolean, wall?: WorldColliderEntry, compression = 0): number {
     const { delta, point, ground } = this;
     delta.setScalar(0);
     pelvis.updateWorldMatrix(true, true);
@@ -92,9 +100,9 @@ export class RaiderSupport {
       // transforms directly also works between draws and after a teleport.
       mesh.skeleton.update();
       const m = mesh.skeleton.boneMatrices;
-      for (const { index, influences, leg } of samples) {
+      for (const { index, influences, leg, bind } of samples) {
         if (recheck && !leg) continue;
-        const { x, y, z } = Mesh.prototype.getVertexPosition.call(mesh, index, this.bind).applyMatrix4(mesh.bindMatrix);
+        const { x, y, z } = bind ?? Mesh.prototype.getVertexPosition.call(mesh, index, this.bind).applyMatrix4(mesh.bindMatrix);
         point.setScalar(0);
         for (const { offset: i, weight } of influences) {
           point.x += weight * (m[i]! * x + m[i+4]! * y + m[i+8]! * z + m[i+12]!);
@@ -118,7 +126,7 @@ export class RaiderSupport {
           // Fade the secondary correction through the corner so crossing
           // the diagonal cannot switch the whole body between two axes.
           const rise = b.maxY - point.y;
-          const push = Math.min(depth, Math.max(0, 2 * rise - depth));
+          const push = Math.min(depth, Math.max(0, 2 * rise - depth)) - (b === wall ? compression : 0);
           delta.y = Math.max(delta.y, Math.min(rise, 2 * depth - rise));
           if (x > z && push > Math.abs(delta.x)) {
             delta.x = origin.x < b.minX ? -push : push;

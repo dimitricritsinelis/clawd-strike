@@ -281,7 +281,12 @@ export class RaiderFootContact {
       const ccw = nearestTurn(-arc - theta - this.swivel);
       goal = this.swivel + (Math.abs(cw) < Math.abs(ccw) ? cw : ccw);
     }
-    this.swivel += MathUtils.clamp(goal - this.swivel, -7 * STEP, 7 * STEP);
+    // Once loaded, rotating the thigh also rolls the planted heel and
+    // changes the target on the next tick. Dampen that feedback as the
+    // body settles, or the leg can alternate between two valid poses.
+    const rest = smoothstep(t, .56, .88);
+    const limit = 7 * STEP * (1 - smoothstep(t, .77, 1.05));
+    this.swivel += MathUtils.clamp((goal - this.swivel) * (1 - .9 * rest), -limit, limit);
   }
 
   private solve(t: number, hip: Vector3, pelvis: Quaternion, advance = false): void {
@@ -474,7 +479,7 @@ export class RaiderFootContact {
     const seated = fall.wallLean(t);
     const lead = side === fall.lead;
     const standingSnap = !this.fixedAnkle && fall.motion === "snap" && !fall.running && !fall.overCover && !seated;
-    const loose = !lead && (fold || (standingSnap && this.overToes));
+    const loose = !lead && (fold || (standingSnap && (this.overToes || fall.crossing)));
     const tuck = !fall.running && lead && this.overToes && !fold && !fall.overCover && fall.motion !== "side";
     const kneel = fall.motion === "knees";
     const kneeDown = !tuck ? 0 : kneel
@@ -496,7 +501,7 @@ export class RaiderFootContact {
       clearance = Math.max(clearance, .027 * smoothstep(t, .23, .38) * (1 - smoothstep(t, .51, .68)));
     }
     const tread = this.hull.length > 0 && fall.motion === "back";
-    const catchStep = !this.overToes && (standingSnap ||
+    const catchStep = !fall.crossing && !this.overToes && (standingSnap ||
       (tread && !this.fixedAnkle && !fall.running && !seated && !fall.overCover));
     const sprint = fall.running && lead && this.overToes && !seated && !fall.overCover;
     const releaseTime = fall.motion === "snap" ? .226 : .32;
@@ -520,7 +525,16 @@ export class RaiderFootContact {
     }
     if (catchStep && lead) clearance = .049 * Math.sin(Math.PI * smoothstep(t, .058, .286));
     if (catchStep && !lead && !tread) clearance *= smoothstep(t, .23, .30);
-    if (loose && !fold) clearance = .054 * Math.sin(Math.PI * smoothstep(t, .053, .248));
+    // Recover the outside foot early on a crossing hit. Free the toe
+    // under the falling hip before the calf reaches the back of the thigh.
+    // Waiting for full flexion forces the boot to lift the whole body.
+    if (fall.crossing && lead) {
+      const compress = 1 - smoothstep(position.distanceTo(hip), .63, .74);
+      clearance = Math.max(clearance, .036 * compress * (1 - smoothstep(t, .29, .41)));
+    } else if (fall.crossing) {
+      clearance = standingSnap ? .054 * Math.sin(Math.PI * smoothstep(t, .033, .195))
+        : .04 * Math.sin(Math.PI * smoothstep(t, .056, .232));
+    } else if (loose && !fold) clearance = .054 * Math.sin(Math.PI * smoothstep(t, .053, .248));
     const lift = this.initialLift * (1 - smoothstep(t, .025, .26)) + Math.max(.024 * unload, .055 * kneeDown, clearance);
 
     const over = blocked ? smoothstep(t, .08, .45) * (1 - smoothstep(t, .25, .40)) : 0;
@@ -558,6 +572,12 @@ export class RaiderFootContact {
       to.copy(hip).addScaledVector(fall.direction, -.83).addScaledVector(fall.lateral, side * .17);
     } else if (kneel && !lead && !fall.running && !fall.overCover) {
       to.copy(this.start).addScaledVector(fall.direction, -.35).addScaledVector(fall.lateral, -side * .15);
+    } else if (fall.crossing && lead) {
+      speed = 3.55;
+      to.copy(hip).addScaledVector(fall.direction, -.47).addScaledVector(fall.lateral, -side * .24);
+    } else if (fall.crossing && !standingSnap) {
+      speed = 3.2;
+      to.copy(this.start).addScaledVector(fall.direction, -.27).addScaledVector(fall.lateral, -side * .23);
     } else if (tuck) {
       speed = kneel ? 4.4 : 2.75;
       to.copy(hip).addScaledVector(fall.direction, kneel ? -.60 : -.38).addScaledVector(fall.lateral, -side * .14);

@@ -2,8 +2,6 @@ import { HEADSHOT_BANNER_URL } from "../assetManifests";
 import { sceneAssetUrl } from "../render/sceneDelivery";
 import { lerp } from "../utils/math";
 const INTRO_DURATION_S = 0.24;
-const HOLD_DURATION_S = 1;
-const OUTRO_DURATION_S = 0.42;
 const HIDDEN_OPACITY = 0;
 const VISIBLE_OPACITY = 1;
 const INTRO_START_Y_PX = -6;
@@ -19,8 +17,12 @@ export class HeadshotBanner {
   private readonly root: HTMLDivElement;
   private phase: BannerPhase = "hidden";
   private phaseTimerS = 0;
+  private readonly holdS: number;
+  private readonly fadeS: number;
 
   constructor(mountEl: HTMLElement, mobile: boolean) {
+    this.holdS = mobile ? 1 : .52;
+    this.fadeS = mobile ? .42 : .26;
     this.root = document.createElement("div");
     this.root.className = "combat-hud hud-headshot";
     if (mobile) this.root.classList.add("hud-touch");
@@ -31,7 +33,7 @@ export class HeadshotBanner {
       pointerEvents: "none",
       userSelect: "none",
       zIndex: "26",
-      filter: "drop-shadow(0 12px 20px rgba(0, 0, 0, 0.34))",
+      filter: mobile ? "drop-shadow(0 12px 20px rgba(0, 0, 0, 0.34))" : "drop-shadow(0 2px 4px #160f0c80)",
       willChange: "transform, opacity",
     });
 
@@ -65,7 +67,7 @@ export class HeadshotBanner {
     }
 
     this.phase = "hold";
-    this.phaseTimerS = HOLD_DURATION_S;
+    this.phaseTimerS = this.holdS;
     this.applyState(VISIBLE_OPACITY, HOLD_Y_PX, HOLD_SCALE);
   }
 
@@ -85,7 +87,7 @@ export class HeadshotBanner {
       );
       if (this.phaseTimerS <= 0) {
         this.phase = "hold";
-        this.phaseTimerS = HOLD_DURATION_S;
+        this.phaseTimerS = this.holdS;
         this.applyState(VISIBLE_OPACITY, HOLD_Y_PX, HOLD_SCALE);
       }
       return;
@@ -95,12 +97,12 @@ export class HeadshotBanner {
       this.applyState(VISIBLE_OPACITY, HOLD_Y_PX, HOLD_SCALE);
       if (this.phaseTimerS <= 0) {
         this.phase = "outro";
-        this.phaseTimerS = OUTRO_DURATION_S;
+        this.phaseTimerS = this.fadeS;
       }
       return;
     }
 
-    const progress = 1 - (this.phaseTimerS / OUTRO_DURATION_S);
+    const progress = 1 - (this.phaseTimerS / this.fadeS);
     const eased = easeInQuad(progress);
     this.applyState(
       lerp(VISIBLE_OPACITY, HIDDEN_OPACITY, eased),

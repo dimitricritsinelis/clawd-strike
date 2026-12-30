@@ -55,8 +55,13 @@ test("a late Agent record cannot replace the desktop champion after Back", async
   await page.route("**/api/high-score*", async route => {
     const id = new URL(route.request().url()).searchParams.get("profileId");
     requests.push(String(id));
-    if (id === agent.profileId) await gate;
+
     await route.fulfill({ json: { champion: id === agent.profileId ? agent : human } });
+  });
+  await page.route("**/api/agent", async route => {
+    requests.push("agent");
+    await gate;
+    await route.fulfill({ json: { top: [{ name: "Rook", score: 80495, tag: "12345678" }] } });
   });
   await page.goto("/?qa=1", { waitUntil: "domcontentloaded" });
   await expectRecord(page, "Desktop champion", "Viper", "2,480");
@@ -64,13 +69,13 @@ test("a late Agent record cannot replace the desktop champion after Back", async
   const back = page.locator("#lobby-back");
   try {
     await agentButton.click();
-    await expect.poll(() => requests).toEqual(["desktop-human", "desktop-agent"]);
+    await expect.poll(() => requests).toEqual(["desktop-human", "agent"]);
     await expect(page.locator("#lobby-record")).not.toContainText("Viper");
     await back.click();
     await expectRecord(page, "Desktop champion", "Viper", "2,480");
     const response = page.waitForResponse(res => {
       const url = new URL(res.url());
-      return url.pathname === "/api/high-score" && url.searchParams.get("profileId") === agent.profileId;
+      return url.pathname === "/api/agent";
     });
     release();
     await (await response).finished();
@@ -82,12 +87,12 @@ test("a late Agent record cannot replace the desktop champion after Back", async
   await expectRecord(page, "Desktop champion", "Viper", "2,480");
   await back.click();
   await agentButton.click();
-  await expectRecord(page, "Agent champion", "Atlas", "1,965");
+  await expectRecord(page, "Daily Agent leader", "Rook", "80,495");
   await page.getByTestId("play").click();
   await expect(page.locator("#player-name-input")).toBeVisible();
-  await expectRecord(page, "Agent champion", "Atlas", "1,965");
+  await expectRecord(page, "Practice archive", "Atlas", "1,965");
   await expectEntryAlignment(page);
-  expect(requests).toEqual(["desktop-human", "desktop-agent"]);
+  expect(requests).toEqual(["desktop-human", "agent", "agent", "desktop-agent"]);
 });
 
 test("a champion from an earlier tuning revision of the same scoring rules still sets the lobby target", async ({ page }) => {
@@ -112,6 +117,7 @@ test("an unclaimed board is distinct from an unavailable board and both leave me
     return id === "desktop-agent" ? route.abort() : route.fulfill({ json: { champion: null } });
   });
   await page.goto("/?qa=1", { waitUntil: "domcontentloaded" });
+  await page.route("**/api/agent", route => route.abort());
   const record = page.locator("#lobby-record");
   await expectRecord(page, "Desktop champion", "Unclaimed", "0");
   await expect(record.locator(".record-score")).toHaveText("0");

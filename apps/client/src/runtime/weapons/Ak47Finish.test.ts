@@ -50,6 +50,15 @@ test("the installed glove keeps its idle occlusion and shares atlas data across 
   assert.equal(rightPalm.map, palm.map);
   assert.equal(rightPalm.vertexColors, true);
   assert.equal(palm.vertexColors, false);
+  for (const name of ["Tailored_ripstop_sleeve", "L_GloveAndForearm", "Dorsal_reinforcement"]) {
+    const mesh = scene.getObjectByName(name);
+    assert.ok(mesh instanceof Mesh);
+    const fold = mesh.geometry.getAttribute("clothFold");
+    assert.ok(fold.normalized && fold.array instanceof Int8Array, "one signed byte per vertex");
+    assert.equal(fold.count, mesh.geometry.getAttribute("position").count);
+    const range = Array.from({ length: fold.count }, (_, i) => fold.getX(i));
+    assert.ok(Math.min(...range) < -.5 && Math.max(...range) > .5, name + " has ridges and valleys");
+  }
   const colors = right.geometry.getAttribute("color");
   const values = Array.from({ length: colors.count }, (_, i) => colors.getX(i));
   assert.ok(Math.min(...values) < .5 && Math.max(...values) > .9, "both contact and exposed cloth");

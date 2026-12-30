@@ -1,14 +1,17 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import { createSharedChampionDevPlugin } from "../../server/highScoreVitePlugin";
 import { coplanarPlans } from "./scripts/coplanarPlansPlugin";
 import { sceneDelivery } from "./scripts/sceneDeliveryPlugin";
 import { mobileFacadeTextures } from "./scripts/mobileFacadeTextures";
 
-export default defineConfig(({ command }) => ({
+export default defineConfig({
   // The build fingerprints the imported lobby loops. In development Vite
   // serves the same generated files directly at their public root.
-  resolve: {
-    alias: command === "serve" ? { "../../public/loading-screen/assets": "/loading-screen/assets" } : {},
+  define: {
+    __AGENT_SDK_HASH__: JSON.stringify(createHash("sha256")
+      .update(readFileSync(new URL("./public/agent.mjs", import.meta.url))).digest("hex")),
   },
   plugins: [createSharedChampionDevPlugin(), mobileFacadeTextures(), sceneDelivery(), coplanarPlans()],
   server: {
@@ -30,4 +33,4 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
-}));
+});

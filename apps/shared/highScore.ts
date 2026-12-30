@@ -21,8 +21,9 @@ export type SharedChampionScoreRuleset = typeof SHARED_CHAMPION_SCORE_RULESET | 
 const SHARED_CHAMPION_PROFILE_BOARD_KEY_VERSION = "profile-v2";
 /** Simultaneous enemies. Later waves refill empty slots. */
 export const SHARED_CHAMPION_WAVE_ENEMY_COUNT = 10;
-const OPENING_WAVE_SIZES = [10, 10, 12, 12] as const;
-const LATER_WAVE_SIZE = 14;
+const FIXED_WAVES = { opening: [], later: 10 } as const;
+const ORIGINAL_WAVES = { opening: [10, 10, 12, 12], later: 14 } as const;
+const HUMAN_WAVES = { opening: [...ORIGINAL_WAVES.opening, 14, 14, 14], later: 16 } as const;
 // Bloodlust reaches 1200 RPM after three kills. Keep the server ceiling
 // tied to the fastest legal profile, including the ramp.
 export const SHARED_CHAMPION_FIRE_INTERVAL_S = 60 / 1200;
@@ -253,27 +254,34 @@ export function computeAccuracyPercent(shotsHit: number, shotsFired: number): nu
 
 /** Total kills required to clear this 1-indexed wave, including reinforcements. */
 export function getWaveEnemyCount(wave: number): number {
-  return OPENING_WAVE_SIZES[Math.max(1, Math.floor(wave)) - 1] ?? LATER_WAVE_SIZE;
+  return HUMAN_WAVES.opening[Math.max(1, Math.floor(wave)) - 1] ?? HUMAN_WAVES.later;
 }
 
-function waveSizeForScore(wave: number, ruleset: SharedChampionScoreRuleset): number {
-  return ruleset === LEGACY_FIXED_WAVE_RULESET ? 10 : getWaveEnemyCount(wave);
+// Keep the v5 board and point formula. Only r19+ human runs add a third
+// reinforcement pair. Older tokens and audits keep their issued wave sizes.
+function scoreWaves(ruleset: SharedChampionScoreRuleset, identity: GameplayProfileIdentity | null) {
+  if (ruleset === LEGACY_FIXED_WAVE_RULESET) return FIXED_WAVES;
+  if (!identity) return HUMAN_WAVES;
+  if (identity.profileId === "desktop-agent") return ORIGINAL_WAVES;
+  const match = /^(desktop-human|mobile-human)-baseline-[a-f0-9]{12}-r([1-9]\d*)$/.exec(identity.tuningRevision);
+  return match?.[1] === identity.profileId && Number(match[2]) >= 19 ? HUMAN_WAVES : ORIGINAL_WAVES;
 }
 
 /** Bounded even for untrusted kill totals. The fixed-size tail needs no iteration. */
 export function getWavesCleared(
   kills: number,
   ruleset: SharedChampionScoreRuleset = SHARED_CHAMPION_SCORE_RULESET,
+  identity: GameplayProfileIdentity | null = null,
 ): number {
   let remaining = normalizeRunCount(kills);
-  if (ruleset === LEGACY_FIXED_WAVE_RULESET) return Math.floor(remaining / 10);
+  const waves = scoreWaves(ruleset, identity);
   let cleared = 0;
-  for (const size of OPENING_WAVE_SIZES) {
+  for (const size of waves.opening) {
     if (remaining < size) return cleared;
     remaining -= size;
     cleared++;
   }
-  return cleared + Math.floor(remaining / LATER_WAVE_SIZE);
+  return cleared + Math.floor(remaining / waves.later);
 }
 
 /** Base kill value for a 1-indexed wave number. */
@@ -281,17 +289,19 @@ export function getWaveKillValue(wave: number): number {
   return SHARED_CHAMPION_KILL_SCORE + (Math.max(1, wave) - 1) * SHARED_CHAMPION_WAVE_SCORE_INCREMENT;
 }
 
-/** Human waves and continuous Agent kill brackets use the same point schedule. */
+/** Each kill is worth its wave's points, doubled for a headshot. */
 export function calculateSharedChampionScore(
   kills: number,
   headshotsPerWave: readonly number[],
   ruleset: SharedChampionScoreRuleset = SHARED_CHAMPION_SCORE_RULESET,
+  identity: GameplayProfileIdentity | null = null,
 ): number {
+  const waves = scoreWaves(ruleset, identity);
   let remaining = normalizeRunCount(kills);
   let score = 0;
   for (let w = 1; remaining > 0; w++) {
     if (w > MAX_HEADSHOTS_PER_WAVE_ENTRIES) throw new RangeError("Too many waves to score");
-    const killsInWave = Math.min(remaining, waveSizeForScore(w, ruleset));
+    const killsInWave = Math.min(remaining, waves.opening[w - 1] ?? waves.later);
     remaining -= killsInWave;
     const hsInWave = normalizeRunCount(headshotsPerWave[w - 1] ?? 0);
     const kv = getWaveKillValue(w);
@@ -573,7 +583,7 @@ export function validateSharedChampionRunSummary(
 
   // ── Per-wave headshot validation ──────────────────────────────────────────
   const expectedWaveCount = summary.kills > 0
-    ? getWavesCleared(summary.kills - 1, ruleset) + 1
+    ? getWavesCleared(summary.kills - 1, ruleset, identity) + 1
     : 0;
 
   if (expectedWaveCount > MAX_HEADSHOTS_PER_WAVE_ENTRIES || summary.headshotsPerWave.length !== expectedWaveCount) {
@@ -590,9 +600,10 @@ export function validateSharedChampionRunSummary(
   let headshotsPerWaveSum = 0;
   let minimumKillingShots = 0;
   let remaining = summary.kills;
+  const waves = scoreWaves(ruleset, identity);
   for (let w = 0; w < summary.headshotsPerWave.length; w++) {
     const hsInWave = summary.headshotsPerWave[w]!;
-    const killsInWave = Math.min(remaining, waveSizeForScore(w + 1, ruleset));
+    const killsInWave = Math.min(remaining, waves.opening[w] ?? waves.later);
     remaining -= killsInWave;
     if (!Number.isSafeInteger(hsInWave) || hsInWave < 0 || hsInWave > killsInWave) {
       return {
@@ -622,7 +633,7 @@ export function validateSharedChampionRunSummary(
   }
 
   // ── Score computation using wave-scaled formula ───────────────────────────
-  const computedScore = calculateSharedChampionScore(summary.kills, summary.headshotsPerWave, ruleset);
+  const computedScore = calculateSharedChampionScore(summary.kills, summary.headshotsPerWave, ruleset, identity);
   const expectedAccuracy = computeAccuracyPercent(summary.shotsHit, summary.shotsFired);
   const reportedScore = normalizeScore(summary.finalScore);
 

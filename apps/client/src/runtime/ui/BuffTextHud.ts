@@ -25,6 +25,10 @@ export function shieldLabel(remaining: number, capacity: number): string {
   return `${displayAmount(remaining)} / ${capacity} shield`;
 }
 
+export function berserkerOrbLabel(kills: number, goal: number): string {
+  return kills >= goal ? "Orb earned" : `Orb ${kills}/${goal}`;
+}
+
 function createEntry(type: BuffType, effect: string) {
   const definition = BUFF_DEFINITIONS[type];
   const caption: PublicBuffCaption = { name: definition.name };
@@ -202,8 +206,7 @@ export class BuffTextHud {
         } else if (type === "unlimited_ammo" && state.steady > 0) {
           detail = state.steady >= 1 ? "No spread or recoil" : `Steady aim · ${Math.floor(100 * state.steady)}%`;
         } else if (type === "berserker") {
-          const progress = state.berserkerKills >= tuning.berserkerBonusKills
-            ? "Orb earned" : `Orb ${state.berserkerKills}/${tuning.berserkerBonusKills}`;
+          const progress = berserkerOrbLabel(state.berserkerKills, tuning.berserkerBonusKills);
           detail = `${tuning.fixedBerserker ? "Other buffs " : ""}+${tuning.killExtensionS}s/kill · ${progress}`;
         }
       }

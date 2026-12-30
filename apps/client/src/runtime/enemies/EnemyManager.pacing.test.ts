@@ -44,11 +44,11 @@ function advance(manager: EnemyManager, seconds: number, pos = start) {
   return manager.getDebugSnapshot();
 }
 
-test("reinforcements enter after kills three and six, with ten pooled slots and one callback per life", () => {
+test("reinforcements enter after kills three, six and nine, with ten pooled slots and one callback per life", () => {
   const manager = wave();
   const pool = [...manager["visuals"]];
   const prepared = manager["preparedSpawns"];
-  for (const total of [10, 10, 12, 12, 14, 14]) {
+  for (const total of [10, 10, 12, 12, 14, 14, 14, 16, 16]) {
     const names: string[] = [], indices: number[] = [];
     manager.setKillCallback((name, _headshot, _pos, index) => { names.push(name); indices.push(index); });
     assert.equal(manager.getDebugSnapshot().aliveCount, 10);
@@ -145,21 +145,26 @@ test("a Bullet Time wipe releases both pairs immediately, hidden, separated and 
   assert.equal(manager.allDead(), true);
 });
 
-test("all four reserves can enter safely from every Bazaar room after a wipe", () => {
+test("all three pairs can enter safely from every Bazaar room after a late-wave wipe", () => {
   const manager = wave();
   const graph = manager["tacticalGraph"]!;
-  while (manager.getWaveNumber() < 4) manager.spawn(world, { mode: "respawn", playerPos: start });
+  while (manager.getWaveNumber() < 7) manager.spawn(world, { mode: "respawn", playerPos: start });
   for (const [room, id] of graph.zoneCenterNodeIds) {
     const player = graph.nodeById.get(id)!;
     manager.spawn(world, { mode: "respawn", playerPos: player });
     manager.eliminateAllForDebug();
     manager.update(1/60, player, 100, world);
     const { enemies } = manager.getDebugSnapshot();
-    assert.equal(enemies.length, 4, room);
+    assert.equal(enemies.length, 6, room);
+    assert.equal(new Set(enemies.map(bot => bot.name)).size, 6);
+    assert.equal(manager["closingWave"], false);
     for (const { position, spawnValidation } of enemies) {
       assert.ok(spawnValidation?.valid && spawnValidation.actualZoneId !== room, room);
       assert.ok(Math.hypot(position.x - player.x, position.z - player.z) >= 18, room);
       assert.equal(hasLineOfSight(player, PLAYER_EYE_HEIGHT_M, position, 1.6, world, [], createLineOfSightScratch()), false, room);
+      for (const { position: other } of enemies) {
+        if (position !== other) assert.ok(Math.hypot(position.x - other.x, position.z - other.z) >= 4, room);
+      }
     }
   }
 });
@@ -203,6 +208,76 @@ test("the same raider's name becomes brighter as it moves out of cover", () => {
   assert.ok(behind > 0 && behind < 1);
   assert.equal(opacity(28, 21), 1);
   assert.equal(opacity(40, 26), behind);
+});
+
+test("nearby footsteps and shots are discrete and rate limited even with no sound device", () => {
+  const manager = new EnemyManager(new Scene(), DESKTOP_AGENT_GAMEPLAY_TUNING);
+  manager.setTacticalContext(map, anchors);
+  const player = { x: 28, y: 0, z: 16 };
+  manager.setAgentSeed(1);
+  manager.spawn(world, { mode: "initial", playerPos: start, playerSpawnId: "A" });
+  const cues: string[] = [];
+  manager.onEnemySound = (kind, bearing) => {
+    assert.ok(Number.isFinite(bearing));
+    cues.push(kind);
+  };
+  const mover = manager["controllers"][0]!;
+  for (const controller of manager["controllers"]) {
+    controller.step = noop;
+    controller.isFiring = () => false;
+  }
+  for (const visual of manager["visuals"]) visual.consumeFootstep = () => false;
+  manager["visuals"][0]!.consumeFootstep = () => true;
+  mover.reset(40, 26, 3); // Within range, beyond a solid wall.
+  advance(manager, .2, player);
+  assert.deepEqual(cues, []);
+  mover.reset(28, 21, 3);
+  advance(manager, .25, player);
+  assert.deepEqual(cues, ["footstep"]);
+  mover.isFiring = () => true;
+  advance(manager, .2, player);
+  assert.deepEqual(cues, ["footstep", "gunshot"]);
+  mover.isFiring = () => false;
+  manager["visuals"][0]!.consumeFootstep = () => false;
+  advance(manager, 1, player);
+  assert.deepEqual(cues, ["footstep", "gunshot"]);
+});
+
+test("ranked agent names and radio markers require both public sight and current cover clearance", () => {
+  const manager = new EnemyManager(new Scene(), DESKTOP_AGENT_GAMEPLAY_TUNING);
+  manager.setTacticalContext(map, anchors);
+  manager.spawn(world, { mode: "initial", playerPos: start, playerSpawnId: "A" });
+  const camera = new PerspectiveCamera(70, 16 / 9, .1, 100);
+  camera.position.set(28, 1.6, 16);
+  const enemy = manager["controllers"][0]!;
+  const visual = manager["visuals"][0]!;
+  for (const other of manager["controllers"].slice(1)) manager.applyDamageToEnemy(other.id, 100);
+  const move = (x: number, z: number) => {
+    enemy.reset(x, z, 3);
+    visual.update(x, 0, z, 0, true);
+    camera.lookAt(x, 1.6, z);
+  };
+  const shown = () => {
+    manager.layoutNameplates(camera, 630);
+    return visual.nameSprite.visible;
+  };
+  move(40, 26);
+  assert.equal(shown(), true, "unranked practice keeps its dim marker");
+  manager.setAgentSeed(0);
+  move(28, 21);
+  manager["assaultCall"] = { caller: enemy, endS: 1, zoneId: "FOUNTAIN_COURT" };
+  assert.equal(shown(), false, "no marker until a public sighting");
+  assert.equal(manager.getVisibleTargets(camera, true)[0]?.callingBackup, true);
+  assert.equal(shown(), true);
+  move(40, 26);
+  assert.equal(shown(), false, "new cover hides the marker between observations");
+  assert.deepEqual(manager.getVisibleTargets(camera, true), []);
+  move(28, 21);
+  assert.equal(shown(), false, "old sight is discarded");
+  assert.equal(manager.getVisibleTargets(camera, true).length, 1);
+  assert.equal(shown(), true);
+  manager.setAgentSeed(1);
+  assert.equal(shown(), false, "a new run never inherits the previous sight");
 });
 
 test("the west arch gives the reachable raider the name even behind a nearer covered raider", () => {
@@ -411,6 +486,52 @@ test("only the final three start an immediate sweep and the next wave resets it"
   assert.equal(next.searchPhase, "caution");
   assert.equal(next.squadTasks.length, 0);
   assert.equal(next.aliveCount, 10);
+});
+
+test("the last three finish searching a reported room without tracking a silent escape", () => {
+  function afterGunshot(hidden: typeof start) {
+    const manager = wave();
+    const [listener, north, east, ...others] = manager["controllers"];
+    for (const bot of others) bot.applyDamage(100);
+    for (const bot of manager["controllers"]) bot.canSeeTarget = () => false;
+    listener!.reset(28, 24, 1);
+    north!.reset(28, 85, 2);
+    east!.reset(47, 71, 3);
+    advance(manager, 1/30);
+    const shot = { x: 27.41, y: 0, z: 8.17 };
+    manager.reportPlayerGunshot(shot);
+    const reportedAt = manager.getWaveElapsedS();
+    const beforeRadio = advance(manager, .2, hidden);
+    assert.ok(beforeRadio.enemies.slice(1).every(e => e.targetNodeId !== "zone:SPAWN_A_COURTYARD"));
+    const searching = advance(manager, 8.2, hidden);
+    assert.equal(searching.lastHeardPlayer, null);
+    assert.equal(searching.lastSeenPlayer, null);
+    const tasks = searching.squadTasks.filter(t => t.reason === "last fight");
+    assert.deepEqual(tasks.map(t => t.enemyId).sort(), [north!.id, east!.id].sort());
+    assert.ok(tasks.every(t => t.zoneId === "SPAWN_A_COURTYARD" && t.untilS === reportedAt + 15));
+    // The listener already reached the room and continued the normal sweep.
+    assert.ok(searching.enemies.every(e => !e.directSight && e.mag === 30));
+    assert.ok(searching.enemies.slice(1).every(e => e.targetNodeId === "zone:SPAWN_A_COURTYARD"
+      && e.focusPoint?.z === e.movePoint?.z && e.focusPoint?.z !== shot.z));
+    const expired = advance(manager, 7, hidden);
+    assert.ok(expired.squadTasks.every(t => t.reason !== "last fight"));
+    return searching.enemies.map(e => [e.targetNodeId, e.movePoint, e.focusPoint]);
+  }
+  assert.deepEqual(afterGunshot({ x: -5, y: 0, z: 63 }), afterGunshot({ x: 66, y: 0, z: 47 }));
+});
+
+test("a local footstep never gives the closing squad a longer combat search", () => {
+  const manager = wave();
+  const [listener, ...others] = manager["controllers"];
+  for (const bot of others.slice(2)) bot.applyDamage(100);
+  for (const bot of manager["controllers"]) bot.canSeeTarget = () => false;
+  listener!.reset(28, 24, 1);
+  advance(manager, .1);
+  manager.reportPlayerFootstep(start, 6);
+  assert.equal(advance(manager, .2).lastHeardPlayer?.source, "footstep");
+  const expired = advance(manager, 3.2);
+  assert.equal(expired.lastHeardPlayer, null);
+  assert.ok(expired.squadTasks.every(t => t.reason !== "last fight"));
 });
 
 test("unheard reports leave no clue, steps stay local, and a gunshot takes time to relay", () => {
@@ -689,6 +810,16 @@ test("assault stages hidden attackers at both starts, engages immediately and es
     assert.equal(manager.getDebugSnapshot().tier, 2);
     assert.equal(manager.getWaveCountdownS(), null);
   }
+});
+
+test("an Assault squad down to three with recent gunfire never enters the human wave search", () => {
+  const { manager, player } = assault();
+  advance(manager, 3.4);
+  for (const bot of manager["controllers"].slice(3)) bot.applyDamage(100);
+  manager.reportPlayerGunshot(player);
+  advance(manager, 1/30);
+  assert.equal(manager["closingWave"], false);
+  assert.ok([...manager["directiveMemoryByEnemyId"].values()].every(plan => !plan.finishSearch));
 });
 
 test("a surviving witness coordinates a concealed pair via distinct entrances to the reported room", () => {

@@ -6,8 +6,6 @@ import {
 import type { MutableAabb } from "./Aabb";
 
 const BROADPHASE_CELL_SIZE_M = 4;
-const CELL_KEY_OFFSET = 1 << 15;
-const CELL_KEY_STRIDE = 1 << 16;
 
 export type WorldColliderKind = "wall" | "floor_slab" | "prop" | "traversal_surface";
 
@@ -55,16 +53,16 @@ function toCellCoord(value: number): number {
   return Math.floor(value / BROADPHASE_CELL_SIZE_M);
 }
 
-function toCellKey(cellX: number, cellZ: number): number {
-  return (cellX + CELL_KEY_OFFSET) * CELL_KEY_STRIDE + (cellZ + CELL_KEY_OFFSET);
-}
-
 export class WorldColliders {
   readonly colliders: readonly WorldColliderEntry[];
   readonly playableBounds: PlayableBounds;
   readonly traversalSurfaces: TraversalSurfaceResolver;
   readonly hasTraversalSurfaces: boolean;
-  private readonly broadphaseBuckets: ReadonlyMap<number, readonly number[]>;
+  private readonly buckets: (number[] | undefined)[] = [];
+  private readonly firstX: number;
+  private readonly firstZ: number;
+  private readonly width: number;
+  private readonly height: number;
   private readonly broadphaseVisited: Uint32Array;
   private broadphaseStamp = 1;
 
@@ -74,7 +72,22 @@ export class WorldColliders {
     traversalSurfaces: readonly TraversalSurfaceLike[] = [],
   ) {
     this.colliders = colliders.map(toEntry);
-    this.broadphaseBuckets = this.buildBroadphaseBuckets(this.colliders);
+    // The installed world has a small fixed footprint. Offset cells from the
+    // lowest occupied corner and keep holes empty, including on sparse maps.
+    const first = this.colliders[0];
+    let minX = first?.minX ?? 0, maxX = first?.maxX ?? 0;
+    let minZ = first?.minZ ?? 0, maxZ = first?.maxZ ?? 0;
+    for (const c of this.colliders) {
+      minX = Math.min(minX, c.minX);
+      minZ = Math.min(minZ, c.minZ);
+      maxX = Math.max(maxX, c.maxX);
+      maxZ = Math.max(maxZ, c.maxZ);
+    }
+    this.firstX = toCellCoord(minX);
+    this.firstZ = toCellCoord(minZ);
+    this.width = toCellCoord(maxX) - this.firstX + 1;
+    this.height = toCellCoord(maxZ) - this.firstZ + 1;
+    this.buildBroadphaseBuckets();
     this.broadphaseVisited = new Uint32Array(this.colliders.length);
     this.playableBounds = {
       minX: playableBoundary.x,
@@ -87,14 +100,25 @@ export class WorldColliders {
   }
 
   queryCandidates(aabb: MutableAabb, out: WorldColliderEntry[]): number {
-    out.length = 0;
-    if (this.colliders.length === 0) return 0;
+    let count = 0;
+    if (this.colliders.length <= 16 || !this.buckets.length) {
+      for (const collider of this.colliders) out[count++] = collider;
+      out.length = count;
+      return count;
+    }
 
-    if (this.colliders.length <= 16 || this.broadphaseBuckets.size === 0) {
-      for (const collider of this.colliders) {
-        out.push(collider);
-      }
-      return out.length;
+    // Long rays frequently extend beyond Bazaar. Clip only the grid lookup,
+    // never the actual ray. Retain row-major order for equal-distance hits.
+    const minX = Math.max(0, toCellCoord(aabb.minX) - this.firstX);
+    const maxX = Math.min(this.width - 1, toCellCoord(aabb.maxX) - this.firstX);
+    const minZ = Math.max(0, toCellCoord(aabb.minZ) - this.firstZ);
+    const maxZ = Math.min(this.height - 1, toCellCoord(aabb.maxZ) - this.firstZ);
+    if (minX === maxX && minZ === maxZ) {
+      // Most body checks fit in one cell, where each collider occurs once.
+      const bucket = this.buckets[minZ * this.width + minX];
+      if (bucket) for (const index of bucket) out[count++] = this.colliders[index]!;
+      out.length = count;
+      return count;
     }
 
     if (this.broadphaseStamp === 0xffffffff) {
@@ -104,52 +128,34 @@ export class WorldColliders {
     const stamp = this.broadphaseStamp;
     this.broadphaseStamp += 1;
 
-    const minCellX = toCellCoord(aabb.minX);
-    const maxCellX = toCellCoord(aabb.maxX);
-    const minCellZ = toCellCoord(aabb.minZ);
-    const maxCellZ = toCellCoord(aabb.maxZ);
-
-    for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ += 1) {
-      for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
-        const bucket = this.broadphaseBuckets.get(toCellKey(cellX, cellZ));
+    for (let z = minZ; z <= maxZ; z++) {
+      const row = z * this.width;
+      for (let x = minX; x <= maxX; x++) {
+        const bucket = this.buckets[row + x];
         if (!bucket) continue;
-
-        for (const colliderIndex of bucket) {
-          if (this.broadphaseVisited[colliderIndex] === stamp) {
-            continue;
-          }
-          this.broadphaseVisited[colliderIndex] = stamp;
-          out.push(this.colliders[colliderIndex]!);
+        for (const index of bucket) {
+          if (this.broadphaseVisited[index] === stamp) continue;
+          this.broadphaseVisited[index] = stamp;
+          out[count++] = this.colliders[index]!;
         }
       }
     }
-
-    return out.length;
+    out.length = count;
+    return count;
   }
 
-  private buildBroadphaseBuckets(colliders: readonly WorldColliderEntry[]): Map<number, number[]> {
-    const buckets = new Map<number, number[]>();
-
-    for (let index = 0; index < colliders.length; index += 1) {
-      const collider = colliders[index]!;
-      const minCellX = toCellCoord(collider.minX);
-      const maxCellX = toCellCoord(collider.maxX);
-      const minCellZ = toCellCoord(collider.minZ);
-      const maxCellZ = toCellCoord(collider.maxZ);
-
-      for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ += 1) {
-        for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
-          const key = toCellKey(cellX, cellZ);
-          const bucket = buckets.get(key);
-          if (bucket) {
-            bucket.push(index);
-          } else {
-            buckets.set(key, [index]);
-          }
+  private buildBroadphaseBuckets(): void {
+    for (let index = 0; index < this.colliders.length; index++) {
+      const c = this.colliders[index]!;
+      const minX = toCellCoord(c.minX) - this.firstX;
+      const maxX = toCellCoord(c.maxX) - this.firstX;
+      const minZ = toCellCoord(c.minZ) - this.firstZ;
+      const maxZ = toCellCoord(c.maxZ) - this.firstZ;
+      for (let z = minZ; z <= maxZ; z++) {
+        for (let x = minX; x <= maxX; x++) {
+          (this.buckets[z * this.width + x] ??= []).push(index);
         }
       }
     }
-
-    return buckets;
   }
 }

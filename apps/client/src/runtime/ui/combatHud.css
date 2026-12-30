@@ -135,6 +135,12 @@
 }
 .hud-crosshair.precise > span { transform: translateX(5px); }
 
+/* Keep the aiming dot visible during a spray. Only the outer ends of
+   the diagonals confirm the hit, even against bright plaster. */
+#runtime-root:not(:has(.hud-touch)) .hud-hit-arm {
+  mask-image: linear-gradient(to right, #000 25%, transparent 26% 74%, #000 75%);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .hud-crosshair > span { transition: transform 65ms ease-out; }
 }
@@ -357,6 +363,12 @@
   background: currentColor;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 40'%3E%3Cpath fill-rule='evenodd' transform='translate(128) scale(-1 1)' d='M1 15h6l4-10h2l1 10h6v-5h26v-2h7v3h9V9h15l7 5h14l24 2 4 1v16l-7-1-22-10-12-1-4 4 3 11h-8l-5-13h-6l-2 4H53v-4h-2c0 7-5 13-10 16l-8-4c5-3 9-7 9-13h-9l-4-4H1zm54 7v3h6l2-3z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
+.hud-elimination[data-weapon="m4"]::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 40'%3E%3Cpath fill-rule='evenodd' d='M2 13h2l1 2h5v-1h17v2h7v-6h7V6h10v4h19v2h21l4-8h3v10h18v-1h10v6h-10v-1H98v4H72l3 13-10 2-3-14h-9l-4 5h-6l-3 8h-7l5-14h-9v-2h-7L8 31H3zm42 10-1 3h5l2-3zM10 21v4l6-4z'/%3E%3C/svg%3E");
+}
+.hud-elimination[data-weapon="smg"]::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 40'%3E%3Cpath fill-rule='evenodd' d='M14 11h4v3h19v-3h9V6h9v5h34l2-6h5l1 8h7v-1h11v8h-11v-1h-7v4H83v3h-8v-3h-6l1 16h-9l-1-15h-2l-3 5h-7l-2 7h-9l5-14h-5v-3H18v9h-4zm35 12-1 4h6l2-4z'/%3E%3C/svg%3E");
+}
 .hud-elimination.precision::before {
   color: var(--hud-gold);
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='11.2' fill='none' stroke='black' stroke-width='3.2'/%3E%3Cpath d='M16 0v9m0 14v9M0 16h9m14 0h9' stroke='black' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3.7'/%3E%3C/svg%3E");
@@ -504,6 +516,9 @@
   top: calc(var(--notice-top) + 2.55 * var(--notice-size));
   width: min(200px, 18vh, 31vw);
 }
+#runtime-root .combat-hud.hud-headshot:not(.hud-touch) {
+  width: min(156px, 16vh, 25vw);
+}
 @media (prefers-reduced-motion: no-preference) {
   .hud-headshot { transition: top .14s ease-out, width .14s ease-out; }
 }
@@ -560,6 +575,9 @@
   width: min(11vw, 15vh);
   height: min(100%, 130vw);
   will-change: opacity;
+}
+#runtime-root:not(:has(.hud-touch)) .hud-buff-veins > div {
+  width: min(8vw, 11vh);
 }
 .hud-buff-edges canvas {
   position: absolute;
@@ -636,4 +654,53 @@
   height: 3px;
   background: #ffdf6b;
   transform-origin: left;
+}
+
+/* The first countdown and instant retries share a short pairing caption. */
+.hud-pairing {
+  top: calc(var(--hud-top) + var(--hud-time-size) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: clamp(13px, 1.45vw, 20px);
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: pre;
+}
+.hud-pairing strong { color: var(--hud-gold); }
+
+.agent-tools { display: flex; align-items: center; gap: 6px; }
+.agent-tools .agent-end { color: #ffddc6; }
+.agent-result {
+  margin: 0 auto 1.2em;
+  color: #ffe0a2;
+  text-align: center;
+  font-size: .95em;
+  font-weight: 650;
+}
+.agent-plan {
+  max-width: 40%;
+  border: 1px solid #c2995d;
+  padding: .7em;
+  background: #112528;
+  color: #ffedc9;
+  font: inherit;
+}
+.arena-finish:has(.agent-result) .arena-continue { flex-wrap: wrap; row-gap: .5em; }
+
+.agent-result strong { font-size: 1.1em; }
+.agent-result > div { margin: .32em 0; color: #f6ebd6; font-weight: 550; white-space: pre-wrap; }
+.agent-result button {
+  background: none;
+  border: 0;
+  border-bottom: 1px solid currentColor;
+  color: #9deaca;
+  font: inherit;
+  cursor: pointer;
+  padding: .25em;
+}
+.agent-result input { width: 90%; }
+@media (max-height: 570px) {
+  .arena-finish:has(.agent-result) .arena-final { margin-top: .62em; padding-top: .5em; }
+  .arena-finish:has(.agent-result) .arena-results { margin: .65em 0; }
+  .agent-result { margin-bottom: .5em; font-size: .84em; }
 }

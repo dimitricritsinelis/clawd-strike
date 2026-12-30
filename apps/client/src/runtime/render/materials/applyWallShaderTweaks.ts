@@ -76,6 +76,9 @@ uniform vec2 uWallUvOffset;`,
   wallWp = modelMatrix * wallWp;
   vWallWorldPos = wallWp.xyz;
 }
+#ifdef CLOTH_REST_UV
+vec2 wallProjectedUv = uv / max(uWallTileSizeM, 0.001) + uWallUvOffset;
+#else
 // transformedNormal has already passed through Three's normal-matrix path.
 // Crucially, that path applies the inverse-scale correction required for
 // non-uniform BatchedMesh and InstancedMesh transforms. Re-applying the forward
@@ -94,6 +97,7 @@ if (wallNormalY >= wallNormalX && wallNormalY >= wallNormalZ) {
   float wallProjectedU = wallNormalX > wallNormalZ ? vWallWorldPos.z : vWallWorldPos.x;
   wallProjectedUv = vec2(wallProjectedU, vWallWorldPos.y) / max(uWallTileSizeM, 0.001) + uWallUvOffset;
 }
+#endif
 #if defined( USE_UV ) || defined( USE_ANISOTROPY )
 vUv = wallProjectedUv;
 #endif

@@ -13,7 +13,7 @@ test("buff effect text matches the shared gameplay baseline", () => {
   const copy = createBuffDisplayCopy(DESKTOP_HUMAN_GAMEPLAY_TUNING);
 
   assert.deepEqual(copy.compactEffects, {
-    speed_boost: "+20% speed · 2× on kill",
+    speed_boost: "+20% speed · 1.4× on kill",
     rapid_fire: "900–1200 RPM · +100/kill",
     unlimited_ammo: "Infinite ammo · Steady aim",
     health_boost: "30 shield",
@@ -27,7 +27,7 @@ test("buff effect text matches the shared gameplay baseline", () => {
     berserker: "Other buffs +2s/kill · Orb at 3",
   });
   assert.deepEqual(copy.detailedEffects, {
-    speed_boost: "+20% speed. Running keeps your aim steady. Kills grant 2× base speed for 1.5s",
+    speed_boost: "+20% speed. Running keeps your aim steady. Kills grant 1.4× base speed for 1.5s",
     rapid_fire: "900 RPM, +100 per kill up to 1200. Less recoil and +35% reload speed",
     unlimited_ammo: "Infinite ammo. Fire continuously for 0.5s to remove spread and recoil",
     health_boost: "Absorb 30 damage before losing HP. Pick up Iron Skin again to refill",
@@ -38,23 +38,31 @@ test("buff effect text matches the shared gameplay baseline", () => {
     explosive_rounds: "Impacts deal 40 damage to other exposed enemies within 4 m",
     bullet_time: "Enemies move and fire at 25% speed. Their bullets travel at 10 m/s",
     aimbot: "Tracks the visible head closest to your crosshair. Release fire after each locked shot",
-    berserker: "Each kill adds 2s to other timers, up to 12s. Berserker cannot refresh. Auto-collect one bonus orb at 3 kills",
+    berserker: "Each kill adds 2s to other timers, up to 15s. Berserker cannot refresh. Auto-collect one bonus orb at 3 kills",
   });
-  assert.equal(copy.standardDurationLabel, "12s");
+  assert.equal(copy.standardDurationLabel, "15s");
   assert.deepEqual(copy.durationLabels, {
-    speed_boost: "12s",
-    rapid_fire: "12s",
-    unlimited_ammo: "12s",
+    speed_boost: "15s",
+    rapid_fire: "15s",
+    unlimited_ammo: "15s",
     health_boost: "Until depleted",
-    vampire: "12s",
-    one_tap: "12s",
-    god_mode: "12s",
-    chain_lightning: "12s",
-    explosive_rounds: "12s",
-    bullet_time: "12s",
-    aimbot: "12s",
-    berserker: "12s",
+    vampire: "15s",
+    one_tap: "15s",
+    god_mode: "15s",
+    chain_lightning: "15s",
+    explosive_rounds: "15s",
+    bullet_time: "15s",
+    aimbot: "15s",
+    berserker: "15s",
   });
+});
+
+test("Bloodlust guide and picker show the selected weapon's starting rate and step", () => {
+  for (const [weapon, base, step] of [["m4", 975, 75], ["smg", 1050, 50], ["ak47", 900, 100]] as const) {
+    const copy = createBuffDisplayCopy(DESKTOP_HUMAN_GAMEPLAY_TUNING, weapon);
+    assert.equal(copy.compactEffects.rapid_fire, `${base}–1200 RPM · +${step}/kill`);
+    assert.equal(copy.detailedEffects.rapid_fire, `${base} RPM, +${step} per kill up to 1200. Less recoil and +35% reload speed`);
+  }
 });
 
 test("buff copy follows a future profile tuning instead of retaining baseline numbers", () => {
@@ -80,7 +88,7 @@ test("buff copy follows a future profile tuning instead of retaining baseline nu
   };
   const copy = createBuffDisplayCopy(divergentTuning);
 
-  assert.equal(copy.compactEffects.speed_boost, "+10% speed · 2× on kill");
+  assert.equal(copy.compactEffects.speed_boost, "+10% speed · 1.4× on kill");
   assert.equal(copy.compactEffects.rapid_fire, "667–1200 RPM · +100/kill");
   assert.equal(copy.compactEffects.unlimited_ammo, "Standard ammo");
   assert.equal(copy.compactEffects.health_boost, "25 shield");

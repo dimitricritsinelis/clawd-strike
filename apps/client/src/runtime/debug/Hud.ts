@@ -46,7 +46,7 @@ export class Hud {
     this.root.style.whiteSpace = "pre";
     this.root.style.pointerEvents = "none";
     this.root.style.zIndex = "12";
-    mountEl.append(this.root);
+    mountEl.appendChild(this.root);
   }
 
   update(snapshot: HudSnapshot): void {

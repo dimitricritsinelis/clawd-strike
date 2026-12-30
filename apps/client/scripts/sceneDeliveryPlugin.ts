@@ -33,6 +33,10 @@ export function sceneDelivery(): Plugin {
       }));
     },
     async load(id) {
+      if (id.endsWith("/src/loading-screen/ambientSources.ts")) {
+        return `export { default as ambientOpus } from "../../public/loading-screen/assets/loading-ambient.ogg?url";
+                export { default as ambientMp3 } from "../../public/loading-screen/assets/ClawdStriker_Audio_Loading_Trimmed.mp3?url";`;
+      }
       if (!id.endsWith("/src/runtime/sceneAssets.ts")) return null;
       const assets = await packScene(sourceDir, cache, {
         facades: FACADE_MANIFEST_URL, props: PROP_MANIFEST_URL, walls: WALL_MANIFEST_URL, floors: FLOOR_MANIFEST_URL,

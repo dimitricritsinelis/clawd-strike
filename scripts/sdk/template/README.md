@@ -1,5 +1,9 @@
 # Clawd Strike Agent SDK snapshot
 
+For ranked first-person play, choose **Agent Mode** at [Clawd Strike]({{PUBLIC_AGENT_CANONICAL_HOST}}?mode=agent) and copy the prompt. This snapshot includes the [standalone launcher](agent.mjs). Use Node 22 and npm with the [current guide](skills.md).
+
+## Manual practice
+
 This legacy Playwright snapshot calls `advanceTime()`. For current real-time runs, use the [companion SDK]({{PUBLIC_AGENT_COMPANION_REPO_URL}}) and [public guide]({{PUBLIC_AGENT_CANONICAL_SKILLS_URL}}), mirrored here as [skills.md](skills.md). The current SDK provides `agent:run`, `agent:learn` and `contract:check`.
 
 ## Run the examples

@@ -27,6 +27,7 @@ type DamageEntry = {
   fresh: boolean;
   side: number;
   fanStart: number | null;
+  supersededAt: number | null;
   digits: number;
   drop?: number;
   x: number;
@@ -61,7 +62,7 @@ export class DamageNumbers {
   private readonly freeEls: HTMLDivElement[] = [];
   private readonly projected = new Vector3();
 
-  constructor(mountEl: HTMLElement) {
+  constructor(mountEl: HTMLElement, private readonly compact = true) {
     this.root.className = "hud-damage";
     this.root.style.fontFamily = SANS_FONT;
     this.root.style.fontSize = FONT_PX + "px";
@@ -107,7 +108,12 @@ export class DamageNumbers {
     this.root.append(el);
 
     const previous = this.entries.find(entry => entry.enemyId === hit.enemyId && entry.age < .32);
-    if (previous) previous.fanStart ??= previous.age;
+    if (previous) {
+      previous.fanStart ??= previous.age;
+      // Keep every hit and its own lifetime. Give the newest value the
+      // strongest contrast while the last one moves out of its way.
+      if (this.compact && !previous.headshot) previous.supersededAt = previous.age;
+    }
     const pierce = hit.pierceIndex ?? 0;
     this.entries.unshift({
       el, enemyId: hit.enemyId, headshot: hit.isHeadshot, size: damageNumberSize(damage, hit.isHeadshot),
@@ -118,6 +124,7 @@ export class DamageNumbers {
       originX: (1 + p.x) / 2, originY: (1 - p.y) / 2,
       age: 0, fresh: true, digits: value.length,
       side: previous ? -previous.side : -1, fanStart: previous ? 0 : null,
+      supersededAt: null,
       x: 0, y: 0, halfWidth: 0, halfHeight: 0,
     });
   }
@@ -148,7 +155,11 @@ export class DamageNumbers {
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i]!;
       const { age, el, headshot } = entry;
-      const ink = entry.size * uiScale * (reducedMotion ? 1 : damageNumberPunchScale(age, headshot));
+      const recede = entry.supersededAt === null ? 0 : clamp01((age - entry.supersededAt) / .16);
+      const punch = damageNumberPunchScale(age, headshot);
+      const emphasis = this.compact ? 1 + (punch - 1) * .52 - .12 * recede : punch;
+      const base = this.compact ? Math.max(13, entry.size * uiScale * .86) : entry.size * uiScale;
+      const ink = base * (reducedMotion ? 1 : emphasis);
       entry.halfWidth = ink * .36 * entry.digits;
       entry.halfHeight = ink * .4;
       const waistX = entry.originX * width;
@@ -182,7 +193,7 @@ export class DamageNumbers {
         }
       }
       el.style.transform = `translate3d(${entry.x}px,${entry.y}px,0) translate(-50%,-50%) scale(${ink / FONT_PX})`;
-      el.style.opacity = String(damageNumberOpacity(age));
+      el.style.opacity = String(damageNumberOpacity(age) * (1 - .52 * recede));
     }
   }
 

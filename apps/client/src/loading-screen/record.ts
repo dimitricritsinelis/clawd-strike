@@ -1,3 +1,4 @@
+import type { AgentEntry } from "../../../shared/agentRanked";
 import type { GameplayProfileId } from "../../../shared/gameplayProfile";
 import { formatSharedChampionScore, type SharedChampionSnapshot } from "../../../shared/highScore";
 
@@ -21,17 +22,15 @@ export function createLobbyRecord() {
     board.textContent = name.textContent = score.textContent = target.textContent = status.textContent = "";
   }
 
-  function update(profile: GameplayProfileId, snapshot: SharedChampionSnapshot) {
-    const title = BOARD_NAMES[profile];
-    const { champion } = snapshot;
-    if (!champion && snapshot.status !== "ready") {
+  function show(label: string, champion: { holderName: string; score: number } | null, state: string) {
+    if (!champion && state !== "ready") {
       clear();
-      status.textContent = snapshot.status === "unavailable" ? "Record unavailable" : "Loading record…";
+      status.textContent = state === "unavailable" ? "Record unavailable" : "Loading record…";
       return;
     }
 
     status.textContent = "";
-    board.textContent = `${title} champion`;
+    board.textContent = label;
     // The unclaimed display is local to the menu. The shared board stays empty.
     const holder = champion?.holderName ?? "Unclaimed";
     name.textContent = holder;
@@ -49,5 +48,14 @@ export function createLobbyRecord() {
     pair.hidden = false;
   }
 
-  return { update, clear };
+  function update(profile: GameplayProfileId, snapshot: SharedChampionSnapshot) {
+    const title = profile === "desktop-agent" ? "Practice archive" : BOARD_NAMES[profile] + " champion";
+    show(title, snapshot.champion, snapshot.status);
+  }
+
+  function daily(leader: AgentEntry | null, state: "loading" | "ready" | "unavailable") {
+    show("Daily Agent leader", leader && { holderName: leader.name, score: leader.score }, state);
+  }
+
+  return { update, daily, clear };
 }

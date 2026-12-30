@@ -113,7 +113,7 @@ test("desktop-human profile freezes its three-second intermission and continues 
   ).toEqual([]);
 });
 
-test("buffs carry at least six seconds through breaks except for Berserker's fixed window", async ({ page }, testInfo) => {
+test("buffs carry at least ten seconds through breaks except for Berserker's fixed window", async ({ page }, testInfo) => {
   await page.goto(buildRuntimeUrl(testInfo.project.use.baseURL as string, {
     autostart: "human", agentName: "BuffCarry",
     extraSearchParams: { qa: 1, floors: "blockout", walls: "blockout", ao: 0, god: 1, seed: 2 },
@@ -122,21 +122,26 @@ test("buffs carry at least six seconds through breaks except for Berserker's fix
   const timer = (name: string) => page.locator(".hud-buff-captions > div").filter({ hasText: name }).locator("span");
   const rounds = timer("Explosive Rounds");
   const bloodlust = timer("Bloodlust");
+  const carry = page.locator(".arena-carry");
+  const nextTimer = (name: string) => carry.locator("li").filter({ hasText: name }).locator("b");
   await page.evaluate(() => window.__debug_set_buff_vignette!({ type: "explosive_rounds" }));
   await advanceRuntime(page, 100);
-  await expect(rounds).toHaveText("12s");
-  await advanceRuntime(page, 8300);
+  await expect(rounds).toHaveText("15s");
+  await advanceRuntime(page, 11300);
   await page.evaluate(() => window.__debug_set_buff_vignette!({ type: "rapid_fire", exclusive: false }));
   await advanceRuntime(page, 3200);
   await page.evaluate(() => window.__debug_eliminate_all_bots!());
   await advanceRuntime(page, 1500);
   await expect(page.getByRole("heading", { name: "Wave 1 cleared" })).toBeVisible();
   await expect(rounds).toHaveText("1s");
-  await expect(bloodlust).toHaveText("9s");
+  await expect(bloodlust).toHaveText("12s");
+  await expect(carry.getByRole("heading")).toHaveText("Buffs for wave 2");
+  await expect(nextTimer("Explosive Rounds")).toHaveText("10s");
+  await expect(nextTimer("Bloodlust")).toHaveText("12s");
   await advanceRuntime(page, 1600);
   await expect(rounds).toBeVisible();
-  await expect(rounds).toHaveText("6s");
-  await expect(bloodlust).toHaveText("9s");
+  await expect(rounds).toHaveText("10s");
+  await expect(bloodlust).toHaveText("12s");
 
   await advanceRuntime(page, 4200);
   await page.evaluate(() => window.__debug_eliminate_all_bots!());
@@ -144,9 +149,9 @@ test("buffs carry at least six seconds through breaks except for Berserker's fix
   await page.keyboard.press("Enter");
   await advanceRuntime(page, 50);
   await expect(rounds).toBeVisible();
-  await expect(rounds).toHaveText("6s");
-  await expect(bloodlust).toHaveText("6s");
-  await advanceRuntime(page, 6000);
+  await expect(rounds).toHaveText("10s");
+  await expect(bloodlust).toHaveText("10s");
+  await advanceRuntime(page, 10000);
   await expect(page.locator(".hud-buff-captions > div")).toHaveCount(0);
 
   // Wave 3 has ten simultaneous enemies plus two reserves. Neither a wipe,
@@ -156,23 +161,26 @@ test("buffs carry at least six seconds through breaks except for Berserker's fix
     window.__debug_set_buff_vignette!({ type: "berserker" });
     window.__debug_set_buff_vignette!({ type: "rapid_fire", exclusive: false });
   });
-  await advanceRuntime(page, 8300);
+  await advanceRuntime(page, 11300);
   await expect(berserker).toHaveText("4s");
   await page.evaluate(() => window.__debug_eliminate_all_bots!());
   await advanceRuntime(page, 100);
-  await expect(bloodlust).toHaveText("12s");
+  await expect(bloodlust).toHaveText("15s");
   await expect(berserker).toHaveText("4s");
   await expect(page.locator(".hud-buff-notices")).toContainText("Bonus");
   await page.evaluate(() => {
     window.__debug_set_buff_vignette!({ type: "berserker", exclusive: false });
     window.__debug_eliminate_all_bots!();
   });
-  await advanceRuntime(page, 3200);
+  await advanceRuntime(page, 1200);
+  await expect(nextTimer("Berserker")).toHaveText("4s");
+  await expect(carry).toContainText("Orb earned");
+  await advanceRuntime(page, 2000);
   await expect(berserker).toHaveText("4s");
-  await expect(bloodlust).toHaveText("12s");
+  await expect(bloodlust).toHaveText("15s");
   await advanceRuntime(page, 3700);
   await expect(berserker).toHaveCount(0);
-  await expect(bloodlust).toHaveText("9s");
+  await expect(bloodlust).toHaveText("12s");
 });
 
 test("reinforcements count toward the HUD, wave clear and points even after simultaneous eliminations", async ({ page }, testInfo) => {
@@ -186,7 +194,7 @@ test("reinforcements count toward the HUD, wave clear and points even after simu
   const summary = page.getByRole("dialog", { name: "Wave summary" });
   const count = page.locator(".hud-wave");
   let totalScore = 0;
-  for (const [index, size] of [10, 10, 12, 12, 14, 14].entries()) {
+  for (const [index, size] of [10, 10, 12, 12, 14, 14, 14, 16, 16].entries()) {
     const wave = index + 1;
     await advanceRuntime(page, 100);
     const initial = await readRuntimeState(page);

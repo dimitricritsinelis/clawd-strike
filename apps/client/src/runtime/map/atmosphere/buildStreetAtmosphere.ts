@@ -114,6 +114,40 @@ export function wallFrame(origin: Vector3, inward: Vec2): Matrix4 {
   return m.setPosition(origin);
 }
 
+// Keep thread density continuous around a folded or rolled sheet. Its
+// grid may have tightly spaced courses at a selvedge or cuff. Measure both
+// directions on the resting surface, averaging over the parallel threads so
+// an individual crease cannot drag the pattern sideways.
+export function clothGrid(g: BufferGeometry, stride: number) {
+  const p = g.getAttribute("position");
+  const rows = p.count / stride;
+  const u = new Float32Array(stride), v = new Float32Array(rows);
+  const distance = (i: number, j: number) => Math.hypot(p.getX(i) - p.getX(j),
+    p.getY(i) - p.getY(j), p.getZ(i) - p.getZ(j));
+  for (let i = 0; i < p.count; i++) {
+    const x = i % stride, y = Math.floor(i / stride);
+    if (x) u[x] = u[x]! + distance(i, i - 1) / rows;
+    if (y) v[y] = v[y]! + distance(i, i - stride) / stride;
+  }
+  for (let x = 1; x < stride; x++) u[x] = u[x]! + u[x - 1]!;
+  for (let y = 1; y < rows; y++) v[y] = v[y]! + v[y - 1]!;
+  const uv = g.getAttribute("uv");
+  for (let i = 0; i < p.count; i++) uv.setXY(i, u[i % stride]! * 1.48, -v[Math.floor(i / stride)]! * 1.48);
+  g.userData.clothGrid = true;
+  return g;
+}
+
+// Other pieces of canvas in this same draw retain their existing planar
+// projection. Resolve it once at build time, before the breeze moves them.
+function projectCloth(g: BufferGeometry) {
+  const p = g.getAttribute("position"), n = g.getAttribute("normal"), uv = g.getAttribute("uv");
+  for (let i = 0; i < p.count; i++) {
+    const x = Math.abs(n.getX(i)), y = Math.abs(n.getY(i)), z = Math.abs(n.getZ(i));
+    if (y >= x && y >= z) uv.setXY(i, p.getX(i), p.getZ(i));
+    else uv.setXY(i, x > z ? p.getZ(i) : p.getX(i), p.getY(i));
+  }
+}
+
 export class Batches {
   private readonly parts = new Map<string, BufferGeometry[]>();
 
@@ -135,6 +169,7 @@ export class Batches {
       const count = g.getAttribute("position").count;
       g.setAttribute("uv", new Float32BufferAttribute(new Float32Array(count * 2), 2));
     }
+    if (key === "cloth" && !g.userData.clothGrid) projectCloth(g);
     if (!g.getAttribute("color")) {
       const count = g.getAttribute("position").count;
       g.setAttribute("color", new Float32BufferAttribute(new Float32Array(count * 3).fill(1), 3));
@@ -273,60 +308,67 @@ function buildAwning(batches: Batches, a: Awning): void {
   const base = srgb(a.color);
   const stripe = a.stripe ? srgb(a.stripe) : null;
   const half = a.widthM / 2;
-  const cols = Math.max(6, Math.round(a.widthM / 0.125));
-  const rows = 5;
-  // Sloped cloth: from the wall head to the front bar, sagging between arms.
-  const positions: number[] = [];
+  const phase = a.center[0] * .81 + a.center[1] * .57;
+  const cols = Math.max(10, Math.round(a.widthM / .083));
+  const rows = 6;
+  const frontDepth = a.depthM + .018;
+  // Keep the hems taut. Between the arms, the weight of each panel
+  // pulls a little more on one corner than the other.
+  const cloth = new PlaneGeometry(1, 1, cols, rows);
+  const p = cloth.getAttribute("position");
   const colors: number[] = [];
-  const vertex = (u: number, v: number): [Vector3, Color] => {
-    const x = -half + u * a.widthM;
-    const z = v * a.depthM;
-    const sagAcross = Math.sin(u * Math.PI) * 0.035;
-    // Both sewn edges meet their bars, with tension along the side hems.
-    const y = a.topZ + (a.frontZ - a.topZ) * v - (0.025 + sagAcross) * Math.sin(v * Math.PI);
-    const band = stripe && Math.floor((x + half) / 0.24) % 2 === 1;
-    const c = (band ? stripe! : base).clone().multiplyScalar(0.92 + 0.08 * v);
-    return [new Vector3(x, y, z), c];
-  };
-  for (let i = 0; i < cols; i += 1) {
-    for (let j = 0; j < rows; j += 1) {
-      const quad = [vertex(i / cols, j / rows), vertex(i / cols, (j + 1) / rows), vertex((i + 1) / cols, j / rows), vertex((i + 1) / cols, (j + 1) / rows)];
-      for (const idx of [0, 1, 2, 2, 1, 3]) {
-        const [p, c] = quad[idx]!;
-        positions.push(p.x, p.y, p.z);
-        colors.push(c.r, c.g, c.b);
-      }
-    }
+  for (let i = 0; i < p.count; i++) {
+    const u = i % (cols + 1) / cols, v = Math.floor(i / (cols + 1)) / rows;
+    const x = (u - .5) * a.widthM;
+    const tension = Math.sin(u * Math.PI) * Math.sin(v * Math.PI);
+    const pleat = Math.sin(x * 16 + phase + v * 3.4) + .36 * Math.cos(x * 23 - 4 * v);
+    const drop = tension * (.078 * a.depthM + .028 * pleat + .026 * Math.sin(phase - x * 4));
+    p.setXYZ(i, x, a.topZ + (a.frontZ - a.topZ) * v - drop, v * frontDepth);
+    const c = stripe && Math.floor((x + half) / .24) % 2 ? stripe : base;
+    const shade = .8 + .24 * v + tension * pleat * .15;
+    colors.push(c.r * shade, c.g * shade, c.b * shade);
   }
-  const cloth = new BufferGeometry();
-  cloth.setAttribute("position", new Float32BufferAttribute(positions, 3));
   cloth.setAttribute("color", new Float32BufferAttribute(colors, 3));
   cloth.computeVertexNormals();
-  const phase = a.center[0] * .81 + a.center[1] * .57;
-  // Both bars and the two braced side edges stay fixed.
-  batches.add("cloth", sway(cloth, (out, i, x, _y, z) => {
-    const slack = Math.sin(Math.PI * z / a.depthM) * Math.cos(Math.PI * x / a.widthM);
+  batches.add("cloth", sway(clothGrid(cloth, cols + 1), (out, i, x, _y, z) => {
+    const slack = Math.sin(Math.PI * z / frontDepth) * Math.cos(Math.PI * x / a.widthM);
     out.setXYZW(i, 0, .021 * slack, 0, phase + x * 1.66 + z);
   }), frame);
-  // Valance with a scalloped hem.
-  const top: Vector3[] = [];
-  const bottom: Vector3[] = [];
-  const valCols = cols * 4;
-  for (let i = 0; i <= valCols; i += 1) {
-    const x = -half + (i / valCols) * a.widthM;
-    const y = a.frontZ;
-    const scallop = a.scallop ? Math.abs(Math.sin(((x + half) / 0.3) * Math.PI)) * 0.07 : 0;
-    top.push(new Vector3(x, y, a.depthM + 0.005));
-    bottom.push(new Vector3(x, y - a.valanceM + scallop, a.depthM + 0.02));
+
+  // Stitch the braid into the valance, so a gust cannot separate it
+  // from a fold. Ease the corners toward their braces and vary the pitch.
+  const scallops = Math.round(a.widthM / (.32 + .046 * Math.sin(phase)));
+  const count = scallops * 8;
+  const courses = [0, .18, .66, .7, .82, .86, 1];
+  const skirt = new PlaneGeometry(1, 1, count, courses.length - 1);
+  const hem = skirt.getAttribute("position");
+  const gold = srgb("#e5bf7e");
+  const weave: number[] = [];
+  for (let i = 0; i < hem.count; i++) {
+    const u = i % (count + 1) / count, v = courses[Math.floor(i / (count + 1))]!;
+    const x = (u - .5) * a.widthM;
+    const fold = Math.sin(x * 14 + phase) + .5 * Math.cos(x * 24 - phase + .65 * v);
+    const corner = Math.sin(u * Math.PI);
+    const rise = a.scallop ? .065 * Math.abs(Math.sin(u * scallops * Math.PI)) : 0;
+    const drop = a.valanceM - rise - .018 * (1 - corner) - .013 * fold;
+    const billow = v * corner * (.032 * fold + .022 * Math.sin(phase + x * 5));
+    hem.setXYZ(i, x, Math.max(2.45, a.frontZ - drop * v), frontDepth + billow);
+    const c = v === .7 || v === .82 ? gold : stripe ?? base;
+    const shade = (.9 + .14 * fold) * (v === 0 || v === 1 ? .69 : 1);
+    weave.push(c.r * shade, c.g * shade, c.b * shade);
   }
-  const skirt = (g: BufferGeometry) => sway(g, (out, i, x, y) => {
-    const bow = .14 * (a.frontZ - y) * Math.cos(Math.PI * x / a.widthM);
-    out.setXYZW(i, a.inward[0] * bow, 0, a.inward[1] * bow, phase + x * 1.66 + a.depthM);
-  });
-  batches.tinted("cloth", skirt(ribbon(top, bottom)), (stripe ?? base).clone().multiplyScalar(0.88), frame);
-  const braid = bottom.map(p => p.clone().add(new Vector3(0, 0.041, 0.002)));
-  const seam = bottom.map(p => p.clone().add(new Vector3(0, 0.019, 0.003)));
-  batches.tinted("cloth", skirt(ribbon(braid, seam)), srgb("#e5bf7e"), frame);
+  skirt.setAttribute("color", new Float32BufferAttribute(weave, 3));
+  skirt.computeVertexNormals();
+  // Batches transform in place. Read the two corner seams while their
+  // coordinates are still local, then sew the side panels to those points.
+  const corners = [0, count].map(i => ({
+    top: new Vector3().fromBufferAttribute(hem, i),
+    bottom: new Vector3().fromBufferAttribute(hem, hem.count - count - 1 + i),
+  }));
+  batches.add("cloth", sway(clothGrid(skirt, count + 1), (out, i, x, y) => {
+    const bow = .16 * (a.frontZ - y) * Math.cos(Math.PI * x / a.widthM);
+    out.setXYZW(i, a.inward[0] * bow, 0, a.inward[1] * bow, phase + x * 2.54 + a.depthM);
+  }), frame);
   // A brace connects each wall plate directly to the load-bearing bar.
   batches.add("iron", box(a.widthM + 0.04, 0.035, 0.035, 0, a.frontZ, a.depthM), frame);
   batches.add("timber", box(a.widthM + 0.08, 0.09, 0.07, 0, a.topZ + 0.03, 0.035), frame);
@@ -340,12 +382,9 @@ function buildAwning(batches: Batches, a: Awning): void {
     const q = new Quaternion().setFromUnitVectors(UP, new Vector3().subVectors(to, from).normalize());
     batches.add("iron", knee, new Matrix4().multiplyMatrices(frame, new Matrix4().compose(mid, q, new Vector3(1, 1, 1))));
     batches.add("iron", box(0.05, 0.12, 0.02, x, a.topZ - 0.42, 0.01), frame);
-    const sx = side * half;
-    batches.tinted("cloth", triangle(
-      new Vector3(sx, a.topZ, 0.01),
-      new Vector3(sx, a.frontZ - a.valanceM * 0.7, a.depthM),
-      new Vector3(sx, a.frontZ, a.depthM),
-    ), base.clone().multiplyScalar(0.8), frame);
+    const { top, bottom } = corners[side < 0 ? 0 : 1]!;
+    batches.tinted("cloth", triangle(new Vector3(top.x, a.topZ, 0), bottom, top),
+      base.clone().multiplyScalar(.8), frame);
   }
 }
 
@@ -409,18 +448,20 @@ function buildSpan(batches: Batches, s: Span): void {
       const p = ropeAt(tt);
       top.push(p);
       const u = i / cols;
-      const fold = Math.sin(u * Math.PI * 4 + t * 7);
-      const hem = banners ? 0.078 * (1 + Math.cos(u * 2 * Math.PI)) : 0.014;
-      bottom.push(p.clone().add(new Vector3(0, -drop + hem + 0.012 * fold, 0))
+      const fold = Math.sin(u * Math.PI * 4 + t * 7 + .8 * Math.sin(u * 6 + t * 22));
+      const hem = banners ? (.077 + .04 * Math.sin(31 * t)) * (1 + Math.cos(u * 2 * Math.PI)) : .014;
+      bottom.push(p.clone().add(new Vector3(0, Math.max(-s.dropM, -drop + hem + .023 * fold + .046 * u * Math.cos(t * 23)), 0))
         .addScaledVector(side, fold * 0.057 + 0.092 * Math.sin(t * 21) + 0.069 * u));
     }
     const palette = banners ? ["#b54728", "#cf903c", "#a43928", "#cd9b53", "#2f6d68"] : LAUNDRY_COLORS;
     const color = srgb(palette[rng.int(0, palette.length)]!);
     if (banners) {
-      const stitch = (t: number) => top.map((p,i) => p.clone().lerp(bottom[i]!, t));
-      const neck = stitch(0.07), hem = stitch(0.83), trim = stitch(0.89);
+      const stitch = (v: number) => top.map((p,i) => p.clone().lerp(bottom[i]!, v)
+        .addScaledVector(side, .085 * Math.sin(Math.PI * v) * Math.cos(t * 16 + i * .29)));
+      const neck = stitch(.07), belly = stitch(.48), hem = stitch(.83), trim = stitch(.89);
       batches.tinted("cloth", hanging(ribbon(top, neck)), color.clone().multiplyScalar(0.61));
-      batches.tinted("cloth", hanging(ribbon(neck, hem)), color);
+      batches.tinted("cloth", hanging(ribbon(neck, belly)), color);
+      batches.tinted("cloth", hanging(ribbon(belly, hem)), color);
       batches.tinted("cloth", hanging(ribbon(hem, trim)), srgb("#f3d192"));
       batches.tinted("cloth", hanging(ribbon(trim, bottom)), color.clone().multiplyScalar(0.81));
     } else batches.tinted("cloth", hanging(ribbon(top, bottom)), color);
@@ -738,6 +779,13 @@ function atmosphereMaterialFactory(wallMaterials: WallMaterialLibrary | null, qu
 function wovenCloth({ packed }: AtmosphereMaterialFactory): MeshStandardMaterial {
   const cloth = packed("ph_hessian_230", "r8_awning_cloth", "#ffffff",
     { tint: "#ffffff", gain: 2.4, tileScale: 1.75, roughness: 1, side: DoubleSide });
+  const previous = cloth.onBeforeCompile;
+  const key = cloth.customProgramCacheKey();
+  cloth.customProgramCacheKey = () => key + "|cloth-grid";
+  cloth.onBeforeCompile = (shader, renderer) => {
+    previous.call(cloth, shader, renderer);
+    shader.vertexShader = "#define CLOTH_REST_UV\n" + shader.vertexShader;
+  };
   cloth.normalScale.setScalar(0.36);
   return cloth;
 }
@@ -823,7 +871,7 @@ export function* buildStreetAtmosphereSteps(options: BuildStreetAtmosphereOption
 
   yield;
   if (data.market) {
-    root.add(yield* buildMarketDressingSteps(data.market, factory, options.breezeTime));
+    root.add(yield* buildMarketDressingSteps(data.market, factory, options.breezeTime, !options.data));
   }
 
   yield;

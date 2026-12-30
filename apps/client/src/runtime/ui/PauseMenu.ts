@@ -1,22 +1,31 @@
 import { formatSharedChampionMode, formatSharedChampionScore, getWaveEnemyCount, type SharedChampionSnapshot } from "../../../../shared/highScore";
 import { BUFF_DEFINITIONS, BUFF_TYPES, type BuffType } from "../buffs/BuffTypes";
+import type { WeaponId } from "../combat/CombatKit";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 import { createBuffDisplayCopy } from "./BuffDisplayCopy";
 import { element, icon, menuButton, menuHeader } from "./menuElements";
 
 function addHowToPlay(panel: HTMLElement, tuning: GameplayTuning): void {
   const { killHeal, killReserveAmmo, reserveCapacity, waveStartHealth, magazineCapacity, waveStartReserve } = tuning.player.economy;
+  const weights = tuning.buffs.selection.berserker;
+  const laterWaves = tuning.identity.profileId === "desktop-agent"
+    ? `then ${getWaveEnemyCount(5)} from wave 5`
+    : `${getWaveEnemyCount(5)} in waves 5 to 7 and ${getWaveEnemyCount(8)} from wave 8`;
   panel.append(
-    element("p", "", `Clear ${getWaveEnemyCount(1)} enemies in waves 1 and 2, ${getWaveEnemyCount(3)} in waves 3 and 4, then ${getWaveEnemyCount(5)} from wave 5. The count includes reinforcements. Headshot kills score double.`),
+    element("p", "", `Clear ${getWaveEnemyCount(1)} enemies in waves 1 and 2, ${getWaveEnemyCount(3)} in waves 3 and 4, ${laterWaves}. The count includes reinforcements. Headshot kills score double.`),
     element("h3", "", "Health and ammo"),
     element("p", "", `Each kill restores up to ${killHeal} HP and adds up to ${killReserveAmmo} reserve rounds (${reserveCapacity} max). Vampire restores ${tuning.buffs.vampireKillHeal} HP per kill instead, up to ${tuning.buffs.vampireMaxHealth} HP total. Each wave starts with at least ${waveStartHealth} HP, ${magazineCapacity} rounds loaded and ${waveStartReserve} in reserve.`),
     element("h3", "", "Buffs"),
     element("p", "", `An offensive orb drops within your first ${tuning.buffs.openingDrop.byKill} kills. Shoot it or walk over it to collect the buff. Different buffs stack. Open Buffs in the pause menu to see every effect.`),
   );
+  if (weights) panel.append(
+    element("p", "", `Timers pause between waves. Active buffs start the next wave with at least ${tuning.buffs.waveStartMinimumS} seconds. Berserker keeps its exact time and Iron Skin keeps its remaining shield.`),
+    element("p", "", `Berserker drops more often from wave ${weights.fromWave}. From wave ${weights.stackedFromWave}, keep a timed buff active for an even better chance. Each Berserker kill adds up to ${tuning.buffs.killExtensionS} seconds to your other timers.`),
+  );
 }
 
-function addBuffGuide(panel: HTMLElement, tuning: GameplayTuning): void {
-  const copy = createBuffDisplayCopy(tuning);
+function addBuffGuide(panel: HTMLElement, tuning: GameplayTuning, weapon: WeaponId): void {
+  const copy = createBuffDisplayCopy(tuning, weapon);
   const grid = element("ul", "buff-grid");
   for (const type of BUFF_TYPES) {
     const { name, vignetteColor } = BUFF_DEFINITIONS[type];
@@ -62,8 +71,8 @@ function readMouseSpeed(): number {
 
 type TestBuff = (type: BuffType | null, stack: boolean) => void;
 
-function addBuffPicker(panel: HTMLElement, tuning: GameplayTuning, mobile: boolean, apply: TestBuff): void {
-  const copy = createBuffDisplayCopy(tuning);
+function addBuffPicker(panel: HTMLElement, tuning: GameplayTuning, weapon: WeaponId, mobile: boolean, apply: TestBuff): void {
+  const copy = createBuffDisplayCopy(tuning, weapon);
   const stack = element("input");
   stack.type = "checkbox";
   const label = element("label", "", "Stack with active buffs");
@@ -104,6 +113,7 @@ export class PauseMenu {
   private readonly status = element("p", "arena-status");
   private opener: HTMLButtonElement | null = null;
   private buffTestButton?: HTMLButtonElement;
+  private weapon: WeaponId = "ak47";
   private mousePercent = readMouseSpeed();
   get mouseSensitivity(): number { return this.mousePercent / 100; }
   onResume: (() => void) | null = null;
@@ -129,14 +139,14 @@ export class PauseMenu {
     };
     if (testBuff) {
       this.buffTestButton = link("Test buffs", "star", "buff-test", panel => {
-        addBuffPicker(panel, tuning, mobile, (type, stack) => {
+        addBuffPicker(panel, tuning, this.weapon, mobile, (type, stack) => {
           testBuff(type, stack);
           this.resume();
         });
       });
     }
     link("How to play", "book", "guide", panel => addHowToPlay(panel, tuning));
-    link("Buffs", "star", "buffs", panel => addBuffGuide(panel, tuning));
+    link("Buffs", "star", "buffs", panel => addBuffGuide(panel, tuning, this.weapon));
     link("Controls", "controls", "controls", panel => {
       if (!mobile) this.addMouseControl(panel);
       addControls(panel, mobile);
@@ -161,6 +171,10 @@ export class PauseMenu {
     this.home.append(this.header, element("h2", "", "Paused"), resume, nav, leave);
     this.root.append(this.home);
     mountEl.append(this.root);
+  }
+
+  setWeapon(id: WeaponId): void {
+    this.weapon = id;
   }
 
   enableSound(muted: boolean, onChange: (enabled: boolean) => void): void {

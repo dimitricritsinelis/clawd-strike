@@ -275,7 +275,7 @@ test("active buffs and dropped-orb state carry across a wave boundary", () => {
   assert.deepEqual(manager.getWaveCarryoverSnapshot(), before);
 });
 
-test("a new wave lifts short timers to six seconds but leaves the Berserker clock and progress intact", () => {
+test("a new wave lifts short timers to ten seconds but leaves the Berserker clock and progress intact", () => {
   const { manager, activations, expiries } = makeManager(2);
   manager.debugActivateBuff("one_tap");
   manager.update(4, PLAYER_POSITION);
@@ -283,19 +283,23 @@ test("a new wave lifts short timers to six seconds but leaves the Berserker cloc
   manager.debugActivateBuff("berserker");
   manager.debugActivateBuff("health_boost");
   manager.onEnemyDeath(0, DROP_POSITION);
-  manager.update(7, PLAYER_POSITION);
+  manager.update(10, PLAYER_POSITION);
   manager.debugActivateBuff("rapid_fire");
   manager.update(3, PLAYER_POSITION);
   const remaining = () => manager.getActiveBuffs().map(b => [b.type, b.remainingS]);
   assert.deepEqual(expiries, ["one_tap"]);
-  assert.deepEqual(remaining(), [["god_mode", 2], ["berserker", 2], ["health_boost", 0], ["rapid_fire", 9]]);
+  assert.deepEqual(remaining(), [["god_mode", 2], ["berserker", 2], ["health_boost", 0], ["rapid_fire", 12]]);
 
+  const before = manager.getActiveBuffs();
+  const preview = manager.getNextWaveBuffs();
+  assert.deepEqual(manager.getActiveBuffs(), before);
   manager.onNewWave();
-  assert.deepEqual(remaining(), [["god_mode", 6], ["berserker", 2], ["health_boost", 0], ["rapid_fire", 9]]);
+  assert.deepEqual(manager.getActiveBuffs(), preview);
+  assert.deepEqual(remaining(), [["god_mode", 10], ["berserker", 2], ["health_boost", 0], ["rapid_fire", 12]]);
   assert.equal(manager.getBerserkerKills(), 1);
   assert.deepEqual(activations, ["one_tap", "god_mode", "berserker", "health_boost", "rapid_fire"]);
-  manager.update(6, PLAYER_POSITION);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["rapid_fire", 3]]);
+  manager.update(10, PLAYER_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["rapid_fire", 2]]);
 });
 
 test("a final drop remains on the ground until the player walks over it", () => {
@@ -344,11 +348,11 @@ test("collected effects can stack and expire independently", () => {
   assert.equal(manager.getActiveBuffs().length, BUFF_TYPES.length);
   for (const buff of manager.getActiveBuffs()) {
     if (buff.type !== "health_boost") {
-      assert.equal(buff.durationS, 12);
-      assert.equal(buff.remainingS, 12);
+      assert.equal(buff.durationS, 15);
+      assert.equal(buff.remainingS, 15);
     }
   }
-  manager.update(11.5, PLAYER_POSITION);
+  manager.update(14.5, PLAYER_POSITION);
   assert.deepEqual(expiries, []);
   manager.update(.5, PLAYER_POSITION);
   assert.deepEqual(expiries.sort(), BUFF_TYPES.filter(type => type !== "health_boost").sort());
@@ -395,7 +399,12 @@ test("all profiles use the same drop sequence without automatic activations", ()
     ));
 
     if (profileId === "desktop-agent") {
-      assert.deepEqual(tuning, { ...baselineTuning, fixedBerserker: false, killExtensionS: 0.5 });
+      assert.deepEqual(tuning, {
+        ...baselineTuning,
+        selection: { rng: "seeded", recentExclusionCount: 2, carryAcrossWaves: true },
+        standardDurationS: 12, waveStartMinimumS: 6, rushKillMultiplier: 2,
+        fixedBerserker: false, killExtensionS: 0.5,
+      });
     } else {
       assert.equal(tuning, baselineTuning);
     }
@@ -411,12 +420,53 @@ test("all profiles use the same drop sequence without automatic activations", ()
   }
 });
 
-test("all twelve powers share the drop pool evenly across seeded rolls", () => {
+test("all twelve powers share the opening wave pool evenly across seeded rolls", () => {
   const drops = runDropSequence(238, 35_000).flatMap(result => result.dropped ? [result.type] : []);
   assert.equal(BUFF_TYPES.length, 12);
   for (const type of BUFF_TYPES) {
     const share = drops.filter(drop => drop === type).length / drops.length;
     assert.ok(Math.abs(share - 1 / BUFF_TYPES.length) < 0.015, `${type} received ${share} of drops`);
+  }
+});
+
+test("Berserker weights change eligible human drops only, preserving drop rolls and recent exclusions", () => {
+  function sample(profile: "desktop-human" | "mobile-human" | "desktop-agent", wave: number, active?: BuffType) {
+    const manager = new BuffManager(new Scene(), { seed: 42, tuning: getGameplayTuning(profile).buffs });
+    if (active) manager.debugActivateBuff(active);
+    const recent: BuffType[] = [];
+    const drops: number[] = [];
+    let eligible = 0;
+    let berserkers = 0;
+    for (let i = 0; i < 20000; i++) {
+      const result = manager.onEnemyDeath(i, DROP_POSITION, wave);
+      if (!result.dropped) continue;
+      drops.push(i);
+      assert.ok(!recent.includes(result.type));
+      if (recent.length === 2 && !recent.includes("berserker")) {
+        eligible++;
+        if (result.type === "berserker") berserkers++;
+      }
+      recent.push(result.type);
+      if (recent.length > 2) recent.shift();
+    }
+    return { drops, share: berserkers / eligible };
+  }
+  const control = sample("desktop-agent", 8, "berserker");
+  assert.ok(Math.abs(control.share - 1 / 10) < .015);
+  for (const profile of ["desktop-human", "mobile-human"] as const) {
+    for (const [wave, active, expected] of [
+      [4, "one_tap", 1 / 10], [5, "one_tap", 2 / 11], [7, "one_tap", 2 / 11],
+      [8, undefined, 2 / 11], [8, "health_boost", 2 / 11], [8, "one_tap", 4 / 13],
+    ] as const) {
+      const { drops, share } = sample(profile, wave, active);
+      assert.deepEqual(drops, control.drops);
+      assert.ok(Math.abs(share - expected) < .015, `wave ${wave}, ${active}: ${share}`);
+    }
+    for (const wave of [1, 5, 8]) {
+      const { drops, share } = sample(profile, wave, "berserker");
+      assert.deepEqual(drops, control.drops);
+      assert.equal(share, 0);
+    }
   }
 });
 
@@ -433,25 +483,25 @@ test("live retries reset the drop history without looping the same pickups", t =
 test("human Berserker caps other timers at full without extending itself or refilling shields", () => {
   const { manager, activations } = makeManager(2);
   manager.debugActivateBuff("vampire");
-  manager.update(12, PLAYER_POSITION);
+  manager.update(15, PLAYER_POSITION);
   manager.debugActivateBuff("health_boost");
   manager.debugActivateBuff("bullet_time");
   manager.update(3, PLAYER_POSITION);
   manager.debugActivateBuff("berserker");
   const remaining = () => manager.getActiveBuffs().map(b => [b.type, b.remainingS]);
   manager.onEnemyDeath(0, DROP_POSITION);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 11], ["berserker", 12]]);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 14], ["berserker", 15]]);
   for (let i = 1; i < 10; i++) manager.onEnemyDeath(i, DROP_POSITION);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 12], ["berserker", 12]]);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 15], ["berserker", 15]]);
   assert.deepEqual(activations, ["vampire", "health_boost", "bullet_time", "berserker"]);
   manager.debugActivateBuff("bullet_time");
   manager.onNewWave();
   manager.update(0, PLAYER_POSITION);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 12], ["berserker", 12]]);
-  manager.update(12, PLAYER_POSITION);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["bullet_time", 15], ["berserker", 15]]);
+  manager.update(15, PLAYER_POSITION);
   manager.debugActivateBuff("aimbot");
   manager.onEnemyDeath(3, DROP_POSITION);
-  assert.deepEqual(remaining(), [["health_boost", 0], ["aimbot", 12]]);
+  assert.deepEqual(remaining(), [["health_boost", 0], ["aimbot", 15]]);
 });
 
 test("a duplicate human Berserker is consumed without resetting progress, replaying a pickup or refreshing time", () => {
@@ -459,7 +509,7 @@ test("a duplicate human Berserker is consumed without resetting progress, replay
   manager.debugActivateBuff("berserker");
   manager.onEnemyDeath(0, DROP_POSITION);
   manager.onEnemyDeath(1, DROP_POSITION);
-  manager.update(11, PLAYER_POSITION);
+  manager.update(14, PLAYER_POSITION);
   manager.debugSetOrbCount(BUFF_TYPES.length, DROP_POSITION, { x: 0, y: 0, z: 1 });
   assert.equal(manager.collectOrbAtIndex(BUFF_TYPES.indexOf("berserker")), "berserker");
   assert.equal(manager.getPerfSnapshot().orbCount, BUFF_TYPES.length - 1);
@@ -474,7 +524,11 @@ test("a duplicate human Berserker is consumed without resetting progress, replay
 
 test("Berserker flies one missing offensive orb to the player after three kills per pickup", () => {
   const { manager } = makeManager(52);
-  const control = makeManager(52).manager;
+  // Both players exclude active Berserker. Only one earns a bonus during this sequence.
+  const control = new BuffManager(new Scene(), {
+    seed: 52, tuning: { ...getGameplayTuning("desktop-human").buffs, berserkerBonusKills: 10 },
+  });
+  control.debugActivateBuff("berserker");
   const bonus: BuffType[] = [];
   manager.setOnBuffActivated((type, _context, orb) => {
     if (!orb?.berserkerBonus) return;
@@ -501,7 +555,7 @@ test("Berserker flies one missing offensive orb to the player after three kills 
   assert.equal(manager.getBerserkerKills(), 9);
   assert.equal(manager.debugActivateBuff("berserker"), "ignored");
   assert.equal(manager.getBerserkerKills(), 9);
-  manager.update(12, PLAYER_POSITION);
+  manager.update(15, PLAYER_POSITION);
   manager.debugActivateBuff("berserker");
   assert.equal(manager.getBerserkerKills(), 0);
   for (let i = 0; i < 5; i++) manager.onEnemyDeath(i, DROP_POSITION);
@@ -538,7 +592,7 @@ test("only assault Berserker can extend and refresh itself, preserving banked ti
     manager.debugActivateBuff("berserker");
     for (let kill = 0; kill < 3; kill++) manager.onEnemyDeath(kill, DROP_POSITION);
     const assault = profile === "desktop-agent";
-    const expected = assault ? 13.5 : 12;
+    const expected = assault ? 13.5 : 15;
     assert.deepEqual(manager.getActiveBuffs().map(buff => buff.remainingS), [expected, expected]);
     assert.equal(manager.getBerserkerKills(), 3);
     assert.equal(manager.debugActivateBuff("berserker"), assault ? "refreshed" : "ignored");
@@ -546,4 +600,25 @@ test("only assault Berserker can extend and refresh itself, preserving banked ti
     assert.deepEqual(manager.getActiveBuffs().map(buff => buff.remainingS), [expected, expected]);
     manager.dispose();
   }
+});
+
+test("ranked Agent drops repeat on the issued seed and never grant automatic aim", () => {
+  const manager = new BuffManager(new Scene(), { seed: null, tuning: getGameplayTuning("desktop-agent").buffs });
+  function sequence(seed: number) {
+    manager.setAgentSeed(seed);
+    manager.resetWaveProgress();
+    const drops: BuffType[] = [];
+    for (let i = 0; i < 600; i++) {
+      const result = manager.onEnemyDeath(i, DROP_POSITION);
+      if (result.dropped) drops.push(result.type);
+    }
+    manager.clearOrbs();
+    return drops;
+  }
+  const first = sequence(738);
+  assert.deepEqual(new Set(first), new Set(BUFF_TYPES.filter(type => type !== "aimbot")));
+  assert.notDeepEqual(sequence(739), first);
+  assert.deepEqual(sequence(738), first);
+  assert.ok(runDropSequence(738, 600).some(drop => drop.dropped && drop.type === "aimbot"));
+  manager.dispose();
 });

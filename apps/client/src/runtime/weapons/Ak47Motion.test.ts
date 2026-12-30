@@ -37,6 +37,31 @@ test("steady walking keeps the approved 40 percent reduction in sway, bounce, an
   }
 });
 
+test("stock loading and muzzle nod overlap without a jump at the stride seam", () => {
+  for (const interval of [.45, .65]) {
+    const moving = new Ak47Motion(noFigure8), idle = new Ak47Motion(noFigure8);
+    moving.onFootstep(interval);
+    const sample = () => {
+      moving.update(1 / 120, 5, true, 0, 0);
+      idle.update(1 / 120, 0, true, 0, 0);
+      return (["x", "y", "z", "pitch", "roll"] as const).map(k => moving.pose[k] - idle.pose[k]);
+    };
+    const steps = Math.round(interval * 120);
+    for (let i = 0; i < steps * 6 - 1; i++) sample();
+    const cycle = Array.from({ length: 2 * steps }, sample);
+    for (const first of cycle) {
+      const next = sample();
+      first.forEach((n, k) => assert.ok(Math.abs(n - next[k]!) < 1e-8, "stride loop"));
+    }
+    const nadir = (i: number) => cycle.findIndex(p => p[i] === Math.min(...cycle.map(q => q[i]!)));
+    // Either leg can give the lower of two otherwise identical minima.
+    const lag = (nadir(3) - nadir(1) + 2 * steps) % steps / 120;
+    assert.ok(lag > .025 && lag < .055, "pitch follows the load at " + interval);
+    const depth = cycle.map(p => p[2]!);
+    assert.ok(Math.max(...depth) - Math.min(...depth) > .003, "stock yields through contact");
+  }
+});
+
 test("one shot has a snappy shoulder kick, a firm muzzle rise, and a small springy rebound", () => {
   const motion = new Ak47Motion(nominal);
   motion.shot();

@@ -6,6 +6,7 @@ import {
   getLoadingScreenAmbientAudioSources,
   prepareLobbyBackground,
 } from "./assets";
+import { AGENT_ENDPOINT, type Standing } from "../../../shared/agentRanked";
 import type { LoadingAmbientAudioOptions } from "./audio";
 import type { LoadingScreenHandoff, LoadingScreenInitialNameEntry, LoadingScreenMode, RuntimeLaunchSelection } from "./types";
 import { createLobbyRecord } from "./record";
@@ -46,6 +47,8 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
   const isInternalDebugSurface = resolveInternalDebugSurface(import.meta.env.DEV, window.location.hostname);
   const { runtimeUrlIsAgent, audioForced } = parseLoadingUrlParams(window.location.search);
   const mobileDevice = isMobileDevice();
+  const params = new URLSearchParams(location.search);
+  const autoAgent = runtimeUrlIsAgent && !mobileDevice && (params.get("driver") === "1" || params.get("pilot") === "1");
   const loadingProfileResolution = resolveGameplayProfileIdentity({
     controlMode: runtimeUrlIsAgent ? "agent" : "human",
     isMobile: mobileDevice,
@@ -60,6 +63,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
   let selectedPlayerName: string = "";
   let sharedChampionSnapshot = getSharedChampionSnapshot(loadingProfileIdentity);
   let championLoadSerial = 0;
+  let rankedBoard = false;
   const record = createLobbyRecord();
 
   const resolveLoadingIdentity = (mode: LoadingScreenMode) => {
@@ -73,10 +77,26 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
   };
 
   // Keep the public observation for the selected profile current even while the menu is open.
-  const previewLoadingBoard = (mode: LoadingScreenMode, forceLoad = false): void => {
+  const previewLoadingBoard = (mode: LoadingScreenMode, forceLoad = false, ranked = false): void => {
     const nextIdentity = resolveLoadingIdentity(mode);
     const identityChanged = nextIdentity !== loadingProfileIdentity;
-    if (!identityChanged && !forceLoad) return;
+    if (!identityChanged && !forceLoad && rankedBoard === ranked) return;
+    rankedBoard = ranked;
+    if (ranked) {
+      loadingProfileIdentity = nextIdentity;
+      sharedChampionSnapshot = { champion: null, status: "idle" };
+      const serial = ++championLoadSerial;
+      record.daily(null, "loading");
+      void fetch(AGENT_ENDPOINT, { cache: "no-store", signal: AbortSignal.timeout(6_000) })
+        .then(async response => {
+          if (!response.ok) throw new Error("Unavailable");
+          const board: Standing = await response.json();
+          if (!disposed && serial === championLoadSerial) record.daily(board.top[0] ?? null, "ready");
+        }).catch(() => {
+          if (!disposed && serial === championLoadSerial) record.daily(null, "unavailable");
+        });
+      return;
+    }
 
     loadingProfileIdentity = nextIdentity;
     sharedChampionSnapshot = getSharedChampionSnapshot(loadingProfileIdentity);
@@ -107,9 +127,9 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
       ui.setMuteState(loadingAmbient.isMuted());
       ui.flashMuteToggle();
     },
-    onPreviewMode: (mode) => {
+    onPreviewMode: (mode, ranked) => {
       if (disposed) return;
-      previewLoadingBoard(mode);
+      previewLoadingBoard(mode, false, ranked || (mode === "agent" && autoAgent));
       options.handoff?.onPreviewMode?.(mode);
     },
     onSelectMode: (mode, playerName) => {
@@ -200,7 +220,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
     options.handoff?.onMenuReady?.();
   })();
 
-  previewLoadingBoard(runtimeUrlIsAgent ? "agent" : "human", true);
+  if (!rankedBoard) previewLoadingBoard(runtimeUrlIsAgent ? "agent" : "human", true, autoAgent);
 
   if (!ambientMuted) void loadingAmbient.start();
 

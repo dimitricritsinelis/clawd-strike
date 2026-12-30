@@ -11,6 +11,7 @@ import {
   type WebGLRenderer,
   type WebGLRenderTarget,
 } from "three";
+import { ActorShadows, actorShadowGLSL } from "./ActorShadows";
 import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
 
 /**
@@ -47,8 +48,11 @@ export class SceneDepthGtaoPass extends GTAOPass {
   private boundDepth: Texture | null = null;
   private readonly previousClearColor = new Color();
 
-  constructor(width: number, height: number) {
+  readonly actorShadows: ActorShadows | null;
+
+  constructor(width: number, height: number, actorShadows = false) {
     super(new Scene(), new PerspectiveCamera(), width, height);
+    this.actorShadows = actorShadows ? new ActorShadows() : null;
     // Only the red channel carries visibility. Keep the same half-float
     // precision and avoid storing three unused channels and private depth.
     for (const target of [this.gtaoRenderTarget, this.pdRenderTarget]) {
@@ -112,6 +116,7 @@ export class SceneDepthGtaoPass extends GTAOPass {
     });
     this.compositeMaterial = new ShaderMaterial({
       uniforms: {
+        ...this.actorShadows?.uniforms,
         tDiffuse: { value: null },
         tAo: { value: null },
         tDepth: { value: null },
@@ -128,6 +133,7 @@ export class SceneDepthGtaoPass extends GTAOPass {
         }`,
       fragmentShader: /* glsl */ `
         #include <packing>
+        ${this.actorShadows ? actorShadowGLSL : ""}
         uniform sampler2D tDiffuse;
         uniform sampler2D tAo;
         uniform sampler2D tDepth;
@@ -141,7 +147,9 @@ export class SceneDepthGtaoPass extends GTAOPass {
         }
         void main() {
           vec4 color = texture2D(tDiffuse, vUv);
-          float centerDepth = viewDepth(vUv);
+          float depth = texture2D(tDepth, vUv).x;
+          float centerDepth = -perspectiveDepthToViewZ(depth, cameraNear, cameraFar);
+          ${this.actorShadows ? "color.rgb *= 1. - vec3(.75, .60, .31) * actorShadow(vUv, depth);" : ""}
           // Bilinear footprint on the AO grid, reweighted by depth agreement so
           // occlusion never bleeds across a silhouette.
           vec2 p = vUv * aoSize - 0.5;
@@ -201,6 +209,7 @@ export class SceneDepthGtaoPass extends GTAOPass {
       this.pdMaterial.uniforms.tDepth!.value = depth;
     }
     const camera = this.camera as PerspectiveCamera;
+    this.actorShadows?.render(renderer, this.scene, camera, depth);
     const gtao = this.gtaoMaterial.uniforms;
     gtao.cameraNear!.value = camera.near;
     gtao.cameraFar!.value = camera.far;
@@ -231,6 +240,7 @@ export class SceneDepthGtaoPass extends GTAOPass {
 
   override dispose(): void {
     super.dispose();
+    this.actorShadows?.dispose();
     this.compositeMaterial.dispose();
     this.blurMaterial.dispose();
   }

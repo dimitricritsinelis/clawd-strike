@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { GAMEPLAY_PROFILE_IDENTITIES } from "../../../shared/gameplayProfile.js";
 
-import { normalizeSharedChampionRunSummary, validateSharedChampionRunSummary } from "../../../shared/highScore.js";
+import {
+  normalizeSharedChampionRunSummary, SHARED_CHAMPION_SCORE_RULESET, validateSharedChampionRunSummary,
+} from "../../../shared/highScore.js";
+import { LocalRunStats } from "../runtime/game/LocalRunStats.js";
 import {
   SharedChampionRunLifecycle,
   createSharedChampionRunSummary,
@@ -23,7 +27,7 @@ function deferred<T>(): {
 }
 
 test("counts competitive active time only after the matching session is ready", async () => {
-  const lifecycle = new SharedChampionRunLifecycle<{ token: string }>();
+  const lifecycle = new SharedChampionRunLifecycle<{ token: string }>(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]);
   const start = deferred<{ token: string } | null>();
   lifecycle.begin(() => start.promise);
 
@@ -75,7 +79,7 @@ test("counts competitive active time only after the matching session is ready", 
 });
 
 test("a multi-kill bullet earns one hit and only the direct headshot bonus", async () => {
-  const lifecycle = new SharedChampionRunLifecycle<string>();
+  const lifecycle = new SharedChampionRunLifecycle<string>(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]);
   const start = Promise.resolve("run");
   lifecycle.begin(() => start);
   await start;
@@ -112,7 +116,7 @@ test("a multi-kill bullet earns one hit and only the direct headshot bonus", asy
 });
 
 test("a completed episode keeps its own pending start promise across restart", async () => {
-  const lifecycle = new SharedChampionRunLifecycle<{ token: string }>();
+  const lifecycle = new SharedChampionRunLifecycle<{ token: string }>(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]);
   const firstStart = deferred<{ token: string } | null>();
   const secondStart = deferred<{ token: string } | null>();
   const firstGeneration = lifecycle.begin(() => firstStart.promise);
@@ -143,7 +147,7 @@ test("a completed episode keeps its own pending start promise across restart", a
 });
 
 test("a superseded unfinished episode and a failed start both abandon cleanly", async () => {
-  const lifecycle = new SharedChampionRunLifecycle<{ token: string }>();
+  const lifecycle = new SharedChampionRunLifecycle<{ token: string }>(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]);
   const supersededStart = deferred<{ token: string } | null>();
   lifecycle.begin(() => supersededStart.promise);
   lifecycle.begin(async () => {
@@ -161,7 +165,7 @@ test("a superseded unfinished episode and a failed start both abandon cleanly", 
 });
 
 test("a reinforced wave keeps its headshot bucket through the final kill", async () => {
-  const lifecycle = new SharedChampionRunLifecycle<string>();
+  const lifecycle = new SharedChampionRunLifecycle<string>(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]);
   lifecycle.begin(async () => "run");
   await Promise.resolve();
   await Promise.resolve();
@@ -178,8 +182,32 @@ test("a reinforced wave keeps its headshot bucket through the final kill", async
   assert.equal(validateSharedChampionRunSummary(summary, 10_000).ok, true);
 });
 
+test("local and submitted points agree when human waves diverge from Agent brackets", async () => {
+  for (const identity of Object.values(GAMEPLAY_PROFILE_IDENTITIES)) {
+    const local = new LocalRunStats(identity);
+    const lifecycle = new SharedChampionRunLifecycle<string>(identity);
+    lifecycle.begin(async () => "run");
+    await Promise.resolve();
+    await Promise.resolve();
+    lifecycle.beginActiveFrame(60);
+    for (let kill = 1; kill <= 102; kill++) {
+      lifecycle.recordShotFired();
+      lifecycle.recordShotHit(1);
+      lifecycle.recordKill(kill > 100);
+      local.recordKill(kill > 100);
+    }
+    lifecycle.endActiveFrame();
+    const summary = createSharedChampionRunSummary(lifecycle.complete(), "enemy-fire");
+    const agent = identity.profileId === "desktop-agent";
+    assert.deepEqual(summary.headshotsPerWave.slice(7), agent ? [0, 2] : [2]);
+    assert.equal(summary.finalScore, agent ? 1340 : 1332);
+    assert.equal(local.score, summary.finalScore);
+    assert.ok(validateSharedChampionRunSummary(summary, 60_000, SHARED_CHAMPION_SCORE_RULESET, identity).ok);
+  }
+});
+
 test("buff totals count refreshes and overlapping kills without splitting streaks at wave breaks", async () => {
-  const run = new SharedChampionRunLifecycle<string>();
+  const run = new SharedChampionRunLifecycle<string>(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]);
   run.begin(async () => "run", () => [{ type: "health_boost" }]);
   run.recordBuffPickup("health_boost", false); // Before the session, only its carried uptime counts.
   await Promise.resolve();
@@ -228,7 +256,7 @@ test("buff totals count refreshes and overlapping kills without splitting streak
 });
 
 test("Berserker overlap ends even when five other buffs continue into the next activation", async () => {
-  const run = new SharedChampionRunLifecycle<string>();
+  const run = new SharedChampionRunLifecycle<string>(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]);
   run.begin(async () => "run");
   await Promise.resolve();
   await Promise.resolve();

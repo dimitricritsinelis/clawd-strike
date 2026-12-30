@@ -49,34 +49,34 @@ function waveKillValue(wave: number): number {
 }
 
 // An independent reference for the published wave sizes and kill values.
-function killsByWave(kills: number): number[] {
+function killsByWave(kills: number, mode: "human" | "agent"): number[] {
   const result: number[] = [];
   while (kills > 0) {
-    const waveSize = result.length < 2 ? 10 : result.length < 4 ? 12 : 14;
+    const waveSize = result.length < 2 ? 10 : result.length < 4 ? 12 : result.length < 7 || mode === "agent" ? 14 : 16;
     result.push(Math.min(kills, waveSize));
     kills -= waveSize;
   }
   return result;
 }
 
-function distributeHeadshots(kills: number, headshots: number): number[] {
-  return killsByWave(kills).map(count => {
+function distributeHeadshots(kills: number, headshots: number, mode: "human" | "agent" = "human"): number[] {
+  return killsByWave(kills, mode).map(count => {
     const hits = Math.min(count, headshots);
     headshots -= hits;
     return hits;
   });
 }
 
-function computeFinalScore(kills: number, headshotsPerWave: number[]): number {
-  return killsByWave(kills).reduce((total, count, index) =>
+function computeFinalScore(kills: number, headshotsPerWave: number[], mode: "human" | "agent" = "human"): number {
+  return killsByWave(kills, mode).reduce((total, count, index) =>
     total + (count + (headshotsPerWave[index] ?? 0)) * waveKillValue(index + 1), 0);
 }
 
-function buildRunSummary(kills: number, headshots: number) {
+function buildRunSummary(kills: number, headshots: number, mode: "human" | "agent" = "human") {
   const shotsHit = kills;
   const shotsFired = kills;
   const accuracy = shotsFired > 0 ? Math.round(((shotsHit / shotsFired) * 100) * 10) / 10 : 0;
-  const headshotsPerWave = distributeHeadshots(kills, headshots);
+  const headshotsPerWave = distributeHeadshots(kills, headshots, mode);
   return {
     survivalTimeS: 0.5,
     kills,
@@ -85,17 +85,17 @@ function buildRunSummary(kills: number, headshots: number) {
     shotsFired,
     shotsHit,
     accuracy,
-    finalScore: computeFinalScore(kills, headshotsPerWave),
+    finalScore: computeFinalScore(kills, headshotsPerWave, mode),
     deathCause: "enemy-fire" as const,
   };
 }
 
-function chooseRunAtLeastScore(minScore: number): { kills: number; headshots: number; score: number } {
+function chooseRunAtLeastScore(minScore: number, mode: "human" | "agent" = "human"): { kills: number; headshots: number; score: number } {
   // Wave-scaled scoring: try increasing kills with headshots to reach target
   for (let kills = 0; kills <= 500; kills++) {
     for (let headshots = 0; headshots <= kills; headshots++) {
-      const hpw = distributeHeadshots(kills, headshots);
-      const score = computeFinalScore(kills, hpw);
+      const hpw = distributeHeadshots(kills, headshots, mode);
+      const score = computeFinalScore(kills, hpw, mode);
       if (score >= minScore) {
         return { kills, headshots, score };
       }
@@ -104,8 +104,8 @@ function chooseRunAtLeastScore(minScore: number): { kills: number; headshots: nu
   // Fallback: large number
   const kills = 500;
   const headshots = 500;
-  const hpw = distributeHeadshots(kills, headshots);
-  return { kills, headshots, score: computeFinalScore(kills, hpw) };
+  const hpw = distributeHeadshots(kills, headshots, mode);
+  return { kills, headshots, score: computeFinalScore(kills, hpw, mode) };
 }
 
 function chooseRunAtMostScore(maxScore: number): { kills: number; headshots: number; score: number } {
@@ -328,7 +328,7 @@ async function completeValidatedRun(
     ...createSharedChampionBoardIdentity(identity),
   });
 
-  const summary = buildRunSummary(options.kills, options.headshots);
+  const summary = buildRunSummary(options.kills, options.headshots, options.controlMode);
   const finished = await finishValidatedRun(request, baseUrl, {
     runToken: started.body.runToken,
     summary,
@@ -573,7 +573,7 @@ test("validated run submissions keep strict overwrite rules on separate profile 
     typeof currentAgent.champion?.score === "number" ? currentAgent.champion.score : 0,
     typeof currentHuman.champion?.score === "number" ? currentHuman.champion.score : 0,
   );
-  const firstRun = chooseRunAtLeastScore(baseScore + 5);
+  const firstRun = chooseRunAtLeastScore(baseScore + 5, "agent");
   const lowerRun = chooseRunAtMostScore(Math.max(0, firstRun.score - 5));
   const higherRun = chooseRunAtLeastScore(firstRun.score + 5);
 
@@ -906,6 +906,12 @@ test("shows the current champion in the lobby and keeps the record off the comba
 
     await pageA.getByTestId("agent-mode").click();
     await pageB.getByTestId("agent-mode").click();
+    for (const page of [pageA, pageB]) {
+      await expect(page.locator("#lobby-record")).toContainText("Daily Agent leader");
+      await expect(page.locator("#lobby-record")).not.toContainText(holderName);
+      await page.getByTestId("play").click();
+      await expect(page.locator("#lobby-record")).toContainText("Practice archive");
+    }
 
     const checkBoard = async (page: Page, inLobby: boolean) => {
       await expect.poll(async () => (await readDocumentedAgentState(page)).sharedChampion).toMatchObject({

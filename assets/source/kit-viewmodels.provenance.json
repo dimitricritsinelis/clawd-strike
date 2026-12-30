@@ -1,0 +1,87 @@
+{
+  "name": "Clawd Strike first-person Slate, M4A1 and compact 9 mm finishes",
+  "author": "Clawd Strike project with OpenAI Codex",
+  "license": "Project-original code, models, procedural finishes and motion. Existing rig and texture terms below.",
+  "method": "Project-authored plate outlines, tapered rounded casings, turned parts and inspection marks. KitSurfaces and KitModels construct only the selected replacement. WeaponMetal generates deterministic surface grain, scoring, oil and cut masks, and projects near-side triangle depth for local wear and occlusion. WeaponMarks draws original inspection strikes with the local monospace font. No external model, logo, scan or commercial game art was used for the two new models or the added Slate hardware. The reflection atlas contains sampled numerical lighting from the installed Bazaar scene. Its 62 locations use six offscreen linear views per point. The project script combines them into filtered directional RGB data, with no outside photography or new artwork.",
+  "changes": "The M4 uses olive ripstop, contrasting suede, a tapered receiver, split rail, sand grip panels, a free-falling magazine and an empty-only pivoting release held under the thumb for 96 ms at base speed. The compact uses a rolled upper, telescoping stock, integrated sight saddle, rubber inserts and bonded graphite gloves with a woven accent. Its wrist rolls and pitches around the shorter shroud. The box magazines have formed lips, followers and staggered top rounds. Both kits use individual grip constraints and recoil response. Slate retains its original motion and walnut atlas with end-grain, oil and pore shading, domed rivets and sight detail. All three use surface-specific response, local wear, generated contact relief and original proof marks. The two new primaries use open vent geometry with recessed returns. The wood heel, anodized channels and polymer parts have different finish treatments. World shadows cross the gun and sleeves using the existing sun depth map. Finger shadows use animated grip pad anchors. Rounded bevel shading is limited to the first-person hardware. The AK has a fitted wood clip and smooth palm-swell shading. The M4 has a reinforced shoulder and sight collar. The SMG has a rubber pull and contact wear inside the slide channel. The street-light bake includes the updated Bazaar stalls. Both shoulders now brace independently of the sampled hand frames. The fitted elbows and wrist limits preserve the baked grips through firing and reloads. The compact pull travels with the carrier, the M4 carrier closes under the release and its rear aperture has a recessed rim and witness mark. Signed curvature on the existing arm skin and a second use of the filtered grain add relief to raised fabric and worn folds. The blued cover follows the stamped rib positions. Stock loading and muzzle follow-through use the original footfall clock.",
+  "sources": [
+    {
+      "path": "apps/client/src/runtime/weapons/KitModels.ts",
+      "sha256": "29c1634ed03ae40f222ef7319c7e4a83ec59671114dcaad86d29f8bf843fbda9"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/KitSurfaces.ts",
+      "sha256": "1c1d1f981493cc6b130908ca74401eb682d8edf648d71bb0cdf4e88b5d3842f1"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/KitReload.ts",
+      "sha256": "9450afcd03bf7d2639ac983407a5b511dada78b250ab6adb3d33d31c4f9d6dad"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/WeaponMetal.ts",
+      "sha256": "8047e952774eb1d51ad7eea98c4ea3864a114e9d4457998381a79610a222b669"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/WeaponMarks.ts",
+      "sha256": "16f5be16c82a3735f2695e4c788249a250982e93f622762032f29ff7e93cbad3"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/Ak47Finish.ts",
+      "sha256": "7a347a21307545ba6ccb88dc9dac0c2016d9adb3567c82d1f8b2be5b2e7bf8c8"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/Ak47AnimatedViewModel.ts",
+      "sha256": "4db7b99ea79e8dc055a385b295113b530f277f2ff1cca0d69dbec5339714f4ff"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/Ak47BuffGlow.ts",
+      "sha256": "df426564f9358a656fdedf95fbc8fb653712e02fd31e90d0bafbe30263bfeb97"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/StreetReflections.ts",
+      "sha256": "b75b2d9c7a5b3f783b7bcf845955d944ea6ed4ed1593efd6f674161db637eb8f"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/bazaarRadiance.json",
+      "sha256": "c400fcf122354d15f008e210206a0aaaea8958f304b8e1ed9d403a3a140bb0e7"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/viewModelLighting.ts",
+      "sha256": "902bc451424424eb98df1366261eaf24df46ba8dbe1e69fb1d80f49cefe820a3"
+    },
+    {
+      "path": "apps/client/scripts/bakeWeaponLight.mjs",
+      "sha256": "94672440e6f9df2f3627b098fb1cb65566a013db523ddd2a8d27c6028d2f8dcc"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/ViewModelArm.ts",
+      "sha256": "1151c1eec68197d9e9bccfd90cee5e15fbc89f1aa8859cc32bd9713996c85b91"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/Ak47Motion.ts",
+      "sha256": "c9bd0c38899ff705a30622d3e2fd2556e62c024b3733c83fff27a35ad9f86358"
+    },
+    {
+      "path": "apps/client/src/runtime/weapons/ak47FeelTuning.ts",
+      "sha256": "74c5aca45aff0ab58d69c658852ac8b0f5846dd3bcf665498aa9851ec948d1b1"
+    }
+  ],
+  "sharedAsset": {
+    "path": "apps/client/public/assets/models/weapons/ak47-next/ak47.glb",
+    "sha256": "bd72ca949076bf2749ff7a9c8d66294c8837cd880f85e89a296accc55e65b28c",
+    "provenance": "apps/client/public/assets/models/weapons/ak47-next/provenance.json",
+    "editableRig": "assets/source/ak47/ak47.blend",
+    "use": "Unchanged shared package. The new kits use its skinned arms, fabric textures, finger, trigger and bolt gestures and fitted contact data. The original AK meshes remain packaged but hidden while either new kit is shown.",
+    "license": "Existing credits retained. Dan Ulrich / Blender Studio hand topology is CC0. Existing AK by lokeig is CC BY-NC 4.0. See the referenced provenance for texture sources, licenses and checksums."
+  },
+  "checks": [
+    "apps/client/src/runtime/weapons/KitReload.test.ts",
+    "apps/client/playwright/kit-viewmodel.spec.ts",
+    "apps/client/playwright/weapon-viewmodel.spec.ts",
+    "apps/client/src/runtime/weapons/WeaponMetal.test.ts",
+    "apps/client/src/runtime/weapons/StreetReflections.test.ts",
+    "apps/client/src/runtime/weapons/Ak47Motion.test.ts",
+    "apps/client/src/runtime/weapons/Ak47Arms.test.ts",
+    "apps/client/src/runtime/weapons/Ak47Finish.test.ts"
+  ]
+}

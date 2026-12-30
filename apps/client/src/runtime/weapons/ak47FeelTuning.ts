@@ -81,7 +81,11 @@ const motion = {
     x: 0.0036,
     y: 0.0033,
     roll: 0.0054,
-    /** Muzzle nod in phase with the vertical bob; 0 disables. */
+    /** Rotation trails translation by 34 ms at a run, 49 ms at a walk. */
+    followRad: .236,
+    /** Draw the stock in as the weight comes down, then reach forward. */
+    compressionZ: .0019,
+    /** Muzzle nod amplitude. */
     pitch: 0.003,
     /** Phase rad per metre when no footstep hook has reported an interval (legacy stride). */
     fallbackPhasePerMetre: 2.65,

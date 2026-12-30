@@ -143,6 +143,22 @@ export function* bakeBazaarLightSteps(
       channels[2 * j + 1] = Math.round(255 * bounce[i]! / (1 + h * h * 0.064));
     }
   }
+  // Sky influence has completely faded at 11.4 m, below the last slice's
+  // filter footprint. Reuse that slice for wear along actual street edges.
+  // Measure the union of the walking surfaces, so an open junction never
+  // picks up a border where two pieces of paving meet.
+  const last = (HEIGHT - 1) * SLICE;
+  for (let i = 0; i < SLICE; i++) {
+    let cells = 0;
+    if (open[i]) {
+      while (cells < 6) {
+        const r = cells + 1;
+        if (!open[i - r] || !open[i + r] || !open[i - WIDTH * r] || !open[i + WIDTH * r]) break;
+        cells++;
+      }
+    }
+    channels[2 * (last + i)] = open[i] ? 36 + 36 * cells : 0;
+  }
   const sky = new Data3DTexture(channels, WIDTH, DEPTH, HEIGHT);
   sky.name = "bazaar-sky-and-bounce";
   sky.format = RGFormat;
@@ -157,8 +173,21 @@ export const BAZAAR_INDIRECT_LIGHT = /* glsl */ `
   vec3 cell = (vR8World.xzy + vR8Normal.xzy * .47 + vec3(${X_OFFSET}.,2.,0.)) / vec3(${WIDTH/SCALE}.,${DEPTH/SCALE}.,${HEIGHT/SCALE}.);
   float weight = 1. - smoothstep(.65, .95, cell.z);
   vec2 bzLighting = texture(uBazaarSky, cell).rg;
-  vec3 skylight = mix(vec3(.57,.57,.625), vec3(.99,1.09,1.21), bzLighting.r);
+  vec3 skylight = mix(vec3(.43,.48,.63), vec3(.80,1.12,1.66), bzLighting.r);
   float facingGround = 1. - max(0., vR8Normal.y);
-  vec3 limestone = vec3(.92,.65,.35) * bzLighting.g * facingGround;
+  vec3 limestone = vec3(1.15,.82,.48) * bzLighting.g * facingGround;
   reflectedLight.indirectDiffuse *= mix(vec3(1.), skylight + limestone, weight);
+`;
+
+// Distances are in metres from the frontage, including half a grid cell
+// between the first open sample and the wall. Break up both bands with
+// the stone's existing detail sample, without painting over the joints.
+export const BAZAAR_FLOOR_WEAR = /* glsl */ `
+  vec2 plan = (q + vec2(${X_OFFSET}.,2.)) / vec2(${WIDTH/SCALE}.,${DEPTH/SCALE}.);
+  float frontage = (texture(uBazaarSky, vec3(plan, 1.)).r * (255./36.) - .5) / ${SCALE}.;
+  float shoulder = max(0., frontage + .28 * mottle + .29 * mineralGrain);
+  float silt = 1. - smoothstep(.09, .68, shoulder);
+  float tread = smoothstep(.33, .83, shoulder) * (1. - smoothstep(.9, 1.83, shoulder));
+  diffuseColor.rgb *= 1. - silt * vec3(.35,.43,.52) - tread * (.12 - .21 * mottle);
+  r8Polish = tread * (.12 + .16 * mineralGrain);
 `;

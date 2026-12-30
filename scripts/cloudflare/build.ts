@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, writeFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { WorkerConfigSchema } from "@cloudflare/config";
@@ -25,7 +26,23 @@ await writeAssets({
 });
 const guide = await readFile(join(getWorkerAssetsDir(root), "skills.md"));
 if (!guide.equals(await readFile("apps/client/public/skills.md"))) throw new Error("Stale agent guide");
-await readFile(join(getWorkerAssetsDir(root), "index.html"));
+const publicRoot = getWorkerAssetsDir(root);
+await readFile(join(publicRoot, "index.html"));
+const practice = await readFile(join(publicRoot, "practice.md"));
+if (!practice.equals(await readFile("apps/client/public/practice.md"))) throw new Error("Stale practice guide");
+const sdk = await readFile(join(publicRoot, "agent.mjs"));
+if (!sdk.equals(await readFile("apps/client/public/agent.mjs"))) throw new Error("Stale ranked SDK");
+const expectedHash = createHash("sha256").update(sdk).digest("hex");
+let pinned = false;
+for (const file of await readdir(join(publicRoot, "build"))) {
+  if (!file.endsWith(".js")) continue;
+  const source = await readFile(join(publicRoot, "build", file), "utf8");
+  if (/PRIVACY_HASH_SECRET|agent_fps_runs|agent_fps_bests|agent_fps_starts/.test(source)) {
+    throw new Error("Server internals found in client JavaScript");
+  }
+  if (source.includes(expectedHash)) pinned = true;
+}
+if (!pinned) throw new Error("Ranked launcher and copy prompt are out of sync");
 await writeFile(join(getWorkerAssetsDir(root), "_headers"), assetHeaders(revision));
 const mainModule = "worker.mjs";
 const { metafile } = await build({

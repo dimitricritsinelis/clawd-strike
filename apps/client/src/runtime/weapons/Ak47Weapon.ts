@@ -7,7 +7,7 @@ import {
   type Ak47FireUpdateResult,
   type Ak47ShotEvent,
 } from "./Ak47FireController";
-import { AK47_RELOAD_DURATION_S, AK47_RELOAD_MARKS } from "./ak47ReloadMarks";
+import { WEAPONS, type WeaponId } from "../combat/CombatKit";
 
 const DEFAULT_MAG_CAPACITY = 30;
 const RESERVE_START = 90;
@@ -25,11 +25,11 @@ export type Ak47AmmoSnapshot = {
   reserve: number;
   reloading: boolean;
   /**
-   * Progress over AK47_RELOAD_DURATION_S (one magazine-only reload for partial
-   * and empty magazines); 0 when not reloading. The rounds are already counted
+   * Progress over this weapon’s timeline, zero when idle. Rounds are counted
    * once this passes the latch mark.
    */
   reloadT01: number;
+  emptyReload?: boolean;
   /**
    * Increments at every reload start. The viewmodel treats a change while the
    * previous reload's clip is still returning to idle as a restart: it plays
@@ -67,6 +67,17 @@ export class Ak47Weapon {
   private mag = DEFAULT_MAG_CAPACITY;
   private reserve = RESERVE_START;
   private reloading = false;
+  private emptyReload = false;
+  private reload: typeof WEAPONS[WeaponId]["reload"] = WEAPONS.ak47.reload;
+
+  setWeapon(id: WeaponId): void {
+    this.reload = WEAPONS[id].reload;
+    this.fireController.setWeapon(id);
+  }
+
+  private readyToInterrupt(): boolean {
+    return this.reloadCommitted && (!this.emptyReload || this.reloadTimerS >= this.reload.readyEmpty);
+  }
   /** Base-timeline seconds; advances at the speed the reload started with. */
   private reloadTimerS = 0;
   /**
@@ -84,7 +95,7 @@ export class Ak47Weapon {
 
   // Callbacks for audio events
   /** `durationSeconds` is already divided by the reload speed multiplier, which holds for the whole reload. */
-  onReloadStart: ((durationSeconds: number) => void) | null = null;
+  onReloadStart: ((durationSeconds: number, emptyReload: boolean) => void) | null = null;
   /**
    * The reload finished with the fresh magazine counted. `finishedEarly` is
    * false at the natural end of the timeline and true when a fire press after
@@ -121,6 +132,10 @@ export class Ak47Weapon {
     this.reserve = this.reserveStart;
     this.ammoSnapshot.reserve = this.reserveStart;
     this.fireController = new Ak47FireController(options);
+  }
+
+  setAgentSeed(seed: number): void {
+    this.fireController.setAgentSeed(seed);
   }
 
   queueReload(): void {
@@ -188,13 +203,15 @@ export class Ak47Weapon {
     this.ammoSnapshot.mag = this.mag;
     this.ammoSnapshot.reserve = this.reserve;
     this.ammoSnapshot.reloading = this.reloading;
+    if (this.reloading && this.emptyReload) this.ammoSnapshot.emptyReload = true;
+    else if (this.ammoSnapshot.emptyReload) delete this.ammoSnapshot.emptyReload;
     this.ammoSnapshot.reloadSerial = this.reloadSerial;
-    this.ammoSnapshot.reloadT01 = this.reloading ? Math.min(1, this.reloadTimerS / AK47_RELOAD_DURATION_S) : 0;
+    this.ammoSnapshot.reloadT01 = this.reloading ? Math.min(1, this.reloadTimerS / this.reload.end) : 0;
     return this.ammoSnapshot;
   }
 
   hasFirstShotAccuracy(): boolean {
-    return this.mag > 0 && (!this.reloading || this.reloadCommitted)
+    return this.mag > 0 && (!this.reloading || this.readyToInterrupt())
       && (this.getSteadyFireProgress() === 1
         || this.fireController.hasFirstShotAccuracy(this.fireInput.grounded, this.fireInput.speedMps));
   }
@@ -212,7 +229,7 @@ export class Ak47Weapon {
       this.reloadTimerS += Math.max(0, input.deltaSeconds) * this.activeReloadSpeed;
 
       // The rounds count on the frame the fresh magazine latches.
-      if (!this.reloadCommitted && this.reloadTimerS >= AK47_RELOAD_MARKS.latch) {
+      if (!this.reloadCommitted && this.reloadTimerS >= this.reload.latch) {
         this.commitReloadRounds();
       }
 
@@ -228,13 +245,13 @@ export class Ak47Weapon {
       // granted a free, fully damaging round that the HUD never counted.
       const freshPress = input.fireHeld && !this.wasFireHeld;
       let interrupt = false;
-      if (this.reloadCommitted) {
+      if (this.readyToInterrupt()) {
         interrupt = input.fireHeld && (freshPress || this.firePressedWhileCommitted) && this.mag > 0;
         if (interrupt) {
           this.finishReload();
           this.onReloadEnd?.(true);
         }
-      } else if (this.reloadTimerS < AK47_RELOAD_MARKS.release) {
+      } else if (this.reloadTimerS < this.reload.release) {
         interrupt = freshPress && this.mag > 0;
         if (interrupt) this.cancelReload(true);
         // An empty magazine has nothing to cancel back to: remember the press
@@ -249,7 +266,7 @@ export class Ak47Weapon {
         return this.fireAndAccount(input, onShot);
       }
 
-      if (this.reloadTimerS >= AK47_RELOAD_DURATION_S) {
+      if (this.reloadTimerS >= this.reload.end) {
         this.finishReload();
         this.onReloadEnd?.(false);
       }
@@ -330,6 +347,7 @@ export class Ak47Weapon {
     if (this.reloading || this.reserve <= 0 || this.mag >= this.magazineCapacity) return false;
 
     this.reloading = true;
+    this.emptyReload = this.mag === 0;
     this.reloadCommitted = false;
     this.firePressedWhileCommitted = false;
     this.reloadTimerS = 0;
@@ -337,7 +355,7 @@ export class Ak47Weapon {
     this.reloadSerial += 1;
     this.reloadQueued = false;
     this.fireController.cancelTrigger();
-    this.onReloadStart?.(AK47_RELOAD_DURATION_S / this.activeReloadSpeed);
+    this.onReloadStart?.(this.reload.end / this.activeReloadSpeed, this.emptyReload);
     return true;
   }
 

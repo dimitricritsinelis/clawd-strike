@@ -578,6 +578,11 @@ test("keeps the public agent payload fair and minimal in runtime", async ({ page
     remainingS: expect.any(Number), stage: 1, enemiesAlive: 10, callRemainingS: 0,
   });
   expect(state.activeBuffs).toEqual([]);
+  expect(state.kit).toEqual({
+    weapon: expect.stringMatching(/^(ak47|m4|smg)$/),
+    squad: expect.stringMatching(/^(raiders|british|brazilian)$/),
+    bodyDamage: expect.any(Number), headDamage: 100, reloadS: expect.any(Number), rpm: expect.any(Number),
+  });
   expect(state.assault.remainingS).toBeGreaterThan(115);
   expect(state.assault.remainingS).toBeLessThanOrEqual(120);
   expect(state.ammo).toEqual({

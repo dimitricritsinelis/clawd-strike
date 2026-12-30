@@ -19,6 +19,7 @@ import {
   Vector2,
   Vector3,
 } from "three";
+import { grainStock } from "./merchantGoods";
 import { DeterministicRng } from "../../utils/Rng";
 import {
   Batches, box, catenary, cylinder, srgb, sway, tube, w, wallFrame,
@@ -421,8 +422,23 @@ function counterGoods(batches: Batches, g: CounterGoods): void {
       break;
     }
     case "grain_sack": {
-      add("sack", lathe([[0.0, 0.0], [0.15, 0.0], [0.165, 0.12], [0.16, 0.26], [0.175, 0.3], [0.19, 0.31], [0.17, 0.29]], 14));
-      const heap = new SphereGeometry(0.155, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.42, 1).translate(0, 0.27, 0);
+      // Fold the cuff back over the full sack. Pin the flat bottom and
+      // let the lips crease together while keeping the heap inside the rim.
+      const sack = lathe([[0, 0], [.113, 0], [.144, .018], [.158, .069], [.159, .144],
+        [.143, .205], [.147, .24], [.159, .294], [.167, .281], [.162, .247], [.157, .237]], 28);
+      const p = sack.getAttribute("position");
+      for (let i = 0; i < p.count; i++) {
+        const a = Math.atan2(p.getX(i), p.getZ(i));
+        const y = p.getY(i);
+        const weight = y / .294;
+        const fold = Math.sin(6 * a + y * 9) + .56 * Math.cos(9 * a - y * 4);
+        const bulge = 1 + .047 * weight * fold - .037 * Math.cos(a * 3);
+        p.setXYZ(i, p.getX(i) * bulge, y + .012 * weight * weight * fold, p.getZ(i) * bulge);
+      }
+      sack.computeVertexNormals();
+      add("sack", sack);
+      const heap = new SphereGeometry(.152, 22, 8, 0, Math.PI * 2, 0, Math.PI / 2)
+        .scale(1, .48, 1).translate(0, .265, 0);
       batches.add("stock", jitterColor(heap.applyMatrix4(yaw), srgb(GRAINS[rng.int(0, GRAINS.length)]!), 0.3, rng), frame);
       break;
     }
@@ -506,7 +522,7 @@ function marketMaterials(factory: AtmosphereMaterialFactory): Record<string, Mes
 const MARKET_SHADOW_CASTERS = new Set(["rug", "timber", "brass", "pierced", "iron", "stock", "sack", "ceramic", "trim"]);
 
 export function* buildMarketDressingSteps(
-  data: MarketDressing, factory: AtmosphereMaterialFactory, breezeTime?: { value: number },
+  data: MarketDressing, factory: AtmosphereMaterialFactory, breezeTime?: { value: number }, includeDistricts = false,
 ): Generator<void, Group> {
   const root = new Group();
   root.name = "r8-market";
@@ -521,6 +537,7 @@ export function* buildMarketDressingSteps(
   for (const c of data.lanterns) lanternCluster(batches, c);
   yield;
   for (const g of data.counterGoods) counterGoods(batches, g);
+  if (includeDistricts) grainStock(batches);
   yield;
   batches.build(root, marketMaterials(factory), MARKET_SHADOW_CASTERS);
   return root;

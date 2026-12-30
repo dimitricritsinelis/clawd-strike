@@ -694,11 +694,11 @@ test("human runs survive wave breaks and long pauses while tokens stay single-us
   // 27:57 of play, 51 full three-second intermissions and three seconds of overhead.
   t.mock.timers.tick(1_833_000);
   const result = await desktop.finish({
-    survivalTimeS: 1677, kills: 702, headshots: 0, headshotsPerWave: Array(51).fill(0),
-    shotsFired: 1404, shotsHit: 702, accuracy: 50, finalScore: 39182,
+    survivalTimeS: 1677, kills: 790, headshots: 0, headshotsPerWave: Array(51).fill(0),
+    shotsFired: 1580, shotsHit: 790, accuracy: 50, finalScore: 44638,
   });
   assert.equal(result.status, 200);
-  assert.equal((await store.getChampion(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]))?.score, 39182);
+  assert.equal((await store.getChampion(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]))?.score, 44638);
   assert.equal((await desktop.finish()).status, 409);
   assert.equal((await agent.finish()).status, 410);
 
@@ -913,6 +913,40 @@ test("accepted audits retain their original rules, board, revision, score and wa
   assert.deepEqual(plan.inserts.map(r => [r.score, r.wavesCleared, r.waveReached]),
     [[221, 3, 4], [221, 3, 4], [219, 2, 3]]);
   assert.ok(plan.inserts.every(r => r.buffUsage === null && r.extraKills === null));
+});
+
+test("audit backfill scores the same human board under each token's original wave sizes", () => {
+  const current = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
+  const previous = { ...current, tuningRevision: "desktop-human-baseline-20b39e4fb1b7-r18" };
+  const boardKey = deriveSharedChampionBoardKey(current);
+  assert.equal(deriveSharedChampionBoardKey(previous), boardKey);
+  const start = new Date("2026-03-08T00:00:00.000Z");
+  const finish = new Date(start.getTime() + 60_000);
+  const rows = [
+    ["before", previous, 9, 1277], ["after", current, 8, 1275],
+    ["stale", current, 9, 1277], ["future", previous, 8, 1275],
+  ] as const;
+  const report = planSharedChampionAcceptedRunBackfill({
+    acceptedAudits: rows.map(([run_id, , count, finalScore]) => ({
+      id: run_id, run_id, created_at: finish, payload: { wallElapsedMs: 60_000, summary: {
+        survivalTimeS: 60, kills: 101, shotsFired: 101, shotsHit: 101, accuracy: 100,
+        headshots: 0, headshotsPerWave: Array(count).fill(0), finalScore,
+      } },
+    })),
+    runTokensByRunId: new Map(rows.map(([run_id, identity]) => [run_id, {
+      run_id, ruleset: SHARED_CHAMPION_SCORE_RULESET, board_key: boardKey,
+      tuning_revision: identity.tuningRevision, profile_id: identity.profileId, balance_season: identity.balanceSeason,
+      issued_at: start, claimed_at: finish, expires_at: new Date(start.getTime() + 1_800_000),
+      player_name: "Runner", control_mode: "human", map_id: "bazaar-map",
+      claim_ip_fingerprint: null, claim_user_agent_fingerprint: null,
+      created_ip_fingerprint: null, created_user_agent_fingerprint: null,
+    }])),
+    existingRunIds: new Set(),
+  });
+  assert.deepEqual(report.inserts.map(run => [run.runId, run.score, run.wavesCleared, run.waveReached]), [
+    ["before", 1277, 8, 9], ["after", 1275, 7, 8],
+  ]);
+  assert.deepEqual(report.malformedRunIds, ["stale", "future"]);
 });
 
 test("audit backfill checks assault time and multi-kills against the issued season", () => {

@@ -128,6 +128,12 @@ export type GameplayTuning = DeepReadonly<{
       rng: "seeded";
       recentExclusionCount: number;
       carryAcrossWaves: boolean;
+      berserker?: {
+        fromWave: number;
+        weight: number;
+        stackedFromWave: number;
+        stackedWeight: number;
+      };
     };
     waveCarry: {
       activeBuffs: boolean;
@@ -380,6 +386,11 @@ export function validateGameplayTuning(tuning: GameplayTuning): readonly string[
     errors.push("disabled buffs.pity must use a null maxConsecutiveMisses");
   }
   if (!Number.isInteger(buffs.selection.recentExclusionCount) || buffs.selection.recentExclusionCount < 0) errors.push("buffs.selection.recentExclusionCount must be a non-negative integer");
+  const weights = buffs.selection.berserker;
+  if (weights && (!Object.values(weights).every(n => Number.isSafeInteger(n) && n > 0)
+    || weights.stackedFromWave < weights.fromWave || weights.stackedWeight < weights.weight)) {
+    errors.push("Berserker waves and weights must be positive, nondecreasing integers");
+  }
   for (const [field, value] of Object.entries(buffs)) {
     if (typeof value === "number" && (!isFiniteNumber(value) || value <= 0) && field !== "dropChancePerKill") errors.push(`buffs.${field} must be positive`);
   }
@@ -411,8 +422,10 @@ function defineGameplayTuning(tuning: GameplayTuning): GameplayTuning {
   return deepFreeze(tuning);
 }
 
+const BASE_SELECTION = { rng: "seeded", recentExclusionCount: 2, carryAcrossWaves: true } as const;
+
 /**
- * Canonical balance baseline for every supported gameplay profile.
+ * Canonical balance baseline for both human profiles.
  *
  * Platform capabilities (currently touch availability) live outside this
  * object. Keeping every balance-bearing section behind one immutable value
@@ -526,19 +539,18 @@ export const DESKTOP_HUMAN_BALANCE_BASELINE = deepFreeze({
       carryAcrossWaves: true,
     },
     selection: {
-      rng: "seeded",
-      recentExclusionCount: 2,
-      carryAcrossWaves: true,
+      ...BASE_SELECTION,
+      berserker: { fromWave: 5, weight: 2, stackedFromWave: 8, stackedWeight: 4 },
     },
     waveCarry: {
       activeBuffs: true,
       droppedOrbs: true,
     },
-    standardDurationS: 12,
-    waveStartMinimumS: 6,
+    standardDurationS: 15,
+    waveStartMinimumS: 10,
     orbLifetimeS: 15,
     speedMultiplier: 1.2,
-    rushKillMultiplier: 2,
+    rushKillMultiplier: 1.4,
     rushKillDurationS: 1.5,
     rapidFireIntervalS: 60 / 900,
     rapidFireRpmPerKill: 100,
@@ -620,8 +632,16 @@ export const DESKTOP_AGENT_GAMEPLAY_TUNING = defineGameplayTuning({
   ...DESKTOP_HUMAN_GAMEPLAY_TUNING,
   identity: GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"],
   displayName: "Agent Assault",
-  // Assault already has a hard end. Keep its smaller, self-extending bonus.
-  buffs: { ...DESKTOP_HUMAN_BALANCE_BASELINE.buffs, fixedBerserker: false, killExtensionS: 0.5 },
+  // Preserve the assault clock, equal-weight drops and movement across human wave revisions.
+  buffs: {
+    ...DESKTOP_HUMAN_BALANCE_BASELINE.buffs,
+    selection: BASE_SELECTION,
+    standardDurationS: 12,
+    waveStartMinimumS: 6,
+    rushKillMultiplier: 2,
+    fixedBerserker: false,
+    killExtensionS: 0.5,
+  },
   waves: {
     ...DESKTOP_HUMAN_BALANCE_BASELINE.waves,
     tierProgression: {

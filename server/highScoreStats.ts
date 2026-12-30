@@ -202,8 +202,8 @@ export function deriveRunFields(input: {
     throw new Error("Invalid stored player name.");
   }
   const ruleset = input.ruleset ?? SHARED_CHAMPION_SCORE_RULESET;
-  const wavesCleared = getWavesCleared(input.summary.kills, ruleset);
   const identity = input.profileIdentity ?? null;
+  const wavesCleared = getWavesCleared(input.summary.kills, ruleset, identity);
   return {
     playerName: normalizedPlayerName,
     playerNameKey: normalizePlayerNameKey(normalizedPlayerName),

@@ -77,3 +77,21 @@ test("wind coasts to a stop and Bloodlust shutters only reopen on a new tier", (
   vents.readCombat(state, 0, .1);
   assert.equal(vents.rpmAge, .13);
 });
+
+test("Bloodlust opens a single shutter per tier regardless of the weapon's base RPM", () => {
+  for (const rates of [[900, 1000, 1100, 1200], [975, 1050, 1125, 1200], [1050, 1100, 1150, 1200]]) {
+    const vents = new EdgeFrame("rapid_fire");
+    for (const [tier, rpm] of rates.entries()) {
+      const state = {
+        rpm, bloodlustIntensity: (tier + 1) / 4,
+        steady: 0, shield: 1, strafe: 0, bonusHp: 0, rushS: 0, berserkerKills: 0,
+      };
+      assert.equal(vents.readCombat(state, 0, .1), tier > 0);
+      assert.equal(vents.bloodlustStage, tier);
+      assert.equal(vents.rpmAge, tier ? 0 : Infinity);
+      vents.advance(.1, true);
+      assert.equal(vents.readCombat(state, 0, .1), false);
+      assert.equal(vents.rpmAge, tier ? .1 : Infinity);
+    }
+  }
+});

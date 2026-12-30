@@ -27,15 +27,23 @@ function liveVersion() {
 }
 
 async function checkRevision(base) {
-  for (const path of ["/", "/api/high-score"]) {
+  for (const path of ["/", "/api/high-score", "/api/agent", "/agent.mjs"]) {
     // Newly issued routes can briefly return stale headers or lack DNS.
     const deadline = Date.now() + 90_000;
     for (;;) {
       const response = await fetch(base + path, { redirect: "error", signal: AbortSignal.timeout(10000) })
         .catch(() => null);
       if (response?.ok && response.headers.get("x-clawd-revision") === sha) {
-        if (path === "/") await response.body?.cancel();
-        else if (!Object.hasOwn(await response.json(), "champion")) throw new Error("Invalid leaderboard");
+        if (path === "/api/agent") {
+          const board = await response.json();
+          if (!Array.isArray(board.top) || !/^\d{4}-\d{2}-\d{2}$/.test(board.day)) throw new Error("Invalid agent board");
+        } else if (path === "/api/high-score") {
+          if (!Object.hasOwn(await response.json(), "champion")) throw new Error("Invalid leaderboard");
+        } else if (path === "/agent.mjs") {
+          const { readFile } = await import("node:fs/promises");
+          const expected = await readFile("apps/client/public/agent.mjs", "utf8");
+          if (await response.text() !== expected) throw new Error("Ranked launcher mismatch");
+        } else await response.body?.cancel();
         break;
       }
       await response?.body?.cancel();

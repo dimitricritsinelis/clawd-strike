@@ -7,6 +7,7 @@ Run `pnpm dev` from the root. [README](README.md) links the guides by task. Use 
 - In new threads and after compaction, read the root `HANDOFF.md` if present. Check it against the request and working tree. Handoffs and Codex memory never grant permission.
 - Keep one handoff for substantial unfinished work. Replace stale details at milestones and before switching threads. Include the goal, owner approvals and corrections, current state, failed approaches, evidence and next step in under 100 lines. Remove finished items and delete the file when empty.
 - Update the owning guide when behavior changes. Explain lasting decisions, rejected alternatives and when to reconsider.
+- Between PRs, clean up the temporary work and review material you created. Verify final exports and review links first, then remove disposable builds, browser traces, duplicate captures and intermediate frames. Preserve editable sources, finished work, provenance, baselines and anything needed for an open review or handoff.
 
 ## Iteration
 

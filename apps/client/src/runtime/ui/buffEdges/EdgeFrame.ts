@@ -1,10 +1,12 @@
 import type { BuffType } from "../../buffs/BuffTypes";
+import { lerp } from "../../utils/math";
 
 const SHOCK_INTERVAL_S = .24;
 export const CHAIN_STEP_S = .085;
 
 export type CombatState = {
   rpm: number;
+  bloodlustIntensity?: number;
   rushS: number;
   berserkerKills: number;
   steady: number;
@@ -26,8 +28,8 @@ export class EdgeFrame {
   heat = 0;
   speed = 0;
   strafe = 0;
-  rush = false;
-  rpm = 600;
+  rush = 0;
+  bloodlustStage = 0;
   rpmAge = Infinity;
   steady = 0;
   shield = 1;
@@ -51,7 +53,7 @@ export class EdgeFrame {
   reaction = 0;
   glow!: (x: number, y: number, rx: number, ry: number, power: number, column?: number) => void;
 
-  constructor(readonly type: BuffType) {}
+  constructor(readonly type: BuffType, private readonly rushStrength = 1) {}
 
   shot(hits: number): void {
     this.shotCount++;
@@ -97,19 +99,24 @@ export class EdgeFrame {
     let changed = false;
     switch (this.type) {
       case "rapid_fire": {
-        const rpm = state?.rpm || 600;
-        changed = this.rpm !== rpm;
-        if (changed) this.rpmAge = rpm > 900 && rpm > this.rpm ? 0 : Infinity;
-        this.rpm = rpm;
+        // The game supplies a quarter charge per tier. Standalone AK previews
+        // can still drive the shutters with just a firing rate.
+        const tier = state?.bloodlustIntensity === undefined
+          ? ((state?.rpm ?? 0) - 900) / 100
+          : state.bloodlustIntensity * 4 - 1;
+        const stage = Math.max(0, Math.min(3, Math.round(tier)));
+        changed = this.bloodlustStage !== stage;
+        if (changed) this.rpmAge = stage > this.bloodlustStage ? 0 : Infinity;
+        this.bloodlustStage = stage;
         break;
       }
       case "speed_boost": {
-        const rush = (state?.rushS ?? 0) > 0;
+        const rush = (state?.rushS ?? 0) > 0 ? this.rushStrength : 0;
         changed = this.rush !== rush;
         this.rush = rush;
         this.speed = this.reduced ? 0 : Math.max(speed, this.speed - dt / .24);
         this.strafe = state?.strafe ?? 0;
-        this.travel = this.reduced ? 0 : this.travel + dt * this.speed * (rush ? 3 : 1.5);
+        this.travel = this.reduced ? 0 : this.travel + dt * this.speed * lerp(1.5, 3, rush);
         break;
       }
       case "health_boost": {

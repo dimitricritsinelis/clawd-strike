@@ -43,7 +43,7 @@ export class AgentProgressHud {
   private readonly onProgress = (event: Event): void => {
     const data: unknown = event instanceof CustomEvent ? event.detail : null;
     if (!data || typeof data !== "object") return;
-    const { attempt, role, tactic, uses, best } = data as Record<string, unknown>;
+    const { attempt, role, tactic, uses, best, label: source, world, ranked } = data as Record<string, unknown>;
     if (!isCount(attempt) || !attempt || typeof tactic !== "string"
       || (role !== "trial" && role !== "champion" && role !== "baseline")
       || (uses != null && !isCount(uses)) || (best != null && !isCount(best))) return;
@@ -51,8 +51,13 @@ export class AgentProgressHud {
     if (!label) return;
 
     this.run.textContent = `Run ${attempt} · ${role === "trial" ? "Trial" : role === "champion" ? "Saved" : "Baseline"}`;
+    if (typeof source === "string") this.run.textContent = source.slice(0, 15) + " · Run " + attempt;
     this.uses.textContent = uses == null ? "" : `${uses} ${uses === 1 ? "use" : "uses"}`;
     this.best.textContent = best == null ? "" : `Best ${best.toLocaleString("en-US")}`;
+    if (typeof ranked === "boolean") {
+      this.uses.textContent = ranked ? isCount(best) ? "PB " + best.toLocaleString("en-US") : "Ranked" : "Practice";
+      this.best.textContent = isCount(world) ? "World " + world.toLocaleString("en-US") : "";
+    }
     // Do not re-announce the tactic on every counter update.
     if (this.tactic.textContent !== label) this.tactic.textContent = label;
     this.root.dataset.role = role;

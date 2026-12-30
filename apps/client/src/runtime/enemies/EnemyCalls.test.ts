@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { PerspectiveCamera, Scene } from "three";
 import type { EnemyAk47ShotOptions } from "../audio/WeaponAudio";
 import { WorldColliders } from "../sim/collision/WorldColliders";
+import { parseBlockoutSpec } from "../map/spec/parseMapSpec";
 import { EnemyCalls, type EnemyCallKind } from "./EnemyCalls";
 import { squadTake, type SquadCue } from "../audio/squadTakes";
+import type { SquadId } from "../combat/CombatKit";
 import { EnemyController } from "./EnemyController";
 import { EnemyManager } from "./EnemyManager";
 
@@ -118,27 +121,79 @@ test("hearing contact and gunfire does not change movement, ammo, or shot outcom
   assert.ok(shot && !shot.occluded && shot.behind! > .9 && shot.pan! < 0);
 });
 
-function exchange(kind: EnemyCallKind, first = "enemy_wolf", mag = 3) {
+function exchange(kind: EnemyCallKind, first = "enemy_wolf", mag = 3, atFountain = false, squad: SquadId = "raiders", gap = 2) {
   const calls = new EnemyCalls();
   const actors = [first, first === "enemy_wolf" ? "enemy_ghost" : "enemy_wolf"].map((id, i) => ({
     id, isDead: (): boolean => false, getMag: () => mag, isReloading: (): boolean => false,
-    getPosition: () => ({ x: i * 2, y: 0, z: 4 }), getYaw: () => 0, hasDirectSight: () => kind === "contact" || (i === 1 && (kind === "lost" || kind === "down")),
+    getPosition: () => ({ x: i * gap, y: 0, z: 4 }), getYaw: () => 0, hasDirectSight: () => kind === "contact" || (i === 1 && (kind === "lost" || kind === "down")),
   }));
   const events: { cue: SquadCue; duration: number; sourceId: string; pan: number }[] = [];
   const audio = {
     playEnemyCall(cue: SquadCue, options: EnemyAk47ShotOptions) {
-      const take = squadTake(cue, options.sourceId)!;
+      const take = squadTake(cue, options.sourceId, undefined, squad)!;
       events.push({ cue, duration: take.duration, sourceId: options.sourceId, pan: options.pan ?? 0 });
       return take;
     },
   };
   const player = { id: "player", team: "player" as const, health: 100, position: { x: 0, y: 0, z: 0 }, aimHeightM: 1.5 };
-  const dispatch = (t: number, occluded = false) => calls.dispatch(t, audio, actors, player, false, null,
+  const map = atFountain ? parseBlockoutSpec(JSON.parse(readFileSync(
+    new URL("../../../public/maps/bazaar-map/map_spec.json", import.meta.url), "utf8",
+  ))) : null;
+  if (map) player.position = { x: 26.5, y: 0, z: 42 };
+  const dispatch = (t: number, occluded = false) => calls.dispatch(t, audio, actors, player, false, map,
     source => ({ sourceId: source.id, pan: t > 0 ? .9 : .3, distanceM: 4, occluded }));
   calls.consider(kind, { sourceId: first, distanceM: 5 });
   dispatch(0);
   return { calls, actors, events, player, dispatch, after: events[0]!.duration + .06 };
 }
+
+test("squadmates watching the same lane skip the generic confirmation", () => {
+  const group = exchange("contact", "enemy_wolf", 3, false, "raiders", 1);
+  group.dispatch(group.after);
+  assert.deepEqual(group.events.map(e => e.cue), ["contact"]);
+  assert.ok(group.calls.canSpeak("reload", "enemy_ghost", 3, 4), "the silent partner is still available");
+});
+
+test("a distant answer takes a beat longer and a repeated reload stands alone", () => {
+  const group = exchange("reload", "enemy_wolf", 3, false, "raiders", 8);
+  group.dispatch(group.after);
+  assert.equal(group.events.length, 1);
+  group.dispatch(group.after + .12);
+  assert.equal(group.events[1]?.cue, "covering");
+  group.calls.consider("reload", { sourceId: "enemy_wolf", distanceM: 5 });
+  group.dispatch(15);
+  group.dispatch(15 + group.after + .12);
+  assert.deepEqual(group.events.map(e => e.cue), ["reload", "covering", "reload"]);
+});
+
+test("a quiet check-in requires a close pair who are still searching", () => {
+  const distant = exchange("search", "enemy_wolf", 3, false, "raiders", 6);
+  assert.equal(distant.events[0]?.cue, "search");
+  const group = exchange("search");
+  group.actors[1]!.hasDirectSight = () => true;
+  group.dispatch(group.after);
+  assert.deepEqual(group.events.map(e => e.cue), ["stillWithMe"]);
+});
+
+test("a landmark reply reflects the other speaker's sight when the line lands", () => {
+  for (const sees of [false, true]) {
+    const { actors, dispatch, after, events } = exchange("contact", "enemy_wolf", 3, true);
+    actors[1]!.hasDirectSight = () => sees;
+    dispatch(after);
+    assert.deepEqual(events.map(e => e.cue), ["fountain", sees ? "eyesOn" : "whichSide"]);
+  }
+});
+
+test("another speaker waits for the entire empty reload exchange across all voice banks", () => {
+  for (const squad of ["raiders", "british", "brazilian"] as const) {
+    const { calls, dispatch, events, after } = exchange("reload", "enemy_ghost", 0, false, squad);
+    dispatch(after);
+    assert.deepEqual(events.map(e => e.cue), ["dry", "covering"]);
+    const freeAt = Math.max(3, after + events[1]!.duration);
+    assert.equal(calls.canSpeak("fire", "third", freeAt - .01, 5), false);
+    assert.equal(calls.canSpeak("fire", "third", freeAt, 5), true);
+  }
+});
 
 test("paired calls wait for the full take and use the other raider's live position and cooldown", () => {
   for (const [kind, opener, reply] of [

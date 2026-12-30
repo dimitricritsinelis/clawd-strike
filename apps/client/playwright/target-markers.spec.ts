@@ -67,6 +67,8 @@ test("Bazaar markers, public observations and AK rounds agree at cover", async (
     function check(x: number, z: number, radio = false) {
       place(0, x, z);
       manager.assaultCall = radio ? { caller: controllers[0], endS: manager.getWaveElapsedS() + 1, zoneId: "FOUNTAIN_COURT" } : null;
+      // The ranked pilot observes before the next draw.
+      if (manager.agentSeed !== null) manager.getVisibleTargets(camera, true);
       manager.layoutNameplates(camera, innerHeight);
       const label = readMarker(visuals[0]);
       const other = readMarker(visuals[1]);
@@ -98,7 +100,12 @@ test("Bazaar markers, public observations and AK rounds agree at cover", async (
     window.__debug_set_player_pose!({ x: 24, y: 0, z: 38.5, yawDeg: 90, pitchDeg: 0 });
     place(1, 14, 35.25);
     const overlap = check(12, 35.6);
-    return { west, hidden, radio, east, behind, chest, head, overlap };
+    controllers[1].applyDamage(999);
+    visuals[1].setRenderVisible(false);
+    manager.setAgentSeed(71);
+    const rankedRadio = check(12, 38.5, true);
+    const rankedHidden = check(12, 33, true);
+    return { west, hidden, radio, east, behind, chest, head, overlap, rankedRadio, rankedHidden };
   });
   const red = [255, 66, 55, 255], gold = [255, 220, 74, 255];
   for (const entry of [cases.west, cases.east, cases.radio, cases.overlap, cases.head]) {
@@ -109,14 +116,21 @@ test("Bazaar markers, public observations and AK rounds agree at cover", async (
   }
   expect(cases.chest).toBe("COVER_INDIGO_RETURN");
   expect(cases.radio.visibleTargets[0].callingBackup).toBe(true);
+  expect(cases.rankedRadio.visibleTargets[0].callingBackup).toBe(true);
+  expect(cases.rankedRadio.label).toMatchObject({ visible: true, named: true, opacity: 1, centre: gold });
+  expect(cases.rankedRadio.marker).toMatchObject({ visible: true, named: false, centre: gold });
+  expect(cases.rankedHidden.visibleTargets).toEqual([]);
+  expect(cases.rankedHidden.label.visible).toBe(false);
+  expect(cases.rankedHidden.marker.visible).toBe(false);
+  // Unranked play retains the installed 45% covered-plate opacity.
   for (const entry of [cases.hidden, cases.behind]) {
-    expect(entry.label).toMatchObject({ visible: true, named: true, opacity: .58, edge: [255, 147, 132, 255] });
+    expect(entry.label).toMatchObject({ visible: true, named: true, opacity: .45, edge: [255, 147, 132, 255] });
     expect(entry.label.centre[3]).toBe(0);
     expect(entry.marker.centre[3]).toBe(0);
     expect(entry.visibleTargets).toEqual([]);
     expect(entry.hit).toMatch(/^wall-/);
     expect(entry.remaining).toBeGreaterThan(0);
   }
-  expect(cases.overlap.other).toMatchObject({ visible: true, named: false, opacity: .58 });
+  expect(cases.overlap.other).toMatchObject({ visible: true, named: false, opacity: .45 });
   expect(cases.overlap.other.centre[3]).toBe(0);
 });

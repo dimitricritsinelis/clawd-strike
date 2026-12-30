@@ -4,10 +4,10 @@ import { WorldColliders } from "../sim/collision/WorldColliders";
 import { GAMEPLAY_TUNINGS } from "../tuning/gameplayTuning";
 import { Game, type WeaponShotPayload } from "./Game";
 
-function range(killOnShot = false) {
+function range(killOnShot = false, profile: keyof typeof GAMEPLAY_TUNINGS = "desktop-agent") {
   const rounds: WeaponShotPayload[] = [];
   const game = new Game({
-    controlMode: "agent", gameplayTuning: GAMEPLAY_TUNINGS["desktop-agent"],
+    controlMode: profile === "desktop-agent" ? "agent" : "human", gameplayTuning: GAMEPLAY_TUNINGS[profile],
     mapId: "bazaar-map", seedOverride: 7, deferInputBindings: true, mountEl: {} as HTMLElement,
     createEnvironmentMap: () => null,
     onWeaponShot: shot => {
@@ -26,7 +26,35 @@ function range(killOnShot = false) {
   return { game, rounds };
 }
 
-test("Rush cuts ground inertia, refreshes at twice normal speed and ends on the simulation clock", () => {
+test("human Rush keeps its steady speed and refreshes a 1.5-second 8.4 m/s burst on either input", () => {
+  for (const profile of ["desktop-human", "mobile-human"] as const) {
+    const { game } = range(false, profile);
+    if (profile === "desktop-human") {
+      game.setPointerLocked(true);
+      game["pressedKeys"].add("KeyD");
+    } else {
+      game.setMobileActive(true);
+      game.feedMobileInput({ moveX: 1, moveZ: 0, lookDeltaX: 0, lookDeltaY: 0,
+        fire: false, firePressed: false, jump: false, reload: false, crouch: false });
+    }
+    game.setAdrenalineRush(true);
+    game.update(.1);
+    assert.ok(Math.abs(game.getSpeedMps() - 7.2) < 1e-9);
+    game.onCombatBuffKill();
+    game.update(.1);
+    assert.ok(Math.abs(game.getSpeedMps() - 8.4) < 1e-9);
+    game.onCombatBuffKill();
+    game.onCombatBuffKill();
+    assert.equal(game.getRushRemainingS(), 1.5);
+    const start = game.getPlayerPosition().x;
+    for (let frame = 0; frame < 90; frame++) game.update(1 / 60);
+    assert.ok(Math.abs(game.getPlayerPosition().x - start - 12.6) < 1e-8);
+    game.update(1 / 60);
+    assert.ok(Math.abs(game.getSpeedMps() - 7.2) < 1e-9);
+  }
+});
+
+test("Assault Rush cuts ground inertia, refreshes at twice normal speed and ends on the simulation clock", () => {
   const { game } = range();
   game.setAdrenalineRush(true);
   game.applyAgentAction({ moveX: 1 });
@@ -163,3 +191,27 @@ test("a wave reset carries active ramps, a retry removes them", () => {
   assert.equal(game.getBloodlustRpm(), 0);
   assert.equal(game.getRushRemainingS(), 0);
 });
+
+for (const [weapon, rpm, ramp] of [
+  ["ak47", 600, [900, 1000, 1100, 1200]],
+  ["m4", 750, [975, 1050, 1125, 1200]],
+  ["smg", 960, [1050, 1100, 1150, 1200]],
+] as const) {
+  test(weapon + " accelerates on every Bloodlust tier and restores its own cadence", () => {
+    const { game, rounds } = range();
+    game.setCombatKit({ weapon, squad: "british" });
+    game.setBloodlust(true);
+    for (const rate of ramp) {
+      assert.equal(game.getBloodlustRpm(), rate);
+      game.onCombatBuffKill();
+    }
+    game.setBloodlust(false);
+    game.applyAgentAction({ fire: true });
+    game.update(.01);
+    game.update(60 / rpm - .001);
+    assert.equal(rounds.length, 1);
+    game.update(.001);
+    assert.equal(rounds.length, 2);
+    assert.ok(rounds.every(shot => shot.weapon === weapon));
+  });
+}

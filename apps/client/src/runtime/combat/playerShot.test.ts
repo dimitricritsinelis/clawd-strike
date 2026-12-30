@@ -254,3 +254,16 @@ test("without a buff, only the first target on the ray takes ordinary damage", (
     hitX: 0, hitY: 1.2, hitZ: -4.7, dirX: 0, dirY: 0, dirZ: -1,
   });
 });
+
+for (const [weapon, body] of [["ak47", 25], ["m4", 22], ["smg", 18]] as const) {
+  test(weapon + " body damage, Chain Lightning and locked headshots use the firing gun", () => {
+    const round = { ...shot, weapon };
+    const bodyTest = encounter([[0, -8]]);
+    assert.equal(bodyTest.shoot({}, round).hits[0]?.damage, body);
+    assert.equal(bodyTest.shoot({ lightning: true }, round).hits[0]?.damage, body + 25);
+    const head = encounter([[0, -8]]).shoot({ aimbot: true }, round);
+    assert.equal(head.hits[0]?.isHeadshot, true);
+    assert.equal(head.hits[0]?.damage, 100);
+    assert.equal(head.kills, 1);
+  });
+}

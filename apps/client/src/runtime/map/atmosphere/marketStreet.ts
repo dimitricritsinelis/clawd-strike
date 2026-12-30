@@ -1,6 +1,6 @@
-import { grainMerchant } from "./merchantGoods";
+import { grainMerchant, weaverCounter } from "./merchantGoods";
 import { BufferGeometry, Color, CylinderGeometry, Float32BufferAttribute, LatheGeometry, PlaneGeometry, Vector2, Vector3 } from "three";
-import { box, type Batches, type StreetAtmosphere, type Vec2 } from "./buildStreetAtmosphere";
+import { box, clothGrid, type Batches, type StreetAtmosphere, type Vec2 } from "./buildStreetAtmosphere";
 import { cascade } from "./courtGarden";
 import { bronze, face, iron, limestone, ochre, stone, walnut, wood, type Face } from "./courtGeometry";
 import { buildMarketGate } from "./marketGate";
@@ -51,23 +51,42 @@ export function dressMarket(data: StreetAtmosphere): StreetAtmosphere {
 
 // Warp the cloth around its pole. Creases spread as the fabric falls and
 // the bottom edge picks up the folds instead of ending on a straight line.
-function hanging(f: Face, x: number, top: number, z: number, w: number, h: number, tint: string) {
-  const g = new PlaneGeometry(w, h, 18, 11);
+function hanging(f: Face, x: number, top: number, z: number, w: number, h: number, tint: string, gather = 0) {
+  const rows = [-.068, -.03, 0, .11, .2, .31, .425, .5, .565, .577, .593, .625, .638, .685, .76, .86, .88, .89, .927, .94, .976, 1];
+  const cols = 24;
+  const g = new PlaneGeometry(w, h, cols, rows.length - 1);
   const p = g.getAttribute("position");
   const colors: number[] = [];
+  const phase = x * 22 + h * 7;
+  const dye = new Color(tint);
+  const border = new Color(dye.r > .41 ? "#783e2c" : "#d7ad72");
   for (let i = 0; i < p.count; i++) {
-    const u = (i % 19) / 18;
-    const v = Math.floor(i / 19) / 11;
-    const fold = Math.sin(u * 18.85 + 0.6 * v) * (0.4 + v);
-    p.setXYZ(i, x + p.getX(i), top - h * v + 0.014 * fold * v,
-      z + 0.042 * fold + 0.036 * Math.sin(v * Math.PI));
-    const c = new Color(v === 1 || u === 0 || u === 1 ? "#cf9e5e" : tint);
-    c.multiplyScalar(0.84 + 0.14 * fold);
-    colors.push(c.r, c.g, c.b);
+    const u = (i % (cols + 1)) / cols;
+    const v = rows[Math.floor(i / (cols + 1))]!;
+    // Wrap over the back of the rail before releasing the folds. As the
+    // tucks relax they open unequally and pull the outside corners up.
+    const drop = Math.max(0, v);
+    const side = 2 * u - 1;
+    const pleat = u * 17 + phase + .84 * Math.sin(6 * u + 2 * drop + phase) + side * drop;
+    const fold = Math.sin(pleat) + .31 * Math.sin(2 * pleat + .6);
+    const tilt = gather ? .015 : .061 * Math.cos(phase);
+    const lift = drop * (.009 * fold + .036 * side * side + tilt * side);
+    const wrap = v < -.04 ? -.103 : v < 0 ? -.046 : .009;
+    // A partly drawn sample bunches at the side, then falls free below
+    // the gathered section. The pole and the two attachment corners stay put.
+    const pull = gather * Math.sin(Math.min(drop, .92) * Math.PI * .84) ** 3;
+    const fall = .045 * Math.sin(drop * Math.PI) + drop * (.029 * Math.sin(phase) + .047 * fold);
+    p.setXYZ(i, x + p.getX(i) * (.925 + .075 * drop - .54 * pull) + .042 * pull + .016 * drop * Math.cos(phase),
+      top + (v < -.04 ? -.062 : v < 0 ? .027 : lift - h * v + gather * drop * .108),
+      z + wrap + fall + pull * .054);
+    const band = (gather && (v === .593 || v === .625)) || v === .88 || v === .89 || v === .94 || u === 0 || u === 1;
+    const c = band ? border : dye;
+    const value = (.83 + .19 * fold - .16 * Math.cos(pleat * 2)) * (v < 0 || v === 1 ? .63 : 1);
+    colors.push(value * c.r, value * c.g, value * c.b);
   }
   g.setAttribute("color", new Float32BufferAttribute(colors, 3));
   g.computeVertexNormals();
-  f.colored("cloth", g);
+  f.colored("cloth", clothGrid(g, cols + 1));
 }
 
 // A timber balcony with its own shaded rail and a projecting fabric rack.
@@ -182,7 +201,7 @@ function dryingRack(herb: Face) {
 
 function spice(batches: Batches) {
   roofTerrace(batches);
-  grainMerchant(face(batches, 21, 0, 23, [1, 0]));
+  grainMerchant(batches);
   // Flared copper lips seat the installed spice cones in their trays.
   for (const z of [15.278, 17.228, 24.95, 25.95]) {
     const lip = new LatheGeometry([new Vector2(0.106, 0), new Vector2(0.158, 0.052),
@@ -232,8 +251,10 @@ function textiles(batches: Batches) {
     const n = x === 24 ? 3 : 2;
     for (let i = 0; i < n; i++) {
       const u = x === 24 ? (z > 60 ? 1 : -1) * (i * 0.486 - 0.085) : (i === 0 ? -0.941 : 0.941);
-      hanging(f, u, top + 0.012, rail + 0.044, 0.42, (east ? 0.861 : 1.204) - (i % 2) * 0.201,
-        dyes[(Math.floor(z) + i + x) % dyes.length]!);
+      const weaver = x === 24 && z < 60;
+      const length = weaver ? [1.021, 1.259, 1.148][i]! : (east ? .861 : 1.204) - (i % 2) * .201;
+      hanging(f, u, top + .012, rail + .044, weaver && i === 1 ? .49 : .42, length,
+        dyes[(Math.floor(z) + i + x) % dyes.length]!, weaver && i === 1 ? 1 : 0);
     }
     if (x === 24) {
       const u = z > 60 ? -0.78 : 0.657;
@@ -242,21 +263,7 @@ function textiles(batches: Batches) {
       }
     }
   }
-  const cloth = face(batches, 24, 0.939, 55.285, [1, 0]);
-  // Dyed ends of bolts rolled for the counter, a few softer folded lengths
-  // beside the fitted table runner. Keep the rolls inside the stone reveals.
-  for (let i = 0; i < 3; i++) {
-    const x = [-1.085, -0.905, -0.995][i]!;
-    const y = i === 2 ? 0.246 : 0.091;
-    const color = dyes[2 * i]!;
-    cloth.add("cloth", color, new CylinderGeometry(0.09, 0.09, 0.461, 16).rotateX(Math.PI / 2).translate(x, y, -0.166));
-    cloth.add(wood, cedar, new CylinderGeometry(0.026, 0.026, 0.488, 12).rotateX(Math.PI / 2).translate(x, y, -0.166));
-    cloth.add("cloth", limestone, new CylinderGeometry(0.092, 0.092, 0.033, 16, 1, true).rotateX(Math.PI / 2).translate(x, y, -0.014));
-  }
-  for (let i = 0; i < 4; i++) {
-    cloth.add("cloth", dyes[i + 1]!, box(0.396, 0.068, 0.319).rotateY(Math.sin(i) * 0.124)
-      .translate(1.004 + Math.cos(i) * 0.015, 0.035 + i * 0.068, -0.08));
-  }
+  weaverCounter(face(batches, 24, .94, 55.285, [1, 0]));
   balcony(face(batches, 24, 5.059, 56.2, [1, 0]), 3.219, 1.002, "#963e2b", 247);
   balcony(face(batches, 35, 4.089, 61.192, [-1, 0]), 2.155, 1.194, "#375479", 643);
   balcony(face(batches, 21, 4.151, 66.389, [1, 0]), 2.433, 1.077, "#853a28", 812);

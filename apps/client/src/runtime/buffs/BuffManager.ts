@@ -94,9 +94,10 @@ export class BuffManager {
   private awaitingFirstDrop = true;
   private readonly openingDrop: GameplayTuning["buffs"]["openingDrop"];
   private readonly replayOnRetry: boolean;
-  private readonly dropRollRng: DeterministicRng;
-  private readonly buffTypeRng: DeterministicRng;
-  private readonly bonusRng: DeterministicRng;
+  private dropPool: readonly BuffType[] = BUFF_TYPES;
+  private dropRollRng: DeterministicRng;
+  private buffTypeRng: DeterministicRng;
+  private bonusRng: DeterministicRng;
   private readonly bonusKills: number;
   private berserkerKills = 0;
   private readonly dropChancePerKill: number;
@@ -104,6 +105,7 @@ export class BuffManager {
   private readonly carryPityAcrossWaves: boolean;
   private readonly recentExclusionCount: number;
   private readonly carrySelectionAcrossWaves: boolean;
+  private readonly berserkerWeights: GameplayTuning["buffs"]["selection"]["berserker"];
   private readonly fixedBerserker: boolean;
   private readonly killExtensionS: number;
   private readonly standardDurationS: number;
@@ -128,6 +130,7 @@ export class BuffManager {
     this.recentExclusionCount = tuning?.selection.recentExclusionCount ?? 2;
     this.carrySelectionAcrossWaves = tuning?.selection.carryAcrossWaves ?? true;
     const timers = tuning ?? DESKTOP_HUMAN_BALANCE_BASELINE.buffs;
+    this.berserkerWeights = timers.selection.berserker;
     this.fixedBerserker = timers.fixedBerserker;
     this.killExtensionS = timers.killExtensionS;
     this.bonusKills = timers.berserkerBonusKills;
@@ -146,6 +149,15 @@ export class BuffManager {
     this.bonusRng = rootRng.fork("berserker-bonus");
   }
 
+  /** Ranked rounds use a server-supplied stream and never grant automatic aim. */
+  setAgentSeed(seed: number): void {
+    this.dropPool = BUFF_TYPES.filter(type => type !== "aimbot");
+    const root = new DeterministicRng(seed);
+    this.dropRollRng = root.fork("buff-drop-roll");
+    this.buffTypeRng = root.fork("buff-drop-type");
+    this.bonusRng = root.fork("berserker-bonus");
+  }
+
   setOnBuffActivated(cb: ActivationHandler): void {
     this.onBuffActivated = cb;
   }
@@ -161,6 +173,7 @@ export class BuffManager {
   onEnemyDeath(
     _enemyIndex: number,
     deathPosition: { x: number; y: number; z: number },
+    wave = 1,
   ): BuffDropResult {
     if (this.isBuffActive("berserker")) {
       for (const [type, buff] of this.activeBuffs) {
@@ -193,7 +206,7 @@ export class BuffManager {
     }
 
     this.consecutiveNonDrops = 0;
-    const randomType = this.pickPseudoRandomBuff(this.awaitingFirstDrop ? this.openingDrop.types : BUFF_TYPES);
+    const randomType = this.pickPseudoRandomBuff(this.awaitingFirstDrop ? this.openingDrop.types : this.dropPool, wave);
     this.awaitingFirstDrop = false;
     const def = BUFF_DEFINITIONS[randomType];
     // Defer orb creation to next update() to avoid frame spike during death processing
@@ -208,12 +221,21 @@ export class BuffManager {
     };
   }
 
+  private nextWaveTime(type: BuffType, buff: ActiveBuff): number {
+    if (buff.persistent || (type === "berserker" && this.fixedBerserker)) return buff.remainingS;
+    return Math.max(buff.remainingS, this.waveStartMinimumS);
+  }
+
+  /** Preview the next wave without applying its minimum during the break. */
+  getNextWaveBuffs(): ActiveBuffSnapshot[] {
+    return this.getActiveBuffs().map(buff => ({ ...buff, remainingS: this.nextWaveTime(buff.type, buff) }));
+  }
+
   onNewWave(): void {
     if (!this.carryPityAcrossWaves) this.consecutiveNonDrops = 0;
     if (!this.carrySelectionAcrossWaves) this.recentDrops.length = 0;
     for (const [type, buff] of this.activeBuffs) {
-      if (buff.persistent || (type === "berserker" && this.fixedBerserker)) continue;
-      buff.remainingS = Math.max(buff.remainingS, this.waveStartMinimumS);
+      buff.remainingS = this.nextWaveTime(type, buff);
     }
   }
 
@@ -346,6 +368,10 @@ export class BuffManager {
       return { hit: true, orbIndex: closestIndex, distance: closestDist };
     }
     return { hit: false };
+  }
+
+  get droppedPickups(): readonly BuffOrb[] {
+    return this.droppedOrbs;
   }
 
   /** Reuse the pickup ray for identification. The caller checks world occlusion. */
@@ -491,14 +517,26 @@ export class BuffManager {
    * Pick a buff type using pseudo-random distribution.
    * Excludes types that appeared in the last 2 drops to guarantee variety.
    */
-  private pickPseudoRandomBuff(pool: readonly BuffType[]): BuffType {
+  private pickPseudoRandomBuff(pool: readonly BuffType[], wave: number): BuffType {
     // Filter out types that appeared in the last 2 drops
     const recentSet = this.recentExclusionCount > 0
       ? new Set(this.recentDrops.slice(-this.recentExclusionCount))
       : new Set<BuffType>();
     let candidates = pool.filter((t) => !recentSet.has(t));
     if (candidates.length === 0) candidates = [...pool];
-    const picked = candidates[this.buffTypeRng.int(0, candidates.length)]!;
+    // Only change the type roll. Keep the opening pool, recent exclusions,
+    // seven-kill guarantee and independent bonus stream intact.
+    const weights = this.berserkerWeights;
+    let extra = 0;
+    if (weights && candidates.includes("berserker")) {
+      if (this.isBuffActive("berserker")) {
+        candidates = candidates.filter(type => type !== "berserker");
+      } else if (wave >= weights.fromWave) {
+        const stacked = wave >= weights.stackedFromWave && [...this.activeBuffs.values()].some(buff => !buff.persistent);
+        extra = (stacked ? weights.stackedWeight : weights.weight) - 1;
+      }
+    }
+    const picked = candidates[this.buffTypeRng.int(0, candidates.length + extra)] ?? "berserker";
     this.recentDrops.push(picked);
     // Keep queue bounded
     if (this.recentDrops.length > this.recentExclusionCount) this.recentDrops.shift();

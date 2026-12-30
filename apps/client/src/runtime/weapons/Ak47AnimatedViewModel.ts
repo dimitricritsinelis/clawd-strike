@@ -6,16 +6,23 @@ import {
   DirectionalLight, Group, HemisphereLight, LatheGeometry,
   LoopOnce, Mesh, MeshStandardMaterial, PerspectiveCamera, PointLight,
   Quaternion, Scene, ShaderChunk, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3,
-  type AnimationAction, type IUniform, type Object3D, type SkinnedMesh, type Texture,
+  type AnimationAction, type DirectionalLightShadow, type IUniform, type Object3D, type SkinnedMesh, type Texture,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DeterministicRng } from "../utils/Rng";
 import { createAk47BuffGlow, type BuffWeaponEvent } from "./Ak47BuffGlow";
-import { applyFirstPersonFinish } from "./Ak47Finish";
+import { applyFirstPersonFinish, fitUniform, installContactShade } from "./Ak47Finish";
 import { Ak47Motion, type Ak47MotionShot } from "./Ak47Motion";
 import type { Ak47AmmoSnapshot } from "./Ak47Weapon";
 import { AK47_RELOAD_DURATION_S, AK47_RELOAD_MARKS } from "./ak47ReloadMarks";
+import { WEAPONS, type WeaponId } from "../combat/CombatKit";
+import { installMetal, installWalnut, makeMetalGrain, receiverRelief } from "./WeaponMetal";
+import { makePrimary, makeSlateHardware } from "./KitModels";
+import { KitReload } from "./KitReload";
+import { ViewModelArm } from "./ViewModelArm";
+import { ak47FeelTuning } from "./ak47FeelTuning";
 import type { ViewModelLighting } from "./viewModelLighting";
+import { StreetReflections } from "./StreetReflections";
 
 type WeaponAlignmentSnapshot = {
   loaded: boolean;
@@ -38,13 +45,14 @@ export type WeaponViewModel = {
   /** PlayerGait reports the expected interval in seconds at each footfall. */
   onFootstep?: (intervalS: number) => void;
   onLanding?: (impactMps: number) => void;
+  setWeapon: (id: WeaponId) => void;
   setAmmoState?: (ammo: Ak47AmmoSnapshot) => void;
   setBuffGlow?: (type: BuffType | null, pulse: number, simDt?: number) => void;
   onBuffEvent?: (event: BuffWeaponEvent) => void;
   onBuffShot?: (bloodlust: boolean, bottomless: boolean) => void;
   /** Project an animated weapon anchor into NDC. False if hidden or outside the viewport. */
   projectBuffPoint?: (anchor: "wrist" | "thumb" | "muzzle", out: Vector3) => boolean;
-  setEnvironment?: (environment: Texture | null) => void;
+  setEnvironment?: (environment: Texture | null, streetLighting?: boolean) => void;
   /** World light at the eye; null keeps the neutral studio rig (flat preset). */
   setWorldLighting?: (lighting: ViewModelLighting | null) => void;
   /**
@@ -60,6 +68,13 @@ export function createAk47ViewModel(): WeaponViewModel {
 }
 
 const BASE_POSITION = new Vector3(.147, -.128, -.30);
+// Local sockets share the rig's +X bore axis. Keep each muzzle light and
+// flame at the same scale, even after returning to the original loadout.
+const MOUNTS = {
+  ak47: { offset: new Vector3(), muzzle: [.489, .075, 0], ejection: [-.004, .090, .026], flame: 1, fabric: 0 },
+  m4: { offset: new Vector3(-.012, -.018, -.028), muzzle: [.472, .076, 0], ejection: [-.019, .083, .026], flame: .84, fabric: 1 },
+  smg: { offset: new Vector3(-.009, -.032, -.085), muzzle: [.206, .072, 0], ejection: [-.077, .077, .026], flame: .61, fabric: 2 },
+} as const;
 const BASE_ROLL = -.065;
 const VIEWMODEL_SCALE = .90;
 /** A shot's flash spans about three 60 Hz frames: full, then two fading. */
@@ -100,7 +115,23 @@ const RETURN_FORWARD_RATE = 3;
 const RETURN_RAMP_S = .05;
 /** A reload that starts while the hand is still going home plays up to it at this rate. */
 const CATCH_UP_RATE = 4;
-const RELOAD_RELEASE_S = AK47_RELOAD_MARKS.release;
+function kitMotion(id: WeaponId) {
+  if (id === "ak47") return new Ak47Motion();
+  const { motion } = ak47FeelTuning;
+  const { kick, sway } = motion;
+  const compact = id === "smg";
+  return new Ak47Motion({
+    ...motion,
+    kick: {
+      ...kick,
+      firstShotResetS: WEAPONS[id].resetS,
+      backSpring: { frequency: compact ? 55 : 47, damping: .71 },
+      pitchSpring: { frequency: compact ? 45 : 39, damping: .65 },
+      rollSpring: { frequency: compact ? 34 : 30, damping: .58 },
+    },
+    sway: compact ? { ...sway, lookLagS: .014, spring: { frequency: 16, damping: .72 } } : sway,
+  });
+}
 
 /**
  * The glove's glTF occlusion (ORM red) is permanent. Its ORM blue channel (metallic factor 0) holds the idle
@@ -234,7 +265,15 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private narrowView = 0;
   private readonly weaponRoot = new Group();
   private readonly modelRoot = new Group();
-  private readonly motion = new Ak47Motion();
+  private motion = new Ak47Motion();
+  private readonly millGrain = makeMetalGrain();
+  private akRelief: Texture | null = null;
+  private kitRelief: Texture | null = null;
+  private weapon: WeaponId = "ak47";
+  private kitReload: KitReload | null = null;
+  private arms: ViewModelArm[] = [];
+  private emptyReload = false;
+  private uniformKit: IUniform<number> | null = null;
   private readonly reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)");
   private readonly rng = new DeterministicRng(0x47f1a5);
   private readonly alignment: WeaponAlignmentSnapshot = { loaded: false, dot: -1, angleDeg: 180 };
@@ -280,6 +319,9 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private readonly hemi = new HemisphereLight(0xf2eee6, 0x554d43, .7);
   private readonly ambient = new AmbientLight(0xffffff, 0);
   private worldLit = false;
+  private readonly street = new StreetReflections();
+  private streetLit = false;
+  private worldShadow: DirectionalLightShadow | null = null;
   private sunVisibility = 1;
   private readonly lighting = {
     sunDirection: new Vector3(), sunColor: new Color(), sunIntensity: 0, sunVisible: true,
@@ -421,6 +463,20 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
         }
       });
       const finish = applyFirstPersonFinish(gltf.scene);
+      const solid = gltf.scene.getObjectByName("AK47_Rig_Surfaces")!;
+      const hardware = makeSlateHardware();
+      solid.add(hardware);
+      installContactShade(gltf.scene, [hardware.material]);
+      finish.heldSurfaces.push(hardware.material);
+      const relief = receiverRelief(solid.children.filter(o => o instanceof Mesh).map(o => o.geometry));
+      this.akRelief = relief;
+      for (const surface of finish.heldSurfaces) {
+        if (surface.name === "Oiled walnut handguard") installWalnut(surface, this.millGrain);
+        else installMetal(surface, this.millGrain, relief, surface === hardware.material);
+      }
+      this.uniformKit = fitUniform(finish.clothing, this.millGrain);
+      for (const material of finish.heldSurfaces) this.street.install(material);
+      for (const material of finish.clothing) this.street.install(material, false);
       this.buffGlow = createAk47BuffGlow(gltf.scene, this.viewModelCamera, this.glowMap, this.caseMaterial, finish);
       this.muzzle.add(this.flash, this.flashLight);
       this.mixer = new AnimationMixer(gltf.scene);
@@ -433,9 +489,58 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
       this.reloadAction.play().paused = true;
       this.applyReloadTime();
       this.mixer.update(0);
+      this.arms = [new ViewModelArm(gltf.scene, true), new ViewModelArm(gltf.scene, false)];
       this.alignment.loaded = true;
+      if (this.weapon !== "ak47") this.fitWeapon();
     });
     return this.loadPromise;
+  }
+
+  setWeapon(id: WeaponId): void {
+    if (id === this.weapon) return;
+    this.weapon = id;
+    this.motion = kitMotion(id);
+    if (this.model) this.fitWeapon();
+  }
+
+  private fitWeapon(): void {
+    const root = this.model!;
+    const id = this.weapon;
+    this.kitReload?.dispose();
+    this.kitReload = null;
+    this.kitRelief?.dispose();
+    this.kitRelief = null;
+    this.reset();
+    for (const name of ["AK47_Rig_Surfaces", "Trigger_Surfaces", "Bolt_Surfaces", "Magazine_Surfaces",
+      "MagazineSpare_Surfaces", "MagazineSpare_TopRound"]) root.getObjectByName(name)!.visible = id === "ak47";
+    const mount = MOUNTS[id];
+    this.uniformKit!.value = mount.fabric;
+    // Bonded edges on the compact glove replace the sewn bindings.
+    root.traverse(part => {
+      if (part instanceof Mesh && part.material.name === "Waxed flax stitching") part.visible = id !== "smg";
+    });
+    this.muzzle!.position.fromArray(mount.muzzle);
+    this.ejection!.position.fromArray(mount.ejection);
+    this.flashLight.position.x = .12 * FLASH_SIZE * mount.flame;
+    this.fireAction!.timeScale = WEAPONS[id].rpm / 600;
+    for (const item of this.cases) {
+      item.mesh.scale.setScalar(VIEWMODEL_SCALE);
+      if (id === "smg") item.mesh.scale.y *= .5;
+      if (id === "m4") item.mesh.scale.set(.88, 1.15, .88).multiplyScalar(VIEWMODEL_SCALE);
+    }
+    if (id !== "ak47") {
+      const parts = makePrimary(id);
+      installContactShade(root, [parts.material]);
+      const relief = receiverRelief([parts.receiver.geometry]);
+      this.kitRelief = relief;
+      installMetal(parts.material, this.millGrain, relief, true);
+      this.street.install(parts.material);
+      this.buffGlow!.addWeapon(parts.material, id === "smg");
+      this.kitReload = new KitReload(id, root, parts);
+      for (const arm of this.arms) arm.restore();
+      this.kitReload.update(0, false);
+      for (const arm of this.arms) arm.apply(this.motion.armPose);
+    }
   }
 
   setAspect(aspect: number): void {
@@ -447,14 +552,16 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.viewModelCamera.updateProjectionMatrix();
   }
 
-  setEnvironment(environment: Texture | null): void {
+  setEnvironment(environment: Texture | null, streetLighting = true): void {
     // The world owns this PMREM texture; the viewmodel borrows it without disposing it.
     this.viewModelScene.environment = environment;
+    this.streetLit = !!environment && streetLighting;
     if (!this.worldLit) this.viewModelScene.environmentIntensity = .25;
   }
 
   setWorldLighting(lighting: ViewModelLighting | null): void {
     this.worldLit = lighting !== null;
+    this.worldShadow = lighting?.sunShadow ?? null;
     if (!lighting) {
       this.key.color.set(0xffeedc);
       this.key.intensity = 1.8;
@@ -491,7 +598,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
 
   setAmmoState(ammo: Ak47AmmoSnapshot): void {
     this.reloading = ammo.reloading;
-    const duration = this.reloadAction?.getClip().duration ?? AK47_RELOAD_DURATION_S;
+    if (ammo.reloading) this.emptyReload = !!ammo.emptyReload;
+    const duration = WEAPONS[this.weapon].reload.end;
     if (ammo.reloading) this.reloadTargetS = Math.min(1, Math.max(0, ammo.reloadT01)) * duration;
     // A new reload while the previous one is still shown, e.g. a pre-release
     // press that fires the last round and reloads on the same frame.
@@ -520,7 +628,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.returnElapsedS = 0;
     if (this.clipTimeS <= 1e-4) this.finishReturn(0);
     else if (this.clipTimeS >= duration - 1e-4) this.finishReturn(duration);
-    else this.returnDirection = this.clipTimeS < RELOAD_RELEASE_S ? -1 : 1;
+    else this.returnDirection = this.clipTimeS < WEAPONS[this.weapon].reload.release ? -1 : 1;
   }
 
   /** The hand is home (clip start or end, both the Idle pose). */
@@ -538,7 +646,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
 
   /** Advances a return or catch-up on the render clock. */
   private advanceReloadClip(dt: number): void {
-    const duration = this.reloadAction?.getClip().duration ?? AK47_RELOAD_DURATION_S;
+    const duration = WEAPONS[this.weapon].reload.end;
     if (this.returnDirection !== 0) {
       const forward = this.returnDirection > 0;
       const peak = forward ? RETURN_FORWARD_RATE : RETURN_BACKWARD_RATE;
@@ -568,12 +676,12 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     const action = this.reloadAction;
     if (action) {
       action.paused = true;
-      action.time = this.clipTimeS;
+      action.time = this.kitReload?.handTime(this.clipTimeS, this.emptyReload) ?? this.clipTimeS;
     }
     const shown = this.reloadShown ? 1 : 0;
     this.idleAction?.setEffectiveWeight(1 - shown);
     action?.setEffectiveWeight(shown);
-    const away = handAway(this.clipTimeS / AK47_RELOAD_DURATION_S) * shown;
+    const away = handAway((action?.time ?? 0) / AK47_RELOAD_DURATION_S) * shown;
     for (const contact of this.idleContact) contact.value = 1 - away;
   }
 
@@ -597,7 +705,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.flashCoreMaterial.rotation = this.rng.range(-Math.PI, Math.PI);
     this.flashPlume.material.map = this.flashTextures[(this.flashVariant + 1) % FLASH_VARIANTS]!;
     this.flashPlume.material.rotation = this.flashCoreMaterial.rotation + 1.4;
-    this.flash.scale.setScalar(FLASH_SIZE);
+    this.flash.scale.setScalar(FLASH_SIZE * MOUNTS[this.weapon].flame);
     this.flashScale = this.rng.range(.34, .44);
     this.flashStrength = this.rng.range(.8, 1);
     this.viewModelCamera.updateMatrixWorld(true);
@@ -648,12 +756,16 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     if (this.cameraDelta.lengthSq() > 4) this.cameraDelta.set(0, 0, 0);
     const pose = this.motion.pose;
     this.weaponRoot.position.set(BASE_POSITION.x + pose.x, BASE_POSITION.y + pose.y, BASE_POSITION.z + pose.z);
+    this.weaponRoot.position.add(MOUNTS[this.weapon].offset);
     this.weaponRoot.position.x -= .061 * this.narrowView;
     this.weaponRoot.position.y -= .075 * this.narrowView;
     this.weaponRoot.rotation.set(pose.pitch, pose.yaw, BASE_ROLL + pose.roll);
     this.advanceReloadClip(dt);
+    for (const arm of this.arms) arm.restore();
     // Keep the bolt's first visible pose even when a slow frame spans its entire cycle.
     this.mixer?.update(this.shotPending ? Math.min(dt, 1 / 60) : dt);
+    this.kitReload?.update(this.reloadShown ? this.clipTimeS : 0, this.emptyReload);
+    for (const arm of this.arms) arm.apply(this.motion.armPose);
     if (!this.shotPending) this.flashAge += dt;
     this.shotPending = false;
     const life = Math.max(0, 1 - this.flashAge / FLASH_SECONDS);
@@ -732,7 +844,10 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   }
 
   private updateLighting(dt: number): void {
+    const mapped = this.street.setShadow(this.streetLit ? this.worldShadow : null, this.cameraPosition,
+      this.viewModelCamera.quaternion);
     if (!this.worldLit) {
+      this.street.update(0, 0, false, 0);
       this.fill.color.set(0xfff1dc);
       this.fill.intensity = .35;
       this.edge.intensity = 0;
@@ -744,15 +859,16 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     // Exposed metal reflects far more sky and warm stone than it does
     // under awnings. A fixed environment made the top edge look painted on.
     const lit = this.sunVisibility;
+    this.street.update(this.cameraPosition.x, this.cameraPosition.z, this.streetLit, lit);
     this.viewModelScene.environmentIntensity = this.lighting.environmentIntensity * (1.90 + 1.50 * lit);
     this.hemi.intensity = this.lighting.hemiIntensity * (.97 + .37 * lit);
     this.key.color.copy(this.lighting.sunColor).lerp(this.bounce, .64);
-    this.key.intensity = this.lighting.sunIntensity * (.085 + .57 * lit);
+    this.key.intensity = this.lighting.sunIntensity * (mapped ? .655 : .085 + .57 * lit);
     // Subtle warm fill on the shadow side and a cool grazing highlight
     // in shade so the silhouette survives a dark wall.
     this.fill.color.copy(this.bounce).lerp(this.hemi.groundColor, .24);
-    this.fill.intensity = .55 + .55 * lit;
-    this.edge.intensity = .44 + .22 * lit;
+    this.fill.intensity = this.streetLit ? .29 + .43 * lit : .55 + .55 * lit;
+    this.edge.intensity = this.streetLit ? .24 + .18 * lit : .44 + .22 * lit;
     this.key.position.copy(this.lighting.sunDirection).multiplyScalar(2);
     this.key.target.position.set(0, 0, 0);
     this.key.target.updateMatrixWorld();
@@ -766,12 +882,14 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.speed = this.rightMps = this.forwardMps = this.verticalMps = 0;
     this.grounded = true;
     this.rng.reset();
+    for (const arm of this.arms) arm.restore();
     this.mixer?.stopAllAction();
     this.idleAction?.reset().play();
     if (this.idleAction) this.idleAction.paused = true;
     this.reloadAction?.reset().play();
     if (this.reloadAction) this.reloadAction.paused = true;
     this.reloading = false;
+    this.emptyReload = false;
     this.reloadTargetS = 0;
     this.clipTimeS = 0;
     this.reloadShown = false;
@@ -781,6 +899,9 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.reloadSerial = undefined;
     this.applyReloadTime();
     this.mixer?.update(0);
+    this.kitReload?.update(0, false);
+    // A restart can draw this frame before the next camera tick.
+    for (const arm of this.arms) arm.apply(this.motion.armPose);
     this.flashAge = 1;
     this.flashStrength = this.flashAmount = 0;
     this.flashVariant = -1;
@@ -795,6 +916,10 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   }
 
   private disposeModel(): void {
+    this.kitReload?.dispose();
+    this.kitReload = null;
+    this.kitRelief?.dispose();
+    this.kitRelief = null;
     this.buffGlow?.dispose();
     this.buffGlow = null;
     this.flash.removeFromParent();
@@ -816,6 +941,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     for (const texture of textures) texture.dispose();
     for (const material of materials) material.dispose();
     this.model?.removeFromParent();
+    this.arms.length = 0;
     this.idleContactMaterials.length = 0;
     this.idleContact.length = 0;
     this.model = null;
@@ -828,6 +954,9 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.disposeModel();
     for (const texture of this.flashTextures) texture.dispose();
     this.glowMap.dispose();
+    this.millGrain.dispose();
+    this.street.dispose();
+    this.akRelief?.dispose();
     this.flashCoreMaterial.dispose();
     this.flashPlume.material.dispose();
     this.flashGlowMaterial.dispose();

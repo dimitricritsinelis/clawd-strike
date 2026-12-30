@@ -1,3 +1,4 @@
+import type { describeKit } from "../combat/CombatKit";
 import type { HitDirection } from "../../../../shared/agentAssault";
 import type { PublicBuffCaption } from "../../../../shared/publicAgentContract";
 import type { Game } from "../game/Game";
@@ -12,6 +13,7 @@ export type RevealPhase = "warming" | "ready" | "revealing" | "active";
 
 export type PublicAgentFeedbackEventInput =
   | { type: "damage-taken"; amount?: number; direction?: HitDirection }
+  | { type: "footstep" | "gunshot"; direction: HitDirection }
   | { type: "backup-started" | "backup-interrupted" | "backup-completed" }
   | { type: "enemy-hit" }
   | { type: "kill" }
@@ -27,6 +29,7 @@ type PublicAgentFeedback = {
 };
 
 export type RuntimeTextState = {
+  kit: ReturnType<typeof describeKit>;
   apiVersion: number;
   mode: "runtime";
   profile: GameplayProfileIdentity;
@@ -315,6 +318,7 @@ export type RuntimeTextState = {
 };
 
 export type PublicAgentRunSummary = {
+  kit: ReturnType<typeof describeKit>;
   survivalTimeS: number;
   kills: number;
   headshots: number;
@@ -328,6 +332,7 @@ export type PublicAgentRunSummary = {
 };
 
 export type PublicAgentObserveState = {
+  kit: ReturnType<typeof describeKit>;
   apiVersion: number;
   contract: "public-agent-v1";
   mode: "loading-screen" | "runtime";
@@ -356,7 +361,9 @@ export type PublicAgentObserveState = {
   assault?: { stage: number; remainingS: number; enemiesAlive: number; callRemainingS: number };
   activeBuffs?: PublicBuffCaption[];
   feedback?: PublicAgentFeedback | null;
-  perception: ReturnType<Game["getPublicPerception"]>;
+  perception: ReturnType<Game["getPublicPerception"]> & {
+    visibleOrbs?: { yawOffsetDeg: number; pitchOffsetDeg: number }[];
+  };
 };
 
 export type RuntimeHandle = {

@@ -97,3 +97,17 @@ test("reflected sunlight depends on the overhead cover, sun direction and receiv
   noon.dispose();
   late.dispose();
 });
+
+test("street wear follows wall edges and leaves an open junction clean", () => {
+  const plan = bakeBazaarLight([20, 30].map(x => ({
+    id: "bay-" + x, zoneId: "street", kind: "flat", elevationM: 0, rect: { x, y: 30, w: 10, h: 10 },
+  })));
+  const { data, width, height, depth } = plan.image;
+  assert.ok(data instanceof Uint8Array);
+  const distance = (x: number) => data[2 * ((depth - 1) * height * width + 111 * width + Math.round((x + 22) * 3))]!;
+  assert.equal(distance(19), 0);
+  assert.ok(distance(20) > 0 && distance(20) < distance(21));
+  assert.ok(distance(21) < distance(24));
+  assert.equal(distance(30), distance(24));
+  plan.dispose();
+});

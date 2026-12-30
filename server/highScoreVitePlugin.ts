@@ -1,5 +1,6 @@
+import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Connect, Plugin, ViteDevServer } from "vite";
+import type { Connect, Plugin, PreviewServer, ViteDevServer } from "vite";
 import {
   handleSharedChampionStatsDailyRequest,
   handleSharedChampionStatsNamesRequest,
@@ -13,6 +14,10 @@ import {
 } from "./highScoreRunApi";
 import { createInMemorySharedChampionStore } from "./highScoreStoreImpl";
 
+import { handleAgentRequest, AGENT_MAX_BYTES } from "./agent/api";
+import { createMemoryAgentStore } from "./agent/store";
+
+const ranked = createMemoryAgentStore();
 const devStore = createInMemorySharedChampionStore();
 
 type SharedChampionRouteHandler = (
@@ -21,6 +26,7 @@ type SharedChampionRouteHandler = (
 ) => Promise<Response>;
 
 const routeHandlers = new Map<string, SharedChampionRouteHandler>([
+  ["/api/agent", request => handleAgentRequest(request, ranked)],
   ["/api/high-score", handleSharedChampionRequest],
   ["/api/run/start", handleSharedChampionRunStartRequest],
   ["/api/run/finish", handleSharedChampionRunFinishRequest],
@@ -36,7 +42,11 @@ async function readRequestBody(request: IncomingMessage): Promise<string | undef
   }
 
   const chunks: Buffer[] = [];
+  const limit = request.url?.split("?")[0] === "/api/agent" ? AGENT_MAX_BYTES : 256 * 1024;
+  let size = 0;
   for await (const chunk of request) {
+    size += Buffer.byteLength(chunk);
+    if (size > limit) throw new RangeError("Payload too large");
     if (typeof chunk === "string") {
       chunks.push(Buffer.from(chunk));
       continue;
@@ -75,34 +85,45 @@ async function writeWebResponse(response: Response, rawResponse: ServerResponse)
 }
 
 export function createSharedChampionDevPlugin(): Plugin {
-  return {
-    name: "shared-champion-dev-api",
-    configureServer(server: ViteDevServer) {
-      server.middlewares.use(async (
-        request: IncomingMessage,
-        response: ServerResponse,
-        next: Connect.NextFunction,
-      ) => {
-        const pathname = request.url ? new URL(request.url, "http://127.0.0.1").pathname : "";
+  function install(server: ViteDevServer | PreviewServer, preview = false) {
+    server.middlewares.use(async (
+      request: IncomingMessage,
+      response: ServerResponse,
+      next: Connect.NextFunction,
+    ) => {
+      const pathname = request.url ? new URL(request.url, "http://127.0.0.1").pathname : "";
 
-        const handler = routeHandlers.get(pathname);
-        if (!handler) {
-          next();
+      const handler = routeHandlers.get(pathname);
+      if (!handler || (preview && pathname !== "/api/agent")) {
+        next();
+        return;
+      }
+
+      try {
+        const webRequest = await toWebRequest(request);
+        const webResponse = await handler(webRequest, devStore);
+        await writeWebResponse(webResponse, response);
+      } catch (error) {
+        if (error instanceof RangeError && error.message === "Payload too large") {
+          response.writeHead(413).end();
           return;
         }
-
-        try {
-          const webRequest = await toWebRequest(request);
-          const webResponse = await handler(webRequest, devStore);
-          await writeWebResponse(webResponse, response);
-        } catch (error) {
-          console.error("[shared-champion] dev middleware failed", error);
-          response.statusCode = 500;
-          response.setHeader("content-type", "application/json; charset=utf-8");
-          response.setHeader("cache-control", "no-store");
-          response.end(JSON.stringify({ error: "Shared champion dev middleware failed." }));
-        }
-      });
+        console.error("[shared-champion] dev middleware failed", error);
+        response.statusCode = 500;
+        response.setHeader("content-type", "application/json; charset=utf-8");
+        response.setHeader("cache-control", "no-store");
+        response.end(JSON.stringify({ error: "Shared champion dev middleware failed." }));
+      }
+    });
+  }
+  return {
+    name: "shared-champion-dev-api",
+    configureServer(server) { install(server); },
+    configurePreviewServer(server) {
+      // Vite preview sets NODE_ENV=production. Its local memory board needs a
+      // fresh process-only key. No development key is accepted by the Worker.
+      process.env.PRIVACY_HASH_SECRET = randomBytes(32).toString("hex");
+      install(server, true);
     },
   };
 }

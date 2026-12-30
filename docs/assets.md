@@ -30,9 +30,17 @@ To change the six falls, edit [falls.py](../assets/source/enemy-raider/falls.py)
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 --python assets/source/enemy-raider/falls.py
 ```
 
-This saves an editable action review in `artifacts/raider-falls/falls.blend` and writes [raiderFalls.json](../apps/client/src/runtime/enemies/raiderFalls.json). Each 30 Hz sample gives travel and hip height in metres, then the pelvis, spine, chest and head angles in radians. Keep these one-shot controls separate from the nine looping GLB clips. Review the final motion in game because the runtime supplies stride, joint contacts and rifle release.
+This saves an editable action review in `artifacts/raider-falls/falls.blend` and writes [raiderFalls.json](../apps/client/src/runtime/enemies/raiderFalls.json). Each 30 Hz sample gives travel and hip height in metres, then the pelvis, spine, chest and head angles in radians. Keep these one-shot controls separate from the ten looping GLB clips. Review the final motion in game because the runtime supplies stride, joint contacts and rifle release.
+
+Check the [movement targets](raider-motion.md) before editing the skeleton. Run `pnpm test apps/client/src/runtime/enemies/RaiderLocomotion.test.ts apps/client/src/runtime/enemies/RaiderAnimation.test.ts apps/client/src/runtime/enemies/RaiderFall.test.ts` and `pnpm test:e2e enemy-raider.spec.ts`. Inspect the actual sole, shoulder, wrist and muzzle through direction changes, the radio reach and release against a wall. The [runtime guide](architecture.md) explains the transition from a planted boot to a free swing. The running leap and trailing cloak belong to the studio study only. Adding a traversal action or changing the playable silhouette would require a separate gameplay and clearance review.
 
 Keep the Blender scene, three reviewed texture exports, GLB and provenance together. Inspect the face straight on and from above with the rifle lowered, the fingers from both sides and the holster in a sprint. An aligned rifle can hide holes in a still. The map-only QA renderer substitutes fallback enemies, so also check a normal local match.
+
+The two [opposing uniforms](../assets/source/enemy-raider/uniforms.md) use the installed character rig and atlas. Check their trim ranges, radio hand position, head silhouettes, sleeves, falls and grips at both detail levels after a donor export. The [new primaries](../assets/source/kit-viewmodels.provenance.json) share the first-person arm rig. Follow the [practice kit guide](weapons.md#bazaar-practice-kits) for motion and audio checks.
+
+### Voice masters
+
+Preserve the dry studio folders `artifacts/callout-install/takes`, `artifacts/callout-lab/takes` and `artifacts/kit-audio/raw` with the original casting and direction records. The MP3 exports cannot replace these local inputs. From the root, run `python3 assets/source/audio/master_calls.py` with NumPy 2.4.6, SciPy 1.17.1 and SoundFile 0.14.0. The script reads the three tracked provenance files before overwriting the matching exports, tables and checksums. Compare both voices in each squad and verify timing in `squad-audio.spec.ts` and `kit-audio.spec.ts`. Preserve the original actor references when replacing a cut.
 
 ## Bazaar packages
 

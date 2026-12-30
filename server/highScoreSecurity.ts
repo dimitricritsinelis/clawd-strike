@@ -78,7 +78,7 @@ function getPrivacyHashSecret(): string {
   return DEV_FALLBACK_PRIVACY_HASH_SECRET;
 }
 
-function fingerprintValue(namespace: string, value: string): string {
+export function fingerprintValue(namespace: string, value: string): string {
   return createHmac("sha256", getPrivacyHashSecret())
     .update(`${namespace}:${value}`)
     .digest("hex");

@@ -33,5 +33,3 @@ export const AK47_RELOAD_MARKS = Object.freeze({
   /** Rifle settled at idle. */
   end: 1.7,
 });
-
-export type Ak47ReloadMark = keyof typeof AK47_RELOAD_MARKS;

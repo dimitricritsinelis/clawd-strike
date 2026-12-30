@@ -19,6 +19,7 @@ export function playConfig(hyperdriveId: string, revision: string) {
     },
     env: {
       SCORES: bindings.hyperdrive({ id: hyperdriveId }),
+      AGENT_LIMIT: bindings.rateLimit({ namespace: "481201", simple: { limit: 150, period: 10 } }),
       PRIVACY_HASH_SECRET: bindings.secret(),
       NODE_ENV: bindings.text("production"),
       CLAWD_RELEASE_SHA: bindings.text(revision),

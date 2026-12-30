@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import type { SquadId } from "../combat/CombatKit";
 import {
   AnimationClip, Bone, Box3, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, Ray, Skeleton,
   SkinnedMesh, Texture, Uint16BufferAttribute, Vector3, type Object3D,
 } from "three";
 import { WorldColliders } from "../sim/collision/WorldColliders";
 import { selectFall } from "./RaiderFall";
+import { SquadUniform } from "./SquadUniform";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   FLINCH_PEAK_S, FLINCH_PITCH_RAD, FlinchSpring, HEADSHOT_HEAD_SNAP_RAD, RaiderAnimation, RaiderMotion,
@@ -992,13 +994,21 @@ test("One Tap drives the installed rig along the shot and yields to cover on the
   fall(true, 0, false, wall);
 });
 
-test("both raider meshes stay supported on walls, low cover, steps and ramps", async t => {
+for (const squad of ["raiders", "british", "brazilian"] as const) {
+  test(`both ${squad} meshes stay supported on walls, low cover, steps and ramps`, async t => {
+    await checkFallSupport(squad, t);
+  });
+}
+
+async function checkFallSupport(squad: SquadId, t: TestContext) {
   const { scene, animations } = await loadRaider();
   const root = new Group();
   root.rotation.y = Math.PI / 2;
   root.add(scene);
   const animation = new RaiderAnimation(scene, animations);
   t.after(() => animation.dispose());
+  new SquadUniform(scene, "Hawk").setSquad(squad);
+  animation.setSquad(squad);
   const bounds = { x: -8, y: -8, w: 16, h: 16 };
   const wall = { id: "back", kind: "wall" as const, min: { x: -3, y: 0, z: .58 }, max: { x: 3, y: 2.15, z: 1.18 } };
   const corner = { ...wall, id: "side", min: { x: .58, y: 0, z: -3 }, max: { x: 1.18, y: 2.15, z: 3 } };
@@ -1155,7 +1165,7 @@ test("both raider meshes stay supported on walls, low cover, steps and ramps", a
     animation.updateFall(1.25);
     assert.ok(foot.getWorldPosition(p).distanceTo(rest) < .00001, name + " contact changed on replay");
   }
-});
+}
 
 function bootVertices(mesh: SkinnedMesh, name: string): number[] {
   const { skinIndex, skinWeight, position } = mesh.geometry.attributes;

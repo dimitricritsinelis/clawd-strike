@@ -45,7 +45,8 @@ export type TacticalGraph = {
   zoneAdjacency: Map<string, string[]>;
   zoneById: Map<string, RuntimeBlockoutZone>;
   surfaceResolver: TraversalSurfaceResolver;
-  edgeCosts: Map<string, number>;
+  nodeIndex: Map<string, number>;
+  links: { to: number; cost: number }[][];
 };
 
 const ZONE_TYPES = new Set([
@@ -610,11 +611,15 @@ export function buildTacticalGraph(
   for (const edge of explicitEdges) {
     explicitZoneCosts.set(nodeEdgeKey(edge.fromZoneId, edge.toZoneId), Math.max(0.01, edge.cost ?? 1));
   }
-  const edgeCosts = new Map<string, number>();
-  for (const node of finalizedNodes) {
+  // Index static edges once. Path searches retain the exact authored cost,
+  // adjacency order and sorted node order without rebuilding keys per visit.
+  const nodeIndex = new Map(finalizedNodes.map((node, i) => [node.id, i]));
+  const links = finalizedNodes.map(node => {
+    const neighbors: { to: number; cost: number }[] = [];
     for (const neighborId of node.adjacency) {
-      const neighbor = nodeById.get(neighborId);
-      if (!neighbor) continue;
+      const to = nodeIndex.get(neighborId);
+      if (to === undefined) continue;
+      const neighbor = finalizedNodes[to]!;
       const authoredCost = node.zoneId === neighbor.zoneId
         ? null
         : explicitZoneCosts.get(nodeEdgeKey(node.zoneId, neighbor.zoneId)) ?? null;
@@ -622,9 +627,10 @@ export function buildTacticalGraph(
       // when the two room centres are twenty metres apart. Treating this
       // as a flat distance made long detours cheaper than a nearby gate.
       const length = Math.hypot(node.x - neighbor.x, node.y - neighbor.y, node.z - neighbor.z);
-      edgeCosts.set(nodeEdgeKey(node.id, neighbor.id), Math.max(0.01, length) * (authoredCost ?? 1));
+      neighbors.push({ to, cost: Math.max(0.01, length) * (authoredCost ?? 1) });
     }
-  }
+    return neighbors;
+  });
   const finalizedZoneNodes = new Map<string, TacticalNode[]>();
   for (const [zoneId, entries] of zoneNodes.entries()) {
     finalizedZoneNodes.set(
@@ -644,7 +650,8 @@ export function buildTacticalGraph(
     zoneAdjacency,
     zoneById,
     surfaceResolver,
-    edgeCosts,
+    nodeIndex,
+    links,
   };
 }
 
@@ -712,51 +719,45 @@ export function findTacticalPath(
   if (!graph || !startNodeId || !goalNodeId) return [];
   if (startNodeId === goalNodeId) return [startNodeId];
 
-  // Reaching the far door by cutting through the occupied room defeats
-  // a flank. Only the selected doorway is reachable inside that zone.
-  const excludedZone = enterThroughGoal ? graph.nodeById.get(goalNodeId)?.zoneId : undefined;
-  const unvisited = new Set<string>(graph.nodes.map((node) => node.id));
-  const distance = new Map<string, number>([[startNodeId, 0]]);
-  const prev = new Map<string, string | null>([[startNodeId, null]]);
+  const start = graph.nodeIndex.get(startNodeId);
+  const goal = graph.nodeIndex.get(goalNodeId);
+  if (start === undefined || goal === undefined) return [startNodeId];
 
-  while (unvisited.size > 0) {
-    let currentId: string | null = null;
-    let currentDistance = Number.POSITIVE_INFINITY;
-    for (const candidateId of unvisited) {
-      const candidateDistance = distance.get(candidateId) ?? Number.POSITIVE_INFINITY;
-      if (candidateDistance < currentDistance) {
-        currentId = candidateId;
-        currentDistance = candidateDistance;
-      }
+  // The graph is sparse. Dijkstra only needs to compare reached, unsettled
+  // nodes. Break equal costs by original node order, never discovery order.
+  const frontier = [start];
+  const distances = new Float64Array(graph.nodes.length).fill(Infinity);
+  const previous = new Int32Array(graph.nodes.length);
+  distances[start] = 0;
+  const excludedZone = enterThroughGoal ? graph.nodes[goal]!.zoneId : undefined;
+
+  while (frontier.length) {
+    let best = 0;
+    for (let i = 1; i < frontier.length; i++) {
+      const a = frontier[i]!, b = frontier[best]!;
+      if (distances[a]! < distances[b]! || (distances[a] === distances[b] && a < b)) best = i;
     }
-    if (!currentId || !Number.isFinite(currentDistance)) break;
-    unvisited.delete(currentId);
-    if (currentId === goalNodeId) break;
-    const current = graph.nodeById.get(currentId);
-    if (!current) continue;
-
-    for (const neighborId of current.adjacency) {
-      if (!unvisited.has(neighborId)) continue;
-      if (excludedZone && neighborId !== goalNodeId && graph.nodeById.get(neighborId)?.zoneId === excludedZone) continue;
-      const candidateDistance = currentDistance
-        + (graph.edgeCosts.get(nodeEdgeKey(currentId, neighborId)) ?? 1);
-      if (candidateDistance < (distance.get(neighborId) ?? Number.POSITIVE_INFINITY)) {
-        distance.set(neighborId, candidateDistance);
-        prev.set(neighborId, currentId);
+    const current = frontier[best]!;
+    if (current === goal) {
+      const path = [goalNodeId];
+      for (let i = goal; i !== start;) {
+        i = previous[i]!;
+        path.push(graph.nodes[i]!.id);
       }
+      return path.reverse();
+    }
+    frontier[best] = frontier[frontier.length - 1]!;
+    frontier.pop();
+    for (const { to, cost } of graph.links[current]!) {
+      // No other doorway inside the occupied room may shorten a flank.
+      if (excludedZone && to !== goal && graph.nodes[to]!.zoneId === excludedZone) continue;
+      const candidate = distances[current]! + cost;
+      // All weights are positive, so settled distances can never improve.
+      if (candidate >= distances[to]!) continue;
+      if (distances[to] === Infinity) frontier.push(to);
+      distances[to] = candidate;
+      previous[to] = current;
     }
   }
-
-  if (prev.has(goalNodeId)) {
-    const path = [goalNodeId];
-    let cursor = prev.get(goalNodeId) ?? null;
-    while (cursor) {
-      path.push(cursor);
-      cursor = prev.get(cursor) ?? null;
-    }
-    path.reverse();
-    return path;
-  }
-
   return [startNodeId];
 }

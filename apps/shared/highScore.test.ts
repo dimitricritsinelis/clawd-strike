@@ -23,6 +23,9 @@ test("wave progress and score advance only after the last reinforcement", () => 
     [4, 12, 44, 360],
     [5, 14, 58, 542],
     [6, 14, 72, 752],
+    [7, 14, 86, 990],
+    [8, 16, 102, 1294],
+    [9, 16, 118, 1630],
   ] as const;
   for (const [wave, size, kills, score] of waves) {
     assert.equal(getWaveEnemyCount(wave), size);
@@ -31,6 +34,41 @@ test("wave progress and score advance only after the last reinforcement", () => 
     assert.equal(getWavesCleared(kills + 1), wave);
     assert.equal(calculateSharedChampionScore(kills, []), score);
   }
+});
+
+test("a 16-kill wave eight applies only to r19+ human runs", () => {
+  const rules = SHARED_CHAMPION_SCORE_RULESET;
+  const summary = {
+    survivalTimeS: 60, kills: 102, shotsHit: 102, shotsFired: 102, accuracy: 100,
+    headshots: 16, headshotsPerWave: [0, 0, 0, 0, 0, 0, 0, 16], finalScore: 1598,
+  };
+  const original = { ...summary, headshotsPerWave: [0, 0, 0, 0, 0, 0, 0, 14, 2], finalScore: 1606 };
+  for (const profileId of ["desktop-human", "mobile-human"] as const) {
+    const current = GAMEPLAY_PROFILE_IDENTITIES[profileId];
+    assert.equal(getWavesCleared(101, rules, current), 7);
+    assert.equal(validateSharedChampionRunSummary(summary, 60_000, rules, current).ok, true);
+    assert.equal(validateSharedChampionRunSummary(original, 60_000, rules, current).ok, false);
+    for (const tuningRevision of [profileId + "-baseline-20b39e4fb1b7-r18", "previous-release", "old-r19"]) {
+      const previous = { ...current, tuningRevision };
+      assert.equal(getWavesCleared(101, rules, previous), 8);
+      assert.equal(validateSharedChampionRunSummary(original, 60_000, rules, previous).ok, true);
+      assert.equal(validateSharedChampionRunSummary(summary, 60_000, rules, previous).ok, false);
+    }
+    assert.equal(getWavesCleared(101, LEGACY_FIXED_WAVE_RULESET, current), 10);
+  }
+});
+
+test("Agent scoring still advances every fourteen kills after the opening brackets", () => {
+  const agent = GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"];
+  const rules = SHARED_CHAMPION_SCORE_RULESET;
+  const summary = {
+    survivalTimeS: 120, kills: 2004, shotsHit: 2004, shotsFired: 2004, accuracy: 100,
+    headshots: 0, headshotsPerWave: Array<number>(144).fill(0), finalScore: 298280,
+  };
+  assert.equal(getWavesCleared(2003, rules, agent), 143);
+  assert.equal(getWavesCleared(2004, rules, agent), 144);
+  assert.equal(calculateSharedChampionScore(2004, [], rules, agent), summary.finalScore);
+  assert.equal(validateSharedChampionRunSummary(summary, 120_000, rules, agent).ok, true);
 });
 
 test("validation checks each actual full and partial headshot bucket", () => {
@@ -53,7 +91,7 @@ test("long runs reject a computed score beyond the database integer range", () =
   const headshotsPerWave = Array.from({ length: 10_000 }, (_, i) => getWaveEnemyCount(i + 1));
   const kills = headshotsPerWave.reduce((sum, n) => sum + n, 0);
   const result = validateSharedChampionRunSummary({
-    survivalTimeS: 7200, kills, shotsHit: kills, shotsFired: kills, accuracy: 100,
+    survivalTimeS: 8100, kills, shotsHit: kills, shotsFired: kills, accuracy: 100,
     headshots: kills, headshotsPerWave, finalScore: calculateSharedChampionScore(kills, headshotsPerWave),
   }, 21_000_000);
   assert.ok(!result.ok);

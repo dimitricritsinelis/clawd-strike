@@ -1,4 +1,7 @@
 import { hashString32 } from "../utils/Rng";
+import type { SquadId } from "../combat/CombatKit";
+import { britishClips } from "./britishClips";
+import { brazilianClips } from "./brazilianClips";
 import { squadClips } from "./squadClips";
 
 export type SquadVoice = keyof typeof squadClips;
@@ -9,8 +12,10 @@ export function squadVoice(sourceId: string): SquadVoice {
   return hashString32(sourceId) % 2 === 0 ? "A" : "G";
 }
 
-export function squadTake(kind: SquadCue, sourceId: string, previous?: number) {
-  const actor = squadClips[squadVoice(sourceId)];
+const banks = { raiders: squadClips, british: britishClips, brazilian: brazilianClips };
+
+export function squadTake(kind: SquadCue, sourceId: string, previous?: number, squad: SquadId = "raiders") {
+  const actor = banks[squad][squadVoice(sourceId)];
   const clips: Partial<Record<SquadCue, readonly (readonly [number, number])[]>> = actor;
   // A confirming spotter answers with the second contact take.
   const variants = kind === "eyesOn" ? [actor.contact[1]] : clips[kind];

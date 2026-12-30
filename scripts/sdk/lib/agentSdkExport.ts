@@ -181,6 +181,8 @@ async function getManagedFiles(repoRoot: string, templateRoot: string): Promise<
 
   return [
     { path: "skills.md", content: renderSkillsMirror(skillsSource) },
+    { path: "practice.md", content: await readFile(path.join(repoRoot, "apps/client/public/practice.md"), "utf8") },
+    { path: "agent.mjs", content: await readFile(path.join(repoRoot, "apps/client/public/agent.mjs"), "utf8") },
     ...renderedTemplateFiles,
   ].sort((left, right) => left.path.localeCompare(right.path));
 }

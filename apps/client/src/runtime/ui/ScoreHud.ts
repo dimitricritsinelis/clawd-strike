@@ -9,6 +9,7 @@ export class ScoreHud {
   private lastWave = -1;
   private lastCount = -1;
   private readonly killsEl = document.createElement("span");
+  private readonly killLabel = document.createTextNode(" Kills");
   private readonly headshotsEl = document.createElement("span");
   private readonly scoreEl = document.createElement("span");
   private flashTimerS = 0;
@@ -29,7 +30,7 @@ export class ScoreHud {
     const counts = document.createElement("div");
     counts.className = "hud-counts";
     this.headshotsEl.setAttribute("aria-label", "Headshots");
-    counts.append(this.killsEl, " Kills  ·  ", this.headshotsEl, " HS");
+    counts.append(this.killsEl, this.killLabel, "  ·  ", this.headshotsEl, " HS");
     this.root.append(points, counts);
     this.reset();
 
@@ -100,6 +101,7 @@ export class ScoreHud {
 
   showKill(stats: RunScore, isHeadshot: boolean): void {
     this.killsEl.textContent = String(stats.kills);
+    this.killLabel.data = stats.kills === 1 ? " Kill" : " Kills";
     this.headshotsEl.textContent = String(stats.headshots);
     this.scoreEl.textContent = this.formatScore(stats.score);
     this.root.classList.add("scored");
@@ -113,6 +115,7 @@ export class ScoreHud {
     if (this.radioMeter) this.radioMeter.hidden = true;
     this.flashTimerS = 0;
     this.killsEl.textContent = "0";
+    this.killLabel.data = " Kills";
     this.headshotsEl.textContent = "0";
     this.scoreEl.textContent = "0";
     this.root.classList.remove("scored", "headshot");

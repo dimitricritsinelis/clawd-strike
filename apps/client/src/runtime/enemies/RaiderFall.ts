@@ -1,9 +1,9 @@
-import { MathUtils, Quaternion, Vector3, type Bone, type Mesh, type Object3D } from "three";
+import { MathUtils, Quaternion, SkinnedMesh, Vector3, type Bone, type Mesh, type Object3D } from "three";
 import type { WorldColliders } from "../sim/collision/WorldColliders";
 import { RaiderSupport } from "./RaiderSupport";
 import { RaiderImpact } from "./RaiderImpact";
 import { FallGround, Joint, link, STEP } from "./RaiderRagdoll";
-import { RaiderRifleDrop, type RifleBody } from "./RaiderRifleDrop";
+import { RaiderRifleDrop, SUPPORT_RELEASE_LEAD_S, type RifleBody } from "./RaiderRifleDrop";
 import { RaiderFallArm } from "./RaiderFallArm";
 import actions from "./raiderFalls.json";
 
@@ -11,6 +11,7 @@ const UP = new Vector3(0, 1, 0);
 const FORWARD = new Vector3(1, 0, 0);
 const RIGHT = new Vector3(0, 0, 1);
 const SNAP_PEAK = 4 * STEP;
+const PACK_DEPTH_M = .505;
 const { clamp, smoothstep } = MathUtils;
 export const HEADSHOT_HEAD_SNAP_RAD = 6 * Math.PI / 180;
 export const FALL_SETTLED_S = 1.25;
@@ -45,8 +46,10 @@ export class RaiderFall {
   private readonly body: RifleBody;
   readonly lead: number;
   readonly running: boolean;
+  readonly crossing: boolean;
   readonly backstep: number;
   private readonly impact: RaiderImpact | null;
+  private readonly packOverlap: number;
   private readonly support: RaiderSupport;
   private readonly forwardYaw: number;
   private readonly bias: number;
@@ -108,7 +111,7 @@ export class RaiderFall {
     const right = model.getObjectByName("Foot_R")!, left = model.getObjectByName("Foot_L")!;
     const step = position(right).sub(position(left));
     const stride = step.dot(this.velocity);
-    this.lead = this.running ? (Math.abs(stride) > .1 ? Math.sign(stride) : step.y > 0 ? -1 : 1)
+    const lead = this.running ? (Math.abs(stride) > .1 ? Math.sign(stride) : step.y > 0 ? -1 : 1)
       : Math.abs(entrySide) > .05 ? Math.sign(entrySide) : side;
     this.bias = clamp(entrySide * 3 - step.dot(forward) * .44, -.84, .84);
     this.motion = selectFall(headshot, height, speed, forward.dot(this.direction));
@@ -122,8 +125,8 @@ export class RaiderFall {
       const turn = Math.atan2(this.axis.crossVectors(this.direction, course).y, this.direction.dot(course));
       this.direction.applyAxisAngle(UP, turn * moving);
     }
-    const yawOffset = this.running ? this.lead * (headshot ? .365 : .20) : headshot ? side * .42
-      : this.motion === "knees" ? this.lead * .42 : this.motion === "fold" ? -.22 * this.lead : .18 * side;
+    const yawOffset = this.running ? lead * (headshot ? .365 : .20) : headshot ? side * .42
+      : this.motion === "knees" ? lead * .42 : this.motion === "fold" ? -.22 * lead : .18 * side;
     this.direction.applyAxisAngle(UP, yawOffset + .16 * this.bias).normalize();
     // A raised tread meets the jacket sooner, shortening the unpowered
     // part of the fall. Keep inherited velocity separate from that reach.
@@ -134,6 +137,13 @@ export class RaiderFall {
     this.travelScale = strideScale * (1 - clamp(rise / .74, 0, .42));
     const travel = reach * this.travelScale;
     this.impact = RaiderImpact.find(this.ground, this.origin, forward, this.direction, this.velocity, side, travel);
+    // A standing lateral hit loads the boot under the falling shoulder.
+    // The shot may have entered on the opposite side. Keep the stagger
+    // for a runner, a straight backward drop or a landing against cover.
+    const span = step.dot(this.direction);
+    this.crossing = !this.running && !this.impact && Math.abs(span) > .025
+      && (this.motion === "side" || (headshot && forward.dot(this.direction) > -.8));
+    this.lead = this.crossing ? Math.sign(span) : lead;
     // If the pack will stop the stride over the leading heel, let that
     // foot recover before the other leg gives way.
     this.backstep = this.running && this.impact?.seated
@@ -155,6 +165,10 @@ export class RaiderFall {
     const prone = Math.abs(this.roll) > 2;
     this.hips = new Joint(position(pelvis), prone ? (Math.abs(this.roll) < 2.25 ? .326 : .305) : .326 + .014 * this.roll, momentum.get(pelvis));
     this.torso = new Joint(position(chest), prone ? (Math.abs(this.roll) < 2.25 ? .323 : .307) : this.roll > 0 ? .374 : .356, momentum.get(chest));
+    // The live controller is narrower than the pack. At a tight wall
+    // inherit just the overlap that is already in the killing pose.
+    this.packOverlap = this.impact?.fullWall ? Math.max(0, PACK_DEPTH_M - this.impact.face.distance
+      + this.offset.subVectors(this.torso.start, this.origin).dot(this.impact.face.inward)) : 0;
     this.chestRadius = this.torso.radius;
     this.skull = new Joint(head ? position(head) : this.torso.start.clone().addScaledVector(UP, .32), this.running && this.headshot ? .231 : .216, head ? momentum.get(head) : undefined);
     const hipRoll = prone ? this.roll + Math.sign(this.roll) * .28 : this.roll * .69;
@@ -184,10 +198,11 @@ export class RaiderFall {
       return { sign: i === 0 ? 1 : -1, hip, knee, ankle, socket, catchTime, resolvedFoot: ankle.start.clone(),
         reach: shin.position.length() + foot.position.length() - .008 };
     });
+    const skin = model.getObjectByName("Raider_High");
     this.arms = [-1, 1].flatMap(sign => {
       const hand = model.getObjectByName(sign > 0 ? "Hand_R" : "Hand_L");
-      return hand ? [new RaiderFallArm(chest, hand, sign, this.release - (sign < 0 ? 7 * STEP : 0),
-        this.ground, momentum)] : [];
+      return hand ? [new RaiderFallArm(chest, hand, sign, this.release - (sign < 0 ? SUPPORT_RELEASE_LEAD_S : 0),
+        this.ground, momentum, skin instanceof SkinnedMesh ? skin.skeleton : undefined)] : [];
     });
     this.body = {
       hips: this.hips.p, chest: new Vector3(), head: new Vector3(),
@@ -214,10 +229,15 @@ export class RaiderFall {
     }
   }
 
+  private packCompression(): number {
+    if (!this.packOverlap) return 0;
+    return this.packOverlap * (1 - smoothstep(this.frame * STEP, 0, .10));
+  }
+
   // Joint spheres do not fully describe the vest, pack or the sole. Resolve
   // residual penetration at the visible pose, keeping the rifle independent.
   finishContact(recheck = false): boolean {
-    const moved = this.support.fit(this.pelvis, this.origin, recheck);
+    const moved = this.support.fit(this.pelvis, this.origin, recheck, this.impact?.face.box, this.packCompression());
     if (moved && !this.overCover && !this.impact?.seated && !this.ground.hasSteps) {
       const lift = this.pelvis.getWorldPosition(this.point).y - this.hips.p.y;
       if (lift > 0) {
@@ -228,7 +248,9 @@ export class RaiderFall {
     // The held rifle follows the chest. Reapplying its pose here would
     // feed a render-only correction into the next tick's release velocity.
     if (moved > 0 && this.frame * STEP > this.release) this.rifle.update(this.frame * STEP);
-    return moved > .008 * .008;
+    // A larger cutoff made a nearly settled knee jump when the vest
+    // correction crossed it and suddenly triggered the second boot solve.
+    return moved > .002 * .002;
   }
 
   get blockedStride(): boolean { return this.running && !!this.impact; }
@@ -462,13 +484,17 @@ export class RaiderFall {
     const leftDrop = -this.offset.copy(this.feet[1]!.socket).applyQuaternion(this.hipRotation).dot(this.ground.normal);
     const thighLoad = this.running && prone && !this.impact ? smoothstep(leftDrop, .05, .09) : 0;
     hips.radius += .018 * thighLoad;
+    // Let the pack take up the initial pressure over the first tenth
+    // of a second instead of shoving the spine straight on frame one.
+    const packDepth = PACK_DEPTH_M - this.packCompression();
+    if (this.packOverlap) torso.radius = Math.min(torso.radius, packDepth);
     const length = this.segments.spineLength + this.segments.pelvisLength;
     for (let i = 0; i < 3; i++) {
       link(hips.p, torso.p, length, .25);
       link(torso.p, skull.p, this.segments.neck.length(), .18);
       if (this.impact?.fullWall) {
         const { inward, distance } = this.impact.face;
-        const depth = this.offset.subVectors(torso.p, this.origin).dot(inward) + .505 - distance;
+        const depth = this.offset.subVectors(torso.p, this.origin).dot(inward) + packDepth - distance;
         if (depth > 0) torso.p.addScaledVector(inward, -depth);
       }
       if (i < 2) {

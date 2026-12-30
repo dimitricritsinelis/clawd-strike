@@ -2,11 +2,21 @@
 
 [Start the game](../README.md#run-locally) from the repository root. Vite uses port 5174 unless `PORT` is set. The local leaderboard resets when Vite restarts.
 
+## Test Agent Mode locally
+
+Use [Agent Mode](http://localhost:5174/?mode=agent) and choose **Watch starter** or copy the prompt for your own agent. The starter plays in the browser. The SDK command should run in its own trusted working folder. The Vite score service is disposable. Restarting the server loses the local leaderboard. [Agent checks](agent-mode.md#verification) · [SDK guide](agent-sdk.md)
+
 ## Test a buff locally
 
 Run `pnpm dev` and open [Test buffs](http://localhost:5174/?autostart=human&name=BuffTest&buffTest=1). Pick any buff to start playing immediately. Press **B** or choose **Test buffs** in the pause menu to freeze the game and choose again. A new choice replaces the active effects by default. Check **Stack with active buffs** to test combinations. **Clear all** resumes without any buffs.
 
 The picker uses the normal pickup effects and simulation timers. It requires `buffTest=1` in Human mode on the local development server. Test runs skip the initial countdown and cannot submit scores or update session bests. Return to the lobby to play normally. Verify the picker with `pnpm test:e2e buff-picker.spec.ts` or `PW_POINTER_LOCK=1 pnpm test:e2e:headed buff-picker.spec.ts` for native mouse capture.
+
+## Compare desktop combat kits
+
+Use [M4A1 and British regulars](http://localhost:5174/?autostart=human&name=Review&kit=m4-british), [SMG and Brazilian recon](http://localhost:5174/?autostart=human&name=Review&kit=smg-brazilian) or [AK and Raiders](http://localhost:5174/?autostart=human&name=Review&kit=ak47-raiders). Any primary can pair with any squad. Remove the kit parameter for normal rotation. Locally these are unranked. Run `pnpm test:e2e combat-kits.spec.ts kit-viewmodel.spec.ts kit-audio.spec.ts` to verify retries, session isolation, animation and delayed speech. The two performance commands accept `--kit m4-british` or another fixed pairing and check the actual choice. Default measurements use `ak47-raiders` for a stable comparison.
+
+For identity checks, compare the same position and light at 5, 12 and 18 m, with the HUD hidden. Hold the player gun fixed while varying the squad, then hold the squad fixed. For audio, start with one level-matched shot per gun. Test empty and partial reloads away from the previous shot’s decay. Keep cold guesses separate from trials after hearing a labeled example. A listener can match two takes correctly while swapping their weapon names. Check nearby calls against sustained fire and recheck the end of each voice line without firing.
 
 ## Choose a check
 

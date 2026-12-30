@@ -12,12 +12,23 @@ export class AgentClock {
     this.ticks = 0;
   }
 
-  advance(nowMs: number, render: boolean, step: (ms: number, draw: boolean) => void): boolean {
+  // Drawing between simulation ticks never consumes one. Do not extrapolate
+  // through a pending controller decision or a missed display frame.
+  presentationFraction(nowMs: number): number {
+    return Math.max(0, Math.min(1, (nowMs - this.originMs) * HZ / 1000 - this.ticks));
+  }
+
+  get nextTickMs(): number {
+    return this.originMs + (this.ticks + 1) * STEP_MS;
+  }
+
+  advance(nowMs: number, render: boolean, step: (ms: number, draw: boolean) => void, ready?: () => boolean): boolean {
     // Preserve fractional time across all wakes. Limit a single turn to a
     // second of work after system sleep; outstanding ticks stay due.
     const until = Math.min(Math.floor((nowMs - this.originMs) * HZ / 1000), this.ticks + HZ);
     if (this.ticks >= until) return false;
     while (this.ticks < until) {
+      if (ready && !ready()) return false;
       this.ticks++;
       step(STEP_MS, render && this.ticks === until);
     }

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { Euler, Group, Quaternion, Ray, Texture, Vector3 } from "three";
+import { Euler, Group, MathUtils, Mesh, MeshStandardMaterial, Quaternion, Ray, SkinnedMesh, Texture, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { WorldColliders } from "../sim/collision/WorldColliders";
+import { SquadRifle } from "./SquadRifle";
+import { SquadUniform } from "./SquadUniform";
 import { RaiderAnimation } from "./RaiderAnimation";
 
 async function loadRig() {
@@ -23,7 +25,8 @@ async function loadRig() {
     const hinge = () => tip.position.clone().applyQuaternion(joint.quaternion).cross(joint.position).normalize();
     return { tip, joint, hinge, bind: hinge(), rest: tip.quaternion.clone() };
   });
-  return { root, animation: new RaiderAnimation(scene, animations), joints };
+  const spineBind = root.getObjectByName("Spine")!.getWorldQuaternion(new Quaternion());
+  return { root, animation: new RaiderAnimation(scene, animations), joints, spineBind };
 }
 
 test("knees and elbows flex on their bind hinges while aiming, carrying and changing direction", async t => {
@@ -133,6 +136,49 @@ test("braking into a burst settles the hips and keeps both grips through recoil"
         for (const { grip, rest } of grips) assert.ok(grip().distanceTo(rest) < .001);
       }
       height = y;
+    }
+  }
+});
+
+test("a running hit loads the struck shoulder first, then the rifle and pack settle over the same step", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const muzzle = root.getObjectByName("MuzzleSocket")!;
+  const pack = root.getObjectByName("Pack")!;
+  const point = (name: string) => root.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const hands = joints.slice(2).map(({ tip }) => ({ tip, grip: muzzle.worldToLocal(point(tip.name)) }));
+  const pose = { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 };
+  for (const hz of [30, 60, 120]) for (const squad of ["british", "raiders", "brazilian"] as const) {
+    animation.setSquad(squad);
+    const run = (side: 0 | 1 | -1) => {
+      animation.reset();
+      const frames = [];
+      for (let i = -hz; i <= hz / 2; i++) {
+        root.position.z = -1.75 * i / hz;
+        if (side && i === 0) animation.hit(1, 0, side);
+        animation.update(root.position, 0, 1 / hz, true, undefined, hz === 30 ? 15 : 5, pose);
+        if (i < 0) continue;
+        for (const { tip, grip } of hands) assert.ok(muzzle.worldToLocal(point(tip.name)).distanceTo(grip) < .001);
+        frames.push({
+          barrel: point(muzzle.name), hips: point("Pelvis"), pack: pack.quaternion.clone(),
+          left: point("UpperArm_L").z, right: point("UpperArm_R").z, step: animation.stepped,
+        });
+      }
+      return frames;
+    };
+    const free = run(0);
+    for (const side of [1, -1] as const) {
+      const hit = run(side);
+      const early = hz / 30, late = hz / 10;
+      const shoulder = side === 1 ? "left" : "right";
+      assert.ok(hit[early]![shoulder] - free[early]![shoulder] > .065);
+      assert.ok((free[early]!.barrel.x - hit[early]!.barrel.x) * side > .065);
+      assert.ok(free[early]!.hips.y - hit[early]!.hips.y > .008);
+      assert.ok(free[late]!.barrel.y - hit[late]!.barrel.y > .035);
+      assert.ok(hit[late]!.pack.angleTo(free[late]!.pack) > .012);
+      assert.ok(hit.at(-1)!.barrel.distanceTo(free.at(-1)!.barrel) < .003);
+      assert.ok(hit.at(-1)!.pack.angleTo(free.at(-1)!.pack) < .006);
+      assert.deepEqual(hit.map(f => f.step), free.map(f => f.step));
     }
   }
 });
@@ -410,6 +456,295 @@ test("a diagonal advance leaves space for the trailing boot on both sides", asyn
         if (i < hz) continue;
         const width = right.getWorldPosition(point).x - left.getWorldPosition(point).x;
         assert.ok(width > .16, `${hz} Hz, side ${side}, frame ${i}, ankle spacing ${width} m`);
+      }
+    }
+  }
+});
+
+test("a kit swap retains both skins, both release morphs and the full rifle budget", async t => {
+  const { root, animation } = await loadRig();
+  t.after(() => animation.dispose());
+  const outfit = new SquadUniform(root, "Hawk");
+  const rifle = root.getObjectByName("Raider_Rifle");
+  assert.ok(rifle instanceof Mesh && rifle.material instanceof MeshStandardMaterial);
+  const weapon = new SquadRifle(rifle, root.getObjectByName("MuzzleSocket")!);
+  const bodies = ["Raider_High", "Raider_Low"].map(name => {
+    const mesh = root.getObjectByName(name) as SkinnedMesh;
+    return { mesh, donor: mesh.geometry, budget: name === "Raider_High" ? 28000 : 8000 };
+  });
+  for (const squad of ["british", "brazilian", "raiders"] as const) {
+    outfit.setSquad(squad);
+    weapon.setSquad(squad);
+    for (const { mesh, donor, budget } of bodies) {
+      const g = mesh.geometry;
+      if (squad === "raiders") {
+        assert.equal(g, donor);
+        continue;
+      }
+      const points = g.getAttribute("position");
+      const first: number = g.userData.donorCount;
+      assert.ok(first > 0 && first < donor.getAttribute("position").count);
+      assert.equal(new Set(g.index!.array).size, points.count, "unused cloth still affects contacts");
+      assert.ok(points.count > first);
+      // The fitted toe can change above the welt, but the installed
+      // contact solver uses the donor sole at both detail levels.
+      const sole = (geometry: typeof donor) => {
+        const positions = geometry.getAttribute("position");
+        const patch: number[] = [];
+        for (let i = 0; i < positions.count; ++i) {
+          if (positions.getY(i) <= .043) patch.push(positions.getX(i), positions.getY(i), positions.getZ(i));
+        }
+        return patch;
+      };
+      assert.deepEqual(sole(g), sole(donor));
+      for (let i = 0; i < first; ++i) {
+        assert.ok(points.getY(i) <= .222 || points.getY(i) > 1, "donor trousers extend above the boot");
+      }
+      assert.ok((g.index!.count + rifle.geometry.index!.count) / 3 <= budget);
+      assert.equal(g.morphAttributes.position!.length, 2);
+      for (const [j, morph] of g.morphAttributes.position!.entries()) {
+        assert.deepEqual([...morph.array].filter(x => x !== 0),
+          [...donor.morphAttributes.position![j]!.array].filter(x => x !== 0), "lost a finger delta");
+        assert.equal(morph.count, points.count);
+        assert.ok(morph.array.subarray(first * 3).every(v => v === 0));
+      }
+      const weights = g.getAttribute("skinWeight");
+      for (let i = first; i < points.count; i++) {
+        assert.ok(points.getY(i) <= 1.8 && points.getY(i) > 0);
+        let total = 0;
+        for (let slot = 0; slot < 4; slot++) {
+          const weight = weights.getComponent(i, slot);
+          assert.ok(weight >= 0 && weight <= 1);
+          if (weight) assert.ok(mesh.skeleton.bones[g.getAttribute("skinIndex").getComponent(i, slot)]);
+          total += weight;
+        }
+        assert.ok(Math.abs(total - 1) < .00001);
+      }
+      const sameKit = mesh.geometry;
+      outfit.setSquad(squad);
+      assert.equal(mesh.geometry, sameKit);
+    }
+  }
+});
+
+test("different patrol carries arrive on target together with identical feet and both wrists on the rifle", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const outfit = new SquadUniform(root, "Hawk");
+  const barrel = root.getObjectByName("MuzzleSocket")!;
+  const grips = joints.slice(2).map(({ tip }) => barrel.worldToLocal(tip.getWorldPosition(new Vector3())));
+  for (const hz of [30, 60, 120]) for (const distance of [6, 15]) {
+    const carried: number[] = [], aimed: Vector3[] = [], contacts: number[][] = [];
+    for (const squad of ["british", "raiders", "brazilian"] as const) {
+      outfit.setSquad(squad);
+      animation.setSquad(squad);
+      animation.reset();
+      root.position.set(0, 0, 0);
+      const steps: number[] = [];
+      const previous = new Vector3();
+      for (let i = -hz; i <= hz; i++) {
+        const speed = MathUtils.clamp(2.9 - Math.max(0, i / hz) * 14, -2, 2.9);
+        root.position.z -= speed / hz;
+        animation.update(root.position, 0, 1 / hz, true, undefined, distance,
+          { engaged: i >= 0, distance, aimPitch: 0, aimYaw: 0 });
+        if (animation.stepped) steps.push(i);
+        const muzzle = barrel.getWorldPosition(new Vector3());
+        if (i === -1) carried.push(muzzle.y);
+        if (i === hz / 5) aimed.push(muzzle);
+        if (i >= 0 && i < hz / 5) assert.ok(muzzle.distanceTo(previous) * hz < 9, `${squad} muzzle snapped at ${i}/${hz}`);
+        previous.copy(muzzle);
+        joints.slice(2).forEach(({ tip }, j) => {
+          const grip = barrel.worldToLocal(tip.getWorldPosition(new Vector3()));
+          assert.ok(grips[j]!.distanceTo(grip) < .001, `${squad} grip missed at ${i}/${hz}`);
+        });
+      }
+      contacts.push(steps);
+    }
+    assert.ok(carried[0]! > carried[1]! + .06 && carried[1]! > carried[2]! + .025, String(carried));
+    assert.ok(aimed.every(v => v.distanceTo(aimed[0]!) < .001));
+    assert.deepEqual(contacts[0], contacts[1]);
+    assert.deepEqual(contacts[0], contacts[2]);
+  }
+});
+
+test("the fitted carrier resists a pivot while the scout's slung roll trails and settles", async t => {
+  const { root, animation } = await loadRig();
+  t.after(() => animation.dispose());
+  const pack = root.getObjectByName("Pack")!;
+  const head = root.getObjectByName("Head")!;
+  const muzzle = root.getObjectByName("MuzzleSocket")!;
+  for (const hz of [30, 60, 120]) {
+    const follow: number[] = [], checks: number[] = [];
+    for (const squad of ["british", "raiders", "brazilian"] as const) {
+      animation.setSquad(squad);
+      animation.reset();
+      const neutral = new Quaternion(), idle = new Quaternion();
+      let deflection = 0, scan = 0;
+      for (let i = -3*hz; i <= 2*hz; ++i) {
+        const time = i/hz;
+        const yaw = 1.2*MathUtils.smoothstep(time,0,.6);
+        root.rotation.y = Math.PI/2+yaw;
+        animation.update(root.position,yaw,1/hz,true,undefined,6,
+          { engaged: time>=.65, distance:6, aimPitch:0, aimYaw:0 });
+        if (i === -2*hz) idle.copy(head.quaternion);
+        if (i >= -2*hz && i < 0) scan = Math.max(scan,head.quaternion.angleTo(idle));
+        if (!i) neutral.copy(pack.quaternion);
+        if (time>.15 && time<.6) deflection = Math.max(deflection,pack.quaternion.angleTo(neutral));
+        if (time === 2) {
+          const ray = new Ray(muzzle.getWorldPosition(new Vector3()),
+            new Vector3(1,0,0).applyQuaternion(muzzle.getWorldQuaternion(new Quaternion())));
+          assert.ok(ray.distanceToPoint(new Vector3(-6*Math.sin(yaw),1.5,-6*Math.cos(yaw))) < .06);
+        }
+      }
+      follow.push(deflection);
+      checks.push(scan);
+    }
+    assert.ok(follow[0]! < follow[1]! && follow[1]! < follow[2]!, String(follow));
+    assert.ok(checks[0]! < checks[1]! && checks[1]! < checks[2]!, String(checks));
+  }
+});
+
+test("forward gaits roll without slipping, snapping a hinge or hitching across the solved loop", async t => {
+  const { root, animation, joints, spineBind } = await loadRig();
+  t.after(() => animation.dispose());
+  // Measure the rigid sole independently of the solver's contact flags.
+  const boots = joints.slice(0, 2).map(({ tip }) => {
+    const points: Vector3[] = [];
+    for (const tier of ["High", "Low"]) {
+      const mesh = root.getObjectByName("Raider_" + tier) as SkinnedMesh;
+      const bone = mesh.skeleton.bones.findIndex(b => b === tip);
+      const positions = mesh.geometry.getAttribute("position");
+      const indices = mesh.geometry.getAttribute("skinIndex"), weights = mesh.geometry.getAttribute("skinWeight");
+      for (let i = 0; i < positions.count; i++) {
+        for (let j = 0; j < 4; j++) {
+          if (indices.getComponent(i, j) !== bone || weights.getComponent(i, j) <= .999) continue;
+          points.push(new Vector3().fromBufferAttribute(positions, i)
+            .applyMatrix4(mesh.bindMatrix).applyMatrix4(mesh.skeleton.boneInverses[bone]!));
+        }
+      }
+    }
+    assert.ok(points.length);
+    return { tip, points, previous: tip.matrixWorld.clone(), planted: false };
+  });
+  const up = new Vector3(0, 1, 0), local = new Vector3(), current = new Vector3(), last = new Vector3();
+  const pose = { engaged: false, distance: 6, aimPitch: 0, aimYaw: 0 };
+  const bones = joints.flatMap(({ tip, joint }) => [joint.parent!, joint, tip]);
+  const spine = root.getObjectByName("Spine")!, head = root.getObjectByName("Head")!;
+  const rest = spineBind.invert();
+  const angle = new Euler();
+  for (const [speed, stride, pitch] of [[1.1, 1.35, 1], [3, 2, 9], [3.75, 2.25, 15]] as const) {
+    for (const hz of [30, 60, 120]) {
+      animation.reset();
+      const count = Math.round(hz * stride / speed);
+      const dt = stride / speed / count;
+      const label = speed + " m/s near " + hz + " Hz";
+      const previous = bones.map(b => b.quaternion.clone());
+      const start = bones.map(b => b.quaternion.clone());
+      let contacts = 0, peak = 0, slip = 0, lean = 0, gait = 0, headTravel = 0;
+      const gaze = new Quaternion();
+      for (let frame = -4 * count; frame <= count; frame++) {
+        root.position.z = -frame * speed * dt;
+        animation.update(root.position, 0, dt, true, undefined, 4, pose);
+        if (frame < 0) continue;
+        if (frame === 0) {
+          head.getWorldQuaternion(gaze);
+          gait = animation.motion.phase;
+        } else {
+          if (animation.stepped) contacts++;
+          const delta = spine.getWorldQuaternion(new Quaternion()).multiply(rest);
+          lean -= angle.setFromQuaternion(delta, "YXZ").x;
+          headTravel = Math.max(headTravel, gaze.angleTo(head.getWorldQuaternion(new Quaternion())));
+        }
+        for (const boot of boots) {
+          const { tip, points } = boot;
+          const toe = local.copy(up).applyQuaternion(tip.quaternion);
+          const ankle = MathUtils.radToDeg(Math.asin(-toe.y));
+          assert.ok(ankle > -45 && ankle < 30, label + " " + tip.name + " ankle bend " + ankle);
+          local.copy(up).applyQuaternion(tip.getWorldQuaternion(new Quaternion()).invert());
+          const pivot = points.reduce((a, b) => a.dot(local) < b.dot(local) ? a : b);
+          current.copy(pivot).applyMatrix4(tip.matrixWorld);
+          assert.ok(current.y > -.0001, label + " buried " + tip.name);
+          const planted = current.y < .0001;
+          if (frame && planted && boot.planted) {
+            last.copy(pivot).applyMatrix4(boot.previous);
+            slip = Math.max(slip, Math.hypot(last.x - current.x, last.z - current.z));
+          }
+          boot.planted = planted;
+          boot.previous.copy(tip.matrixWorld);
+        }
+        for (const [i, bone] of bones.entries()) {
+          if (frame) peak = Math.max(peak, previous[i]!.angleTo(bone.quaternion) / dt);
+          else start[i]!.copy(bone.quaternion);
+          previous[i]!.copy(bone.quaternion);
+          if (frame === count) assert.ok(start[i]!.angleTo(bone.quaternion) < .05, label + " seam at " + bone.name);
+        }
+      }
+      assert.ok(Math.abs(Math.sin(Math.PI * (animation.motion.phase - gait))) < 1e-6, label + " stride");
+      assert.equal(contacts, 2, label);
+      assert.ok(slip < .0001, label + " sole drift " + slip);
+      assert.ok(peak < 17, label + " joint speed " + peak + " rad/s");
+      assert.ok(headTravel < .11, label + " head movement " + headTravel);
+      assert.ok(Math.abs(MathUtils.radToDeg(lean / count) - pitch) < 1, label + " waist lean " + MathUtils.radToDeg(lean / count));
+    }
+  }
+});
+
+test("carry, radio and firing keep elbow, knee and wrist angles within the fitted limits", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const axis = new Vector3(), delta = new Quaternion();
+  for (const squad of ["raiders", "british", "brazilian"] as const) {
+    animation.setSquad(squad);
+    animation.reset();
+    root.position.setScalar(0);
+    for (let i = 0; i <= 600; i++) {
+      const elapsed = i / 120;
+      const engaged = elapsed >= 2.5;
+      const radioPhase = MathUtils.clamp((elapsed - 2.5) / 1.25, 0, 1);
+      if (elapsed > 4 && i % 12 === 0) animation.shoot();
+      root.position.z -= (elapsed < 1 ? 1.1 : elapsed < 2.5 ? 3.75 : 0) / 120;
+      animation.update(root.position, 0, 1 / 120, true, undefined, 5, {
+        engaged, radioPhase, distance: 5, aimPitch: .29 * Math.sin(elapsed * 4), aimYaw: .48 * Math.cos(elapsed * 3),
+      });
+      for (const { tip, joint, rest } of joints) {
+        const leg = tip.name.startsWith("Foot");
+        const flex = MathUtils.radToDeg(joint.position.angleTo(axis.copy(tip.position).applyQuaternion(joint.quaternion)));
+        assert.ok(flex > 0 && flex <= (leg ? 140 : 145) + .001, squad + " " + joint.name + " flexion " + flex);
+        if (leg) continue;
+        delta.copy(rest).invert().multiply(tip.quaternion);
+        const swing = MathUtils.radToDeg(tip.quaternion.angleTo(rest)) * Math.sign(delta.w);
+        axis.set(delta.x, delta.y, delta.z).setLength(swing);
+        assert.ok(axis.z >= -20.001 && axis.z <= 30.001, squad + " " + tip.name + " deviation " + axis.z);
+        assert.ok(Math.abs(axis.x) <= 60.001, squad + " " + tip.name + " flexion " + axis.x);
+      }
+    }
+  }
+});
+
+test("aiming through a lateral reversal and backing out of a stop do not pop the elbow or knee", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const previous = joints.map(({ joint }) => joint.quaternion.clone());
+  // These trajectories put a single near-stationary sample in a sidestep
+  // and release an extended knee on the mixed walk and run contact.
+  for (const hz of [30, 60, 120]) for (const move of ["strafe", "retreat", "investigate"]) {
+    animation.reset("Dune");
+    root.position.setScalar(0);
+    for (let i = 0; i <= hz * 3; i++) {
+      const s = i / hz;
+      if (move === "strafe") root.position.x += 2.25 * Math.sin(2.4 * s) / hz;
+      else {
+        const speed = move === "investigate" ? 2.6 : s < 1.75
+          ? MathUtils.clamp((1.3 - s) * 14, 0, 3.75)
+          : Math.max(-2.1, (1.75 - s) * 14);
+        root.position.z -= speed / hz;
+      }
+      animation.update(root.position, 0, 1 / hz, true, undefined, 5,
+        { engaged: s > 1.25, distance: 6, aimPitch: 0, aimYaw: 0 });
+      for (const [j, { joint }] of joints.entries()) {
+        const rate = previous[j]!.angleTo(joint.quaternion) * hz;
+        if (i > hz / 3) assert.ok(rate < 17, `${move} at ${hz} Hz, ${joint.name} at ${i} reached ${rate} rad/s`);
+        previous[j]!.copy(joint.quaternion);
       }
     }
   }

@@ -14,7 +14,7 @@ function drawLabel(name: string | undefined, style: Style): CanvasTexture {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   if (ctx) {
-    const font = `740 ${EM}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
+    const font = `650 ${EM}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
     ctx.font = font;
     canvas.width = name ? Math.ceil(ctx.measureText(name).width) + 24 : EM;
     canvas.height = name ? HEIGHT : EM;
@@ -87,6 +87,10 @@ export class EnemyNameplate extends Sprite {
     this.visible = false;
   }
 
+  get actorName(): string {
+    return this.callsign;
+  }
+
   get exposed(): boolean {
     return this.style !== "covered";
   }
@@ -103,7 +107,7 @@ export class EnemyNameplate extends Sprite {
   // may advertise the call, including when only the marker fits.
   setExposure(exposed: boolean, calling: boolean): void {
     const style = exposed ? (calling ? "radio" : "exposed") : "covered";
-    this.material.opacity = exposed ? 1 : .58;
+    this.material.opacity = exposed ? 1 : .45;
     if (this.style === style) return;
     this.style = style;
     const width = this.labelMap.image.width;
@@ -142,7 +146,7 @@ export class EnemyNameplate extends Sprite {
     this.depth = depth;
     const width = height * camera.aspect;
     const screenScale = Math.min(1, Math.max(0.68, Math.min(width / 1120, height / 630)));
-    const em = Math.max(11, screenScale * Math.min(24, 12 + 36 / depth));
+    const em = Math.max(11, screenScale * Math.min(18, 11 + 26 / depth));
     const unitsPerPx = 2 * depth / (height * camera.projectionMatrix.elements[5]);
     this.px = em / EM;
     this.halfWidth = this.labelMap.image.width * this.px / 2;

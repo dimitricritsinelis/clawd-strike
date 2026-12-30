@@ -15,7 +15,7 @@ const BUFF_LENGTH_S = {
   shock: .32, siphon: .59, shield: .23, break: .36, god: .26, oneTap: .26, extend: .12, blast: .46,
 };
 const LENGTH_S = {
-  limestone: .12, sandstone: .12, stairs: .12, pass: .15,
+  limestone: .12, sandstone: .12, stairs: .12, pass: .15, vest: .121, head: .083,
   ...IMPACT_LENGTH_S, ...BUFF_LENGTH_S,
 };
 type PickupAccent = "ignition" | "ward" | "current" | "pulse";
@@ -71,6 +71,27 @@ export function makeWorldSound(kind: WorldSound, rate = WORLD_SOUND_RATE): Float
       low += brightness * (rng.range(-1, 1) - low);
       body += cutoff * (low - body);
       data[i] = data[i]! + (low - body) * level * Math.exp(-j / (rate * decay));
+    }
+  };
+  // Several grains carry the sole from heel to toe. Keep this in the
+  // same short mono clip so it follows the boot through every wall filter.
+  const scuff = (time: number, level: number, grit: number) => {
+    grain(time, .021, level, .18, .024);
+    for (let i = 0; i < 13; i++) {
+      const at = rng.next() * .066;
+      grain(time + at, rng.range(.002, .006), level * (.48 - at * 5), grit);
+    }
+  };
+  // Damped, uneven surface modes. A short noisy contact roughens the
+  // ringing without the pure sustained note of a confirmation sound.
+  const strike = (start: number, hz: number, decay: number, level: number) => {
+    const end = Math.min(data.length, Math.round((start + 6 * decay) * rate));
+    const f = 2 * Math.PI * hz / rate;
+    let displacement = 0;
+    for (let i = Math.round(start * rate); i < end; i++) {
+      const t = i / rate - start;
+      displacement += rng.range(-.3, .3);
+      data[i] = data[i]! + level * Math.exp(-t / decay) * Math.sin(t * rate * f + displacement);
     }
   };
   // Rapid pressure drop that settles into a low resonance. The overtone
@@ -169,18 +190,45 @@ export function makeWorldSound(kind: WorldSound, rate = WORLD_SOUND_RATE): Float
       for (let i = 0; i < 19; i++) grain(rng.next() ** 2 * .31, .007, .3, .69);
       break;
     case "limestone":
-      grain(0, .008, .65, .7);
-      ring(0, 920, .009, .24);
-      grain(.023, .011, .25, .47);
+      grain(0, .006, .52, .67);
+      strike(.003, 630, .006, .14);
+      scuff(.019, .54, .63);
       break;
     case "sandstone":
-      for (let i = 0; i < 26; i++) grain(rng.next() ** 2 * .075, .003, rng.range(.1, .38), .51);
+      grain(0, .008, .32, .44);
+      scuff(.008, .46, .57);
+      for (let i = 0; i < 23; i++) grain(.022 + rng.next() ** 2 * .078, .004, rng.range(.08, .27), .59);
       break;
     case "stairs":
-      grain(0, .012, .62, .57);
-      ring(0, 490, .021, .41);
-      ring(.019, 1010, .011, .21);
-      grain(.032, .012, .34, .69);
+      grain(0, .009, .56, .65);
+      strike(0, 355, .014, .23);
+      grain(.027, .014, .64, .48, .038);
+      strike(.031, 670, .011, .145);
+      scuff(.034, .5, .58);
+      break;
+    case "vest":
+      // Cloth tears over a padded stop. Buckles chatter once as the rig shifts.
+      grain(0, .007, .66, .67);
+      thump(.001, 117, .018, .61);
+      grain(.004, .024, .84, .28, .037);
+      strike(.012, 588, .009, .17);
+      for (const t of [.024, .035, .058]) {
+        grain(t, .006, .31, .73);
+        strike(t, rng.range(1160, 1800), .006, .075);
+      }
+      break;
+    case "head":
+      // A short brittle double crack, with no added pitch cue or sustained ring.
+      grain(0, .007, .88, .92);
+      strike(0, 1530, .008, .32);
+      thump(.002, 217, .011, .38);
+      grain(.009, .012, .69, .65, .046);
+      strike(.011, 2800, .009, .23);
+      strike(.015, 830, .008, .24);
+      for (const t of [.017, .024, .031, .043]) {
+        grain(t, .006, .46, .86);
+        strike(t, rng.range(1720, 3150), .005, .13);
+      }
       break;
     case "pass":
       // A short pressure crack followed by air losing its high end.
@@ -189,23 +237,26 @@ export function makeWorldSound(kind: WorldSound, rate = WORLD_SOUND_RATE): Float
       ring(.002, 1970, .026, .073, -7900);
       break;
     case "metal":
-      grain(0, .006, .72, .89);
-      ring(0, 2300, .038, .16, -560);
-      ring(0, 4100, .024, .17);
-      ring(.003, 1360, .031, .13);
+      grain(0, .007, .76, .89);
+      strike(0, 2300, .033, .127);
+      strike(0, 4100, .021, .132);
+      strike(.003, 1360, .027, .103);
+      grain(.003, .016, .51, .49, .043);
+      grain(.024, .008, .31, .74);
       break;
     case "brass":
-      // Hollow fittings hang on to a lower resonance after the strike.
       grain(0, .007, .72, .85);
-      ring(0, 965, .058, .148, -194);
-      ring(.001, 2150, .034, .14, -330);
-      ring(.002, 3420, .02, .13);
-      ring(.006, 1018, .041, .092);
-      grain(.014, .009, .24, .59);
+      strike(0, 965, .063, .115);
+      strike(.001, 2150, .034, .1);
+      strike(.002, 3420, .02, .115);
+      strike(.006, 1018, .049, .081);
+      grain(.003, .017, .54, .41, .043);
+      grain(.022, .012, .29, .62);
       break;
     case "stone":
       grain(0, .011, .87, .77);
-      ring(0, 1120, .008, .24);
+      strike(0, 1120, .008, .18);
+      grain(.003, .019, .48, .21, .03);
       for (let i = 0; i < 7; i++) grain(rng.range(.015, .085), .003, .29, .8);
       break;
     case "plaster":
@@ -216,21 +267,21 @@ export function makeWorldSound(kind: WorldSound, rate = WORLD_SOUND_RATE): Float
       break;
     case "ceramic":
       grain(0, .007, .77, .83);
-      ring(0, 1570, .013, .255, -940);
-      ring(0, 680, .009, .185);
-      ring(.001, 3260, .012, .17);
+      strike(0, 1570, .013, .219);
+      strike(0, 680, .009, .185);
+      strike(.001, 3260, .012, .17);
       for (const at of [.023, .049, .085]) {
         grain(at, .004, .34, .78);
-        ring(at, rng.range(1850, 3450), .009, .13);
+        strike(at, rng.range(1850, 3450), .009, .13);
       }
       break;
     case "glass":
       // One pierced pane with fine falling fragments, no sustained crash.
       grain(0, .006, .76, .96);
-      ring(0, 3740, .014, .22);
+      strike(0, 3740, .014, .22);
       for (const at of [.009, .016, .035, .052, .081, .119]) {
         grain(at, .002, .23, .94);
-        ring(at, rng.range(2700, 5460), .012, .12);
+        strike(at, rng.range(2700, 5460), .012, .12);
       }
       break;
     case "soft":
@@ -244,8 +295,9 @@ export function makeWorldSound(kind: WorldSound, rate = WORLD_SOUND_RATE): Float
       break;
     case "wood":
       grain(0, .011, .67, .54);
-      ring(0, 385, .014, .46);
-      ring(0, 860, .009, .18);
+      strike(0, 385, .012, .29);
+      grain(.002, .021, .68, .26, .029);
+      strike(0, 860, .009, .17);
       grain(.015, .008, .52, .63);
       for (const at of [.031, .039, .067]) grain(at, .003, .24, .72);
       break;

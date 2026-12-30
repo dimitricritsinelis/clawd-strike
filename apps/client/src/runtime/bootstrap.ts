@@ -1,7 +1,9 @@
+import { KitRotation, ORIGINAL_KIT, describeKit, kitFromId } from "./combat/CombatKit";
 import { ASSAULT_DURATION_S, getHitDirection, type HitDirection } from "../../../shared/agentAssault";
 import { PointLight, Vector3 } from "three";
 import { RUNTIME_TEXT_API_VERSION } from "../shared/runtimeTextApi";
 import { Game } from "./game/Game";
+import { applyCombatBuff, resolveCombatShot } from "./game/agentCombat";
 import { yieldForInput } from "./map/world/sceneBuild";
 import { loadCoplanarPlan } from "./map/world/loadCoplanarPlan";
 import { LocalRunStats } from "./game/LocalRunStats";
@@ -20,6 +22,8 @@ import { withinDesktopSampleBudget } from "./render/DynamicResolution";
 import { createGraphicsContext } from "./render/graphicsContext";
 import { warmupRuntimeAssets } from "./warmup";
 import { GRAPHICS_FAILED, GRAPHICS_LOST, LaunchError } from "./bootstrap/launchError";
+import { AGENT_PROFILE } from "../../../shared/agentRanked";
+import type { AgentSession } from "../agent/session";
 import { AgentClock } from "./bootstrap/AgentClock";
 import { waitForStartup, waitForWarmupBeforeDeadline } from "./bootstrap/warmupDeadline";
 import {
@@ -133,7 +137,7 @@ const OVERVIEW_VIEWMODEL_DISABLE_HEIGHT_M = 10;
 const PERF_SCENE_SAMPLE_INTERVAL_MS = 300;
 const PERF_CPU_FRAME_SAMPLE_LIMIT = 120;
 const POINTER_LOCK_BANNER_GRACE_MS = 2600;
-const AGENT_VISIBLE_RENDER_INTERVAL_MS = 1000 / 30;
+const AGENT_VISIBLE_RENDER_INTERVAL_MS = 1000 / 60;
 const AGENT_WAKE_INTERVAL_MS = 125;
 /** Frames that may throw back-to-back before the loop stops trying. */
 const MAX_CONSECUTIVE_FRAME_ERRORS = 10;
@@ -226,6 +230,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const shadowsEnabled = parsedUrlParams.shadows;
   const controlMode = options.controlMode ?? parsedUrlParams.controlMode;
   const assault = controlMode === "agent";
+  const query = new URLSearchParams(window.location.search);
+  const enhanced = assault && (query.get("driver") === "1" || query.get("pilot") === "1");
   const agentClock = assault && !deterministicQa ? new AgentClock() : null;
   const playerName = options.playerName ?? parsedUrlParams.playerName ?? "";
   if (!playerName && !options.player) {
@@ -251,18 +257,27 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     throw new Error(`Gameplay profile ${gameplayProfileIdentity.profileId} does not enable touch input.`);
   }
   const isLocalHostRuntime = isLocalhostHostname(window.location.hostname);
+  const managed = enhanced && !deterministicQa && !(isLocalHostRuntime && query.get("practice") === "1")
+    && runtimeParams.mapId === "bazaar-map" && !runtimeParams.shot && runtimeParams.spawn === "A"
+    && runtimeParams.seed === null && !runtimeParams.debug && !runtimeParams.unlimitedHealth;
+  let session: AgentSession | undefined;
   const buffTest = import.meta.env.DEV && isLocalHostRuntime && controlMode === "human"
     && !runtimeParams.shot && new URLSearchParams(window.location.search).get("buffTest") === "1";
 
   // Damage-free playtests are opt-in on localhost, including headless human
   // and agent runs. Without the explicit flag, normal combat remains active.
   const isAutomatedRuntime = isAutomatedClient();
-  // Local QA advances the simulation clock faster than wall time. Those
-  // synthetic runs must not enter the competitive record pipeline: they would
-  // fail the server's wall-time anti-cheat bound (and could pollute the dev
-  // board). Production agent sessions remain eligible, as do manual localhost
-  // playtests without the buff picker.
-  const sharedChampionRunSubmissionEnabled = !buffTest && !(isLocalHostRuntime && isAutomatedRuntime);
+  const isInternalDebugSurface = !managed && resolveInternalDebugSurface(import.meta.env.DEV, window.location.hostname);
+  // Keep ranked boards and authored shot/QA controls on their original rules.
+  // An explicit local kit also works with the deterministic simulation clock.
+  const requestedKit = new URLSearchParams(window.location.search).get("kit");
+  const fixedKit = kitFromId(requestedKit);
+  const practiceKits = !managed && isInternalDebugSurface && !mobile && !runtimeParams.shot
+    && (!deterministicQa || !!fixedKit || requestedKit === "shuffle");
+  const rotation = new KitRotation(controlMode, practiceKits ? fixedKit : ORIGINAL_KIT);
+  let kit = rotation.current;
+  const sharedChampionRunSubmissionEnabled =
+    !assault && !practiceKits && !buffTest && !(isLocalHostRuntime && isAutomatedRuntime);
   const manualPlaytestAssistsEnabled =
     isLocalHostRuntime
     && !isAutomatedRuntime
@@ -270,7 +285,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     && runtimeParams.unlimitedHealthExplicit === true;
   const effectiveUnlimitedHealth = isLocalHostRuntime && runtimeParams.unlimitedHealthExplicit === true;
 
-  const maxPixelRatio = mobile ? 1 : resolveDesktopMaxPixelRatio(window.location.search);
+  const maxPixelRatio = mobile ? 1 : managed ? 1.25 : resolveDesktopMaxPixelRatio(window.location.search);
   const nativeDpr = Math.min(window.devicePixelRatio || 1, maxPixelRatio);
   const autoDesktop = !mobile && controlMode === "human" && resolveDynamicResolution(window.location.search, { controlMode });
   const needsAA = nativeDpr < 1.5 && (!autoDesktop || withinDesktopSampleBudget(window.innerWidth, window.innerHeight, nativeDpr));
@@ -343,17 +358,18 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const healthHud = own(new HealthHud(runtimeRoot));
   healthHud.setGodModeEnabled(effectiveUnlimitedHealth);
   const hitVignette = own(new HitVignette(runtimeRoot));
-  const deathScreen = own(new DeathScreen(runtimeRoot, gameplayTuning.flow.deathRestart));
+  const deathScreen = own(new DeathScreen(runtimeRoot, managed
+    ? { autoRespawnS: null, restartOnBackdropClick: false } : gameplayTuning.flow.deathRestart));
   const hitMarker = own(new HitMarker(crosshair));
-  let runStats = new LocalRunStats();
+  let runStats = new LocalRunStats(gameplayTuning.identity);
   const scoreHud = own(new ScoreHud(runtimeRoot, mobile));
   const agentProgress = controlMode === "agent" ? own(new AgentProgressHud(runtimeRoot)) : null;
   const killFeed = own(new KillFeed(scoreHud.root));
-  const roundEndScreen = own(new RoundEndScreen(runtimeRoot, mobile));
+  const roundEndScreen = own(new RoundEndScreen(runtimeRoot, mobile, gameplayTuning.buffs));
   const timerHud = own(new TimerHud(runtimeRoot));
   const headshotBanner = own(new HeadshotBanner(runtimeRoot, mobile));
   const countdownHud = own(new CountdownHud(runtimeRoot));
-  const damageNumbers = own(new DamageNumbers(runtimeRoot));
+  const damageNumbers = own(new DamageNumbers(runtimeRoot, !mobile));
   const fadeOverlay = own(new FadeOverlay(runtimeRoot));
   killFeed.prewarm(4);
   damageNumbers.prewarm(4);
@@ -393,7 +409,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     controlMode,
     ao: (mobile || overviewShotAtBoot) ? false : runtimeParams.ao,
     post: !(mobile || overviewShotAtBoot),
-    maxPixelRatio: mobile ? 1.0 : undefined,
+    maxPixelRatio: mobile ? 1.0 : managed ? maxPixelRatio : undefined,
     minPixelRatio: mobile ? 0.75 : undefined,
     disableShadows: mobile || overviewShotAtBoot || !shadowsEnabled,
   }));
@@ -403,6 +419,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let qaLastStateSerializationAt: number | null = null;
   let qaStateSerializationInProgress = false;
   const weaponAudio = own(new WeaponAudio());
+  weaponAudio.setCombatKit(kit);
   const shotEnclosure = createShotEnclosureSampler(mapAssets.blockout);
   // Keep tooling silent. A person watching an LLM or a spec drive the game
   // should not get gunfire and ambience out of their speakers, and agent mode
@@ -468,6 +485,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       return reducedMotion.matches ? "snap" : "sweep";
     },
     onWeaponShot: (shot) => {
+      session?.controller.settleView();
       renderer.markCombat();
       const bloodlust = game.getBloodlustIntensity();
       const bottomless = buffManager.isBuffActive("unlimited_ammo");
@@ -482,16 +500,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
       const camPos = game.camera.position;
       const shotDir = camFwdScratch.copy(shot.direction);
-      // Preserve aimed orb pickups even while Aimbot is active.
-      const orbHit = buffManager.checkRaycastHit(
-        camPos.x, camPos.y, camPos.z, shotDir.x, shotDir.y, shotDir.z, shot.travelDistance + 0.5,
-      );
-      const oneTap = buffManager.isBuffActive("one_tap");
-      const result = game.resolvePlayerShot(shotDir, shot, {
-        oneTap,
-        explosive: buffManager.isBuffActive("explosive_rounds"),
-        lightning: buffManager.isBuffActive("chain_lightning"),
-      });
+      const { orbHit, oneTap, result } = resolveCombatShot(game, buffManager, shot, shotDir);
       buffVignette.shot(result?.rail?.length ?? 0, !!shot.aimLocked);
       const crowded = !!result && (result.arcs.length > 2 || !!(result.explosion && result.shock));
       if (result?.directHit && result.explosion) {
@@ -518,7 +527,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         runStats.recordShotHit();
         sharedChampionRunLifecycle.recordShotHit(result.kills);
         pushPublicFeedback({ type: "enemy-hit" });
-        enqueueCombatFeedback({ type: "hit", isHeadshot: result.hits[0]!.isHeadshot });
+        // Schedule contact while this round still owns the audio clock.
+        // Multiple rounds may fire before the HUD drains on a late frame.
+        const first = result.hits[0]!;
+        weaponAudio.playHitThud(first.isHeadshot, first.worldPos, game.camera);
+        enqueueCombatFeedback({ type: "hit", isHeadshot: first.isHeadshot });
         if (result.directHit && result.kills && oneTap) weaponAudio.playBuffImpact("oneTap");
         if (result.shock || result.arcs.length) {
           weaponAudio.playBuffImpact("shock");
@@ -557,6 +570,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     ...(runtimeParams.debug ? { onTogglePerfHud: () => perfHud.toggle() } : {}),
   });
   cleanup.push(() => game.teardown());
+  game.setCombatKit(kit);
   let labelsVisible = !shotActive;
   game.setEnemyNameplatesVisible(labelsVisible);
   game.setEnemyVisualsVisible(!shotActive);
@@ -606,7 +620,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const siphon = own(new VampireSiphon(runtimeRoot, healthHud));
   const siphonSources: { x: number; y: number; z: number }[] = [];
   const buffTextHud = own(new BuffTextHud(runtimeRoot, gameplayTuning));
-  const buffVignette = own(new BuffVignette(runtimeRoot));
+  const buffVignette = own(new BuffVignette(runtimeRoot, gameplayTuning.buffs));
   const godShield = own(new GodShield(runtimeRoot, reducedMotion));
   const orbCenter = new Vector3();
   function visibleAimedOrb() {
@@ -653,34 +667,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     if (!stack) clearAllBuffRuntimeState();
     if (type) buffManager.debugActivateBuff(type);
   } : undefined));
+  pauseMenu.setWeapon(kit.weapon);
 
   buffManager.setOnBuffActivated((type, context, orb) => {
-    switch (type) {
-      case "speed_boost":
-        game.setAdrenalineRush(true);
-        break;
-      case "rapid_fire":
-        game.setBloodlust(true);
-        break;
-      case "unlimited_ammo":
-        game.setWeaponFreeReloads(gameplayTuning.buffs.freeReloads);
-        break;
-      case "bullet_time":
-        game.setBulletTime(true);
-        break;
-      case "god_mode":
-        game.setInvulnerable(true);
-        if (context !== "reapplied") godShield.activate();
-        break;
-      case "health_boost":
-        // Wave-start reapplication restores setter-based modifiers after the
-        // weapon reset, but must not refill a shield depleted during combat.
-        if (context !== "reapplied") {
-          game.setOvershield(gameplayTuning.buffs.shieldHealth);
-        }
-        break;
-    }
+    applyCombatBuff(game, gameplayTuning.buffs, type, context);
+    if (type === "god_mode" && context !== "reapplied") godShield.activate();
     if (context !== "reapplied") {
+      if (session) session.controller.metrics.pickups++;
       sharedChampionRunLifecycle.recordBuffPickup(type, orb?.berserkerBonus === true);
       buffVignette.activate(type, orb?.berserkerBonus);
       if (orb) {
@@ -694,27 +687,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
   buffManager.setOnBuffExpired((type) => {
     sharedChampionRunLifecycle.recordBuffExpiry(type);
-    switch (type) {
-      case "speed_boost":
-        game.setAdrenalineRush(false);
-        break;
-      case "rapid_fire":
-        game.setBloodlust(false);
-        break;
-      case "unlimited_ammo":
-        game.setWeaponFreeReloads(false);
-        break;
-      case "bullet_time":
-        game.setBulletTime(false);
-        break;
-      case "god_mode":
-        game.setInvulnerable(false);
-        godShield.expire();
-        break;
-      case "health_boost":
-        game.setOvershield(0);
-        break;
-    }
+    applyCombatBuff(game, gameplayTuning.buffs, type, "expired");
+    if (type === "god_mode") godShield.expire();
     if (buffVignette.dominantType === type) buffTransfer?.start(type, null);
     buffVignette.deactivate(type);
   });
@@ -739,8 +713,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
   // Weapon audio callbacks: reload sounds + dry-fire click
   game.setWeaponCallbacks({
-    onReloadStart: (durationSeconds) => {
-      weaponAudio.playReloadStart(durationSeconds);
+    onReloadStart: (durationSeconds, emptyReload) => {
+      weaponAudio.playReloadStart(durationSeconds, emptyReload);
       pushPublicFeedback({ type: "reload-start" });
     },
     onReloadEnd: (finishedEarly) => {
@@ -774,6 +748,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let pendingKillHeal = 0;
   let pendingKillReserveAmmo = 0;
   game.setEnemyKillCallback((name, isHeadshot, deathPos, enemyIndex) => {
+    session?.controller.recordKill();
     game.onCombatBuffKill();
     buffVignette.kill();
     enqueueCombatFeedback({
@@ -794,7 +769,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       timerExtension += gameplayTuning.buffs.killExtensionS;
       viewModel?.onBuffEvent?.("kill");
     }
-    buffManager.onEnemyDeath(enemyIndex, deathPos);
+    buffManager.onEnemyDeath(enemyIndex, deathPos, game.getWaveNumber());
   });
 
   // New wave → keep run score, but reset per-wave breakdowns and timing.
@@ -838,7 +813,15 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // Time spent reviewing the score must never run down the next life.
     agentClock?.reset(performance.now());
     respawnInProgress = true;
-    fadeOverlay.fadeOut(0.18, () => {
+    // Begin the new bank on the gesture. Slow speech can use the existing
+    // fade, but a failed download must never prevent a restart.
+    const voices = weaponAudio.setCombatKit(rotation.current);
+    fadeOverlay.fadeOut(0.18, async () => {
+      if (voices) {
+        await waitForWarmupBeforeDeadline(voices, 650).catch(() => null);
+        if (disposed || signal.aborted) return;
+        agentClock?.reset(performance.now());
+      }
       // Reset happens while the screen is black so the restart feels atomic.
       pendingAgentActions.length = 0;
       combatFeedbackQueue.length = 0;
@@ -846,8 +829,17 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       pendingKillReserveAmmo = 0;
       lastCombatFeedbackMs = 0;
       lastKillFeedbackMs = 0;
+      kit = rotation.start();
+      game.setCombatKit(kit);
+      if (session) {
+        game.setAgentSeed(session.seed);
+        buffManager.setAgentSeed(session.seed);
+      }
       game.restartRun();
       viewModel?.reset?.();
+      viewModel?.setWeapon(kit.weapon);
+      pauseMenu.setWeapon(kit.weapon);
+      if (practiceKits) countdownHud.announce(kit);
       clearAllBuffRuntimeState();
       buffManager.resetWaveProgress();
       roundEndScreen.hide();
@@ -861,12 +853,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       bulletHoles?.clear();
       scoreHud.reset();
       agentProgress?.start();
+      session?.show();
       scoreSubmission = null;
       waveElapsedS = 0;
       timerHud.reset();
       if (assault) timerHud.countdown(ASSAULT_DURATION_S);
       timerHud.start();
-      runStats = new LocalRunStats();
+      runStats = new LocalRunStats(gameplayTuning.identity);
       runActiveTimeS = 0;
       lastDamageCause = null;
       previousHealth = game.getPlayerHealth();
@@ -947,6 +940,15 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   }
 
   signal.throwIfAborted();
+  if (managed) {
+    const { AgentSession } = await import("../agent/session");
+    const name = await (options.player ?? Promise.resolve(runtimeParams.playerName));
+    if (!name) throw new Error("Agent name required.");
+    session = own(await AgentSession.open(name, query.get("driver") === "1", runtimeRoot, deathScreen.root));
+    signal.throwIfAborted();
+    game.setAgentSeed(session.seed);
+    buffManager.setAgentSeed(session.seed);
+  }
   game.spawnEnemies();
   viewModel = warmupAssets.viewModel ? await waitForStartup(warmupAssets.viewModel, signal) : null;
   const viewModelPrewarmed = Boolean(viewModel);
@@ -969,6 +971,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       viewModel = null;
     }
   }
+
+  viewModel?.setWeapon(kit.weapon);
 
   const bootTelemetry = {
     revealPhase: "warming" as RevealPhase,
@@ -1055,7 +1059,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
 
   if (viewModel) {
     buffTransfer = own(new BuffTransfer(viewModel, reducedMotion));
-    viewModel.setEnvironment?.(game.scene.environment);
+    viewModel.setEnvironment?.(game.scene.environment, !mobile);
     viewModel.updateFromMainCamera(game.camera, 0);
     const weaponDebug = viewModel.getAlignmentSnapshot();
     game.setWeaponDebugSnapshot(weaponDebug.loaded, weaponDebug.dot, weaponDebug.angleDeg);
@@ -1305,7 +1309,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   const camFwdScratch = new Vector3();
   const scoreStorageKey = makeScoreStorageKey(
     runtimeParams.mapId,
-    deriveSharedChampionBoardKey(gameplayProfileIdentity),
+    deriveSharedChampionBoardKey(session ? AGENT_PROFILE : gameplayProfileIdentity) + (practiceKits ? ":practice-kits" : ""),
   );
   let bestScore = readBestScore(scoreStorageKey);
   pauseMenu.setSessionBest(bestScore, readBestHolder(scoreStorageKey));
@@ -1322,11 +1326,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     pauseMenu.setSharedChampion(sharedChampionSnapshot);
   };
   applySharedChampionSnapshot(sharedChampionSnapshot);
-  void loadSharedChampion({ profileIdentity: gameplayProfileIdentity }).then((snapshot) => {
+  if (!managed) void loadSharedChampion({ profileIdentity: gameplayProfileIdentity }).then((snapshot) => {
     if (disposed) return;
     applySharedChampionSnapshot(snapshot);
   });
-  const sharedChampionRunLifecycle = new SharedChampionRunLifecycle<SharedChampionRunSession>();
+  const sharedChampionRunLifecycle = new SharedChampionRunLifecycle<SharedChampionRunSession>(gameplayTuning.identity);
   const beginSharedChampionRun = (): void => {
     sharedChampionRunLifecycle.begin(() => sharedChampionRunSubmissionEnabled
       ? startSharedChampionRunSession({
@@ -1367,7 +1371,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   let feedbackEventId = 0;
   let recentPublicFeedbackEvents: PublicAgentFeedbackEvent[] = [];
   const pendingAgentActions: AgentAction[] = [];
-  const isInternalDebugSurface = resolveInternalDebugSurface(import.meta.env.DEV, window.location.hostname);
   const resetPublicFeedback = (): void => {
     feedbackEventId = 0;
     recentPublicFeedbackEvents = [];
@@ -1385,6 +1388,11 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       pushPublicFeedback({ type: `backup-${event}` });
       scoreHud.reportCall(event);
       if (event === "started") weaponAudio.playBackupRadio();
+    });
+  }
+  if (enhanced) {
+    game.setEnemySoundCallback((type, bearing) => {
+      pushPublicFeedback({ type, direction: getHitDirection(bearing + game.camera.rotation.y) });
     });
   }
   const applyQueuedAgentActions = (): void => {
@@ -1417,6 +1425,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       z: game.camera.position.z + debugFeedbackForwardScratch.z * 8,
     };
 
+    weaponAudio.playHitThud(isHeadshot, worldPos, game.camera);
     enqueueCombatFeedback({ type: "hit", isHeadshot });
     enqueueCombatFeedback({
       type: "damage-number",
@@ -1451,7 +1460,6 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
             headshotBanner.trigger();
           }
           hitMarker.trigger(event.isHeadshot);
-          weaponAudio.playHitThud();
           break;
         }
         case "damage-number": {
@@ -1462,7 +1470,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
           const killStartedAtMs = performance.now();
           weaponAudio.playKillDing();
           runStats.recordKill(event.isHeadshot);
-          killFeed.addKill(event.enemyName, event.isHeadshot);
+          killFeed.addKill(event.enemyName, event.isHeadshot, kit.weapon);
           sharedChampionRunLifecycle.recordKill(event.isHeadshot);
           scoreHud.showKill(runStats, event.isHeadshot);
           killFeedbackMs += performance.now() - killStartedAtMs;
@@ -1529,6 +1537,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       apiVersion: RUNTIME_TEXT_API_VERSION,
       mode: "runtime",
       profile: gameplayProfileIdentity,
+      kit: describeKit(kit),
       map: {
         loaded: true,
         mapId: runtimeParams.mapId,
@@ -1647,7 +1656,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         best: bestScore,
         ...(lastRunScore !== null ? { lastRun: lastRunScore } : {}),
       },
-      sharedChampion: sharedChampionSnapshot.champion,
+      sharedChampion: managed ? null : sharedChampionSnapshot.champion,
       gameOver: {
         visible: gameOverVisible,
         finalScore,
@@ -1698,6 +1707,31 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     };
   };
 
+  function publicSight(alive: boolean): PublicAgentObserveState["perception"] {
+    if (!runtimeActive || !alive) return { visibleTargets: [], movementBlocked: false };
+    const perception = game.getPublicPerception(enhanced);
+    if (!enhanced) return perception;
+    const camera = game.camera;
+    const forward = camera.getWorldDirection(camFwdScratch);
+    const pitch = Math.atan2(forward.y, Math.hypot(forward.x, forward.z));
+    const yaw = Math.atan2(-forward.x, -forward.z);
+    const visibleOrbs = [];
+    for (const orb of buffManager.droppedPickups) {
+      const center = orbCenter.set(orb.spawnX, orb.spawnY, orb.spawnZ);
+      const ndc = new Vector3().copy(center).project(camera);
+      if (Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1 || Math.abs(ndc.z) > 1) continue;
+      const dir = ndc.subVectors(center, camera.position);
+      const distance = dir.length();
+      if (!game.canSeePickup(center, dir.normalize(), distance)) continue;
+      const delta = yaw - Math.atan2(-dir.x, -dir.z);
+      visibleOrbs.push({
+        yawOffsetDeg: Math.round(Math.atan2(Math.sin(delta), Math.cos(delta)) * 360 / Math.PI) / 2,
+        pitchOffsetDeg: Math.round((Math.atan2(dir.y, Math.hypot(dir.x, dir.z)) - pitch) * 360 / Math.PI) / 2,
+      });
+    }
+    return { ...perception, visibleOrbs };
+  }
+
   const publicObserveState = (): PublicAgentObserveState => {
     const alive = !runEnded();
     const ammoSnapshot = game.getAmmoSnapshot();
@@ -1711,8 +1745,9 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         callRemainingS: alive ? Math.ceil(status.callRemainingS * 100) / 100 : 0,
       } } : {}),
       contract: PUBLIC_AGENT_CONTRACT,
+      kit: describeKit(kit),
       mode: "runtime",
-      profile: gameplayProfileIdentity,
+      profile: managed ? AGENT_PROFILE : gameplayProfileIdentity,
       runtimeReady: runtimeActive,
       gameplay: {
         alive,
@@ -1730,13 +1765,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         lastRun: lastRunScore === null ? null : normalizeScoreValue(lastRunScore),
         scope: "browser-session",
       },
-      sharedChampion: sharedChampionSnapshot.champion,
+      sharedChampion: managed ? null : sharedChampionSnapshot.champion,
       lastRunSummary,
       feedback: {
         episodeId: feedbackEpisodeId,
         recentEvents: recentPublicFeedbackEvents.map((event) => ({ ...event })),
       },
-      perception: runtimeActive && alive ? game.getPublicPerception() : { visibleTargets: [], movementBlocked: false },
+      perception: publicSight(alive),
     };
   };
 
@@ -1777,6 +1812,12 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     );
   }
 
+  function drawSpectatorView(): void {
+    if (!session || !agentClock) return;
+    const now = performance.now();
+    session.controller.present(game.camera, renderFrameNow, agentClock.presentationFraction(now), now);
+  }
+
   function onResize(): void {
     syncViewportNow();
     mobileTouchHud?.relayout();
@@ -1796,7 +1837,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const intermissionSuspended = roundEndShowing
       && gameplayTuning.flow.freezeSimulationDuringIntermission;
     if (startCountdownS > 0 && !overlaySuspended) startCountdownS = Math.max(0, startCountdownS - dt);
-    countdownHud.update(startCountdownS);
+    countdownHud.update(startCountdownS, overlaySuspended ? 0 : dt);
     const simulationSuspended = overlaySuspended || intermissionSuspended || runEnded() || startCountdownS > 0;
     // The weapon's reload timer only advances on simDt, so the scheduled reload
     // foley has to hold and resume with it or it runs ahead of the hand.
@@ -1911,6 +1952,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         deathCause,
       );
       lastRunSummary = {
+        kit: describeKit(kit),
         survivalTimeS: publicRunActiveTimeS,
         kills: runStats.kills,
         headshots: runStats.headshots,
@@ -1927,7 +1969,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         writeBestScore(scoreStorageKey, bestScore, runtimeParams.playerName);
         pauseMenu.setSessionBest(bestScore, runtimeParams.playerName);
       }
-      scoreSubmission ??= finalizeSharedChampionRun({
+      scoreSubmission ??= session ? session.verify(lastRunSummary) : finalizeSharedChampionRun({
         sharedChampionRunSummary,
         runCompletion: sharedChampionRunCompletion,
         localScore: lastRunScore,
@@ -1940,6 +1982,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const currentHealth = game.getPlayerHealth();
     if (currentHealth < previousHealth) {
       renderer.markCombat();
+      if (session) session.controller.metrics.damageTaken += previousHealth - currentHealth;
       hitVignette.triggerHit(previousHealth - currentHealth);
       lastDamageCause = "enemy-fire";
       pushPublicFeedback({
@@ -1997,7 +2040,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
           ...runStats.wave,
           runTotal: runStats.score,
           totalEnemies: getWaveEnemyCount(game.getWaveNumber()),
-        });
+        }, buffManager.getNextWaveBuffs(), game.getOvershield(), buffManager.getBerserkerKills());
       }
       const countdown = game.getWaveCountdownS() ?? 0;
       const skipAfterS = gameplayTuning.flow.skipAvailableAfterS;
@@ -2024,6 +2067,13 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         accuracy: lastRunSummary?.accuracy ?? 0,
         activeTimeS: lastRunSummary?.survivalTimeS ?? runActiveTimeS,
       });
+      if (session && lastRunSummary && scoreSubmission) {
+        session.review(lastRunSummary, scoreSubmission, () => {
+          if (disposed || signal.aborted) return;
+          deathScreen.hide();
+          deathScreen.onRespawn?.();
+        });
+      }
     }
 
     const overviewCamera = game.camera.position.y > OVERVIEW_VIEWMODEL_DISABLE_HEIGHT_M;
@@ -2080,6 +2130,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     const shield = game.getOvershield();
     const maxHp = gameplayTuning.player.economy.maxHealth;
     const buffState = activeBuffs.length ? {
+      bloodlustIntensity: game.getBloodlustIntensity(),
       rpm: game.getBloodlustRpm(), rushS: game.getRushRemainingS(),
       steady: game.getSteadyFireProgress(), berserkerKills: buffManager.getBerserkerKills(),
       strafe: playerGait.rightMps / Math.max(1, playerGait.speedMps),
@@ -2157,7 +2208,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     siphon.update(visualDt, game.camera, renderFrame, viewModelVisible ? viewModel : null);
     if (renderFrame) {
       const active = !simulationSuspended && aliveNow && !roundEndShowing;
-      renderFrameNow(active || (startCountdownS > 0 && !overlaySuspended) ? startCountdownS : null);
+      if (session && active) drawSpectatorView();
+      else renderFrameNow(active || (startCountdownS > 0 && !overlaySuspended) ? startCountdownS : null);
       // Count submitted live frames, including any missed refreshes between
       // them. Simulation time is capped, and manual QA advances its own clock.
       if (options.live && renderer.hasWebGL && document.visibilityState === "visible") {
@@ -2250,10 +2302,22 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   };
   let consecutiveFrameErrors = 0;
   let agentTimerId: number | null = null;
-  let agentMinimized = false;
+  let agentMinimized = session?.minimized ?? false;
+  let paintOnReply = false;
   const stepAgent = (ms: number, renderFrame: boolean) => step(ms, { renderFrame, live: true });
+  const onDecision = () => {
+    const draw = paintOnReply && manualRenderPending === 0 && renderer.isFrameReady();
+    paintOnReply = false;
+    if (wakeAgent(draw)) lastAgentRenderTime = previousFrameTime;
+  };
+  const readyForInput = () => {
+    if (!session || runEnded() || respawnInProgress) return true;
+    const watching = !agentMinimized && !document.hidden && performance.now() - previousFrameTime < 75;
+    return session.controller.ready(publicObserveState, action => game.applyAgentAction(action), onDecision,
+      watching ? agentClock?.nextTickMs : undefined);
+  };
   const wakeAgent = (draw: boolean): boolean => {
-    if (!agentClock || !runtimeLoopStarted || disposed || consecutiveFrameErrors >= MAX_CONSECUTIVE_FRAME_ERRORS) return false;
+    if (session?.ended || !agentClock || !runtimeLoopStarted || disposed || consecutiveFrameErrors >= MAX_CONSECUTIVE_FRAME_ERRORS) return false;
     const render = draw && !agentMinimized && document.visibilityState === "visible";
     // A strategy edit can leave the result on screen for minutes. Only
     // redraw on resize or restore, never replay elapsed review time.
@@ -2262,13 +2326,28 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       step(0, { renderFrame: true });
       return true;
     }
-    return agentClock.advance(performance.now(), render, stepAgent);
+    const drawn = agentClock.advance(performance.now(), render, stepAgent, managed ? readyForInput : undefined);
+    // Never start GPU work between asking the SDK and processing its reply.
+    // A cold shader compilation can otherwise consume the decision deadline.
+    if (!drawn && render && session && !respawnInProgress && !runEnded()) {
+      if (session.controller.awaitingReply) {
+        paintOnReply = true;
+        return false;
+      }
+      // The clock may be between steps or showing the approach to a shot.
+      // Draw the current view without ticking physics, ammo or the driver.
+      drawSpectatorView();
+      return true;
+    }
+    return drawn;
   };
   // A minimized Chromium window can keep reporting "visible". This optional
   // SDK hint only suppresses GPU submissions. It cannot pause or step the game.
   const onAgentMinimized = (event: Event): void => {
     if (!(event instanceof CustomEvent) || typeof event.detail !== "boolean" || event.detail === agentMinimized) return;
     agentMinimized = event.detail;
+    paintOnReply = false;
+    session?.controller.settleView();
     pausedFramePresented = false;
     renderer.resetFrameTiming();
     lastSubmittedAtMs = null;
@@ -2285,6 +2364,8 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     if (!game.getIsDead() && !respawnInProgress) pauseMenu.show();
   }
   const onVisibilityModeChange = (): void => {
+    paintOnReply = false;
+    session?.controller.settleView();
     pauseIfAway();
     pausedFramePresented = false;
     renderer.resetFrameTiming();
@@ -2311,8 +2392,9 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     // Draw once without nameplates behind the pause menu. The DOM, input
     // and UI timers still run, and resizing invalidates the frozen canvas.
     const paused = assault ? deathScreen.isSettled() : pauseMenu.isVisible();
+    const renderInterval = session ? AGENT_VISIBLE_RENDER_INTERVAL_MS : 1000 / 30;
     const shouldRender = (!paused || !pausedFramePresented)
-      && (!assault || lastAgentRenderTime === 0 || time - lastAgentRenderTime >= AGENT_VISIBLE_RENDER_INTERVAL_MS);
+      && (!assault || lastAgentRenderTime === 0 || time - lastAgentRenderTime >= renderInterval - .35);
     // The frame is re-armed in `finally`. Re-arming only after step() returned
     // meant a single uncaught exception anywhere in the simulation permanently
     // killed the loop: the game froze mid-run with no message and no recovery.
@@ -2325,6 +2407,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       const drawn = agentClock ? wakeAgent(renderFrame) : renderFrame;
       if (!agentClock) step(deltaMs, { renderFrame, live: true });
       if (drawn) {
+        paintOnReply = false;
         lastAgentRenderTime = time;
         pausedFramePresented = paused;
         if (paused) {
@@ -2429,7 +2512,10 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
     syncViewportIfChanged();
     requireGraphics();
     runtimeActive = true;
+    rotation.start();
+    if (practiceKits) countdownHud.announce(kit);
     agentProgress?.start();
+    session?.show();
     runtimeRoot.inert = false;
     runtimeRoot.style.visibility = "visible";
     runtimeRoot.style.pointerEvents = "auto";
@@ -2458,14 +2544,18 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
         // A browser may suspend rAF while still reporting "visible". The
         // timer keeps unassisted games running; SDK wakes cover timer throttling.
         agentTimerId = window.setInterval(() => {
-          if (!deathScreen.isSettled()) wakeAgent(false);
-        }, AGENT_WAKE_INTERVAL_MS);
+          const painting = !agentMinimized && !document.hidden && performance.now() - previousFrameTime < 75;
+          if (!deathScreen.isSettled() && (!managed || !painting)) wakeAgent(false);
+        }, managed ? 50 : AGENT_WAKE_INTERVAL_MS);
       }
       rafId = window.requestAnimationFrame(animate);
     }
   };
 
-  window.agent_apply_action = (action: AgentAction) => {
+  // A managed match has exactly one controller. Legacy manual inputs and
+  // time stepping must not form a second, unrecorded control channel.
+  if (managed) delete window.agent_apply_action;
+  else window.agent_apply_action = (action: AgentAction) => {
     // Settle elapsed time with the previous held inputs before queueing a change.
     wakeAgent(false);
     if (runEnded()) return;
@@ -2486,7 +2576,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       qaStateSerializationInProgress = false;
     }
   };
-  window.advanceTime = async (ms: number) => {
+  if (!managed) window.advanceTime = async (ms: number) => {
     // At extreme magnitudes subtracting one frame no longer advances the loop.
     if (!Number.isFinite(ms) || ms > Number.MAX_SAFE_INTEGER) {
       throw new RangeError("Expected a finite simulation duration within the safe numeric range.");
@@ -2503,7 +2593,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
   };
   // QA and perf probes for local development, deterministic QA and automated
   // clients (the Playwright harness); real players' browsers do not get them.
-  if (isInternalDebugSurface || deterministicQa || isAutomatedRuntime) {
+  if (!managed && (isInternalDebugSurface || deterministicQa || isAutomatedRuntime)) {
     window.__runtime_ready_state = () => ({
       mapLoaded: true,
       revealPhase: bootTelemetry.revealPhase,
@@ -2564,7 +2654,7 @@ async function mountRuntime(options: RuntimeBootstrapOptions, cleanup: Array<() 
       };
     };
   }
-  if (isInternalDebugSurface || deterministicQa || isAutomatedRuntime) {
+  if (!managed && (isInternalDebugSurface || deterministicQa || isAutomatedRuntime)) {
     window.__qa_heartbeat = () => {
       const now = Date.now();
       const staleAfterMs = deterministicQa ? 10_000 : 2_500;

@@ -12,6 +12,8 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.browser.json && tsc -p tsconfig.worker.json && tsc -p playwright/tsconfig.json",
     "gen:maps": "node scripts/gen-map-runtime.mjs",
     "gen:maps:check": "node scripts/gen-map-runtime.mjs --check",
+    "assets:weapon-light": "node scripts/bakeWeaponLight.mjs",
+    "assets:uniform-ao": "node --import tsx scripts/bakeUniformOcclusion.mjs",
     "test:e2e:smoke": "node scripts/run-qa.mjs test --grep @smoke",
     "test:e2e": "node scripts/run-qa.mjs test",
     "test:e2e:headed": "node scripts/run-qa.mjs test --headed",

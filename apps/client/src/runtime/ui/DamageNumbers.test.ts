@@ -148,6 +148,40 @@ test("nearby splash gives the direct hit priority and drifts from its own origin
   assert.ok(Math.abs(direct!.x - 800) < 7);
 });
 
+test("in a desktop burst each impact survives, with emphasis on the latest hit to that actor", t => {
+  const { spawn, entries, body, head, draw } = setup(t);
+  spawn(body);
+  draw(.016);
+  const first = entries[0]!;
+  draw(.09);
+  spawn({ ...body, enemyId: "other" });
+  spawn({ ...body, damage: 22 });
+  draw(0);
+  assert.equal(first.el.style.opacity, "1", "no abrupt dimming on contact");
+  draw(.016);
+  assert.ok(Math.abs(Number(first.el.style.opacity) - .948) < .001);
+  draw(.154);
+  const [current, other, older] = entries;
+  assert.equal(older, first);
+  assert.equal(older.el.textContent, "25");
+  assert.equal(current!.el.textContent, "22");
+  assert.ok(older.halfHeight < current!.halfHeight);
+  assert.ok(Number(older.el.style.opacity) > .4 && Number(older.el.style.opacity) < .6);
+  assert.equal(other!.el.style.opacity, "1");
+  assert.equal(current!.el.style.opacity, "1");
+  spawn(head);
+  draw(.016);
+  draw(.18);
+  assert.equal(entries[0]!.el.className, "headshot");
+  assert.equal(entries[0]!.el.style.opacity, "1");
+  assert.equal(entries.length, 4);
+  draw(1.25);
+  assert.equal(entries.length, 0);
+  spawn(body);
+  draw(.016);
+  assert.equal(entries[0]!.el.style.opacity, "1");
+});
+
 test("a landscape headshot floats independently when the body falls away", t => {
   const { spawn, entries, head, draw } = setup(t, 844, 390);
   spawn(head);

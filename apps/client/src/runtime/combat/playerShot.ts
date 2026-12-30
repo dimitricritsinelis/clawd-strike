@@ -1,3 +1,4 @@
+import { WEAPONS } from "./CombatKit";
 import type { EnemyController } from "../enemies/EnemyController";
 import type { EnemyRayHit } from "../enemies/EnemyManager";
 import { createLineOfSightScratch, hasLineOfSight } from "../enemies/enemyLineOfSight";
@@ -67,7 +68,7 @@ export function resolvePlayerShot(
   for (const hit of entries) {
     const enemy = enemies.find(candidate => candidate.id === hit.enemyId);
     if (!enemy || enemy.isDead()) continue;
-    const { damage, isHeadshot } = resolveEnemyHitDamage(hit.hitY, hit.feetY);
+    const { damage, isHeadshot } = resolveEnemyHitDamage(hit.hitY, hit.feetY, WEAPONS[shot.weapon ?? "ak47"].damage);
     const worldPos = { x: hit.hitX, y: hit.hitY, z: hit.hitZ };
     if (!direct) {
       direct = enemy;

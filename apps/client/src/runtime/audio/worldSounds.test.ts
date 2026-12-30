@@ -27,7 +27,7 @@ test("a flyby needs to reach the listener and passes on the actual side of the r
 test("generated transients are distinct, bounded and decay to silence", () => {
   const energies = new Set<number>();
   const kinds = ["limestone", "sandstone", "stairs", "pass", "metal", "stone", "water", "wood",
-    "brass", "plaster", "ceramic", "glass", "soft"] as const;
+    "brass", "plaster", "ceramic", "glass", "soft", "vest", "head"] as const;
   for (const kind of kinds) {
     const data = makeWorldSound(kind);
     assert.ok(data.length <= WORLD_SOUND_RATE * .28);

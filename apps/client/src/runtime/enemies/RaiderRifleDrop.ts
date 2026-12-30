@@ -5,7 +5,7 @@ const GRAVITY = 9.81;
 const EDGE_RADIUS = .086;
 const SIDE_RADIUS = .036;
 const RECEIVER = new Vector3(-.52, -.05, .008);
-const GRIP_TICKS = 7;
+export const SUPPORT_RELEASE_LEAD_S = 7 * STEP;
 // Stock, front sight and magazine in MuzzleSocket space. The receiver
 // extends farther on the ejection side, so its centre plane is 8 mm off-axis.
 const CONTACTS = [
@@ -93,11 +93,12 @@ export class RaiderRifleDrop {
         node.scale.copy(scale);
       }
       if (this.hasBody) {
-        // After the forward hand lets go the weight of the barrel turns
-        // the rifle around the trigger hand for the remaining seven ticks.
-        const fraction = Math.min(1, Math.max(0, 1 + (t - this.releaseS) / (GRIP_TICKS * STEP)));
+        // After the forward hand lets go the trigger wrist yields under
+        // the barrel, then checks its rotation as the grip opens. A
+        // quadratic dip was fastest on release and snapped into free fall.
+        const dipWeight = MathUtils.smoothstep(t, this.releaseS - SUPPORT_RELEASE_LEAD_S, this.releaseS);
         const dip = this.dip.setFromAxisAngle(this.z.set(0, 0, 1).applyQuaternion(muzzle.quaternion),
-          -(.165 + .158 * this.recoil) * fraction * fraction);
+          -(.165 + .158 * this.recoil) * dipWeight);
         this.x.copy(this.trigger).applyQuaternion(muzzle.quaternion).add(muzzle.position);
         for (const { node } of this.mounts) {
           node.position.sub(this.x).applyQuaternion(dip).add(this.x);
@@ -212,12 +213,16 @@ export class RaiderRifleDrop {
     if (this.delta.lengthSq() >= combined * combined) return;
     // Opposing normals can trap the rifle between the boots. Bias grounded
     // contacts away from the hips so the rifle slides out past the toes.
-    const low = center.y - this.ground.floor(center) < .45;
-    if (low) this.delta.y = 0;
     const d = this.delta.length();
     if (d < 1e-6) return;
     this.delta.divideScalar(d);
-    if (low && this.delta.dot(this.escape) < .4) this.delta.addScaledVector(this.escape, 1.2).normalize();
+    // Preserve the actual penetration depth. Re-measuring distance after
+    // removing the vertical component can kick a settled rifle sideways
+    // when the hand or boot above it just grazes the collision volume.
+    if (center.y - this.ground.floor(center) < .45) {
+      this.delta.y = 0;
+      if (this.delta.dot(this.escape) < .4) this.delta.addScaledVector(this.escape, 1.2).normalize();
+    }
     this.travel.addScaledVector(this.delta, Math.min(.048, combined - d));
   }
 
@@ -246,7 +251,7 @@ export class RaiderRifleDrop {
     }
     // Bound the correction as the grip opens. Shifting the preceding
     // sample too preserves almost all of the existing flight velocity.
-    const limit = .024 + opening * .012;
+    const limit = (.024 + opening * .012) * MathUtils.smoothstep(this.frame + 1, 0, 6);
     this.travel.clampLength(0, limit);
     for (const { p, prev } of this.points) {
       p.add(this.travel);

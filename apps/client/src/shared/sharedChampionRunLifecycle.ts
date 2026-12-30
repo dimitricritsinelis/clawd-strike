@@ -1,7 +1,9 @@
+import type { GameplayProfileIdentity } from "../../../shared/gameplayProfile.js";
 import {
   getWavesCleared,
   calculateSharedChampionScore,
   computeAccuracyPercent,
+  SHARED_CHAMPION_SCORE_RULESET,
   type SharedChampionRunDeathCause,
   type SharedChampionRunSummary,
 } from "../../../shared/highScore";
@@ -19,6 +21,7 @@ type SharedChampionCompetitiveTelemetry = Readonly<{
 }>;
 
 export type SharedChampionRunCompletion<TSession> = Readonly<{
+  identity: GameplayProfileIdentity;
   generation: number;
   activeTimeS: number;
   telemetry: SharedChampionCompetitiveTelemetry;
@@ -54,7 +57,9 @@ export function createSharedChampionRunSummary<TSession>(
     shotsFired: telemetry.shotsFired,
     shotsHit: telemetry.shotsHit,
     accuracy: computeAccuracyPercent(telemetry.shotsHit, telemetry.shotsFired),
-    finalScore: calculateSharedChampionScore(telemetry.kills, headshotsPerWave),
+    finalScore: calculateSharedChampionScore(
+      telemetry.kills, headshotsPerWave, SHARED_CHAMPION_SCORE_RULESET, completion?.identity,
+    ),
     deathCause,
   };
 }
@@ -86,6 +91,8 @@ type RunEpisode<TSession> = {
 export class SharedChampionRunLifecycle<TSession> {
   private nextGeneration = 0;
   private current: RunEpisode<TSession> | null = null;
+
+  constructor(private readonly identity: GameplayProfileIdentity) {}
 
   begin(
     startSession: () => Promise<TSession | null>,
@@ -184,7 +191,7 @@ export class SharedChampionRunLifecycle<TSession> {
   recordKill(isHeadshot: boolean): void {
     const episode = this.getActiveTelemetryEpisode();
     if (!episode) return;
-    const waveIndex = getWavesCleared(episode.telemetry.kills);
+    const waveIndex = getWavesCleared(episode.telemetry.kills, SHARED_CHAMPION_SCORE_RULESET, this.identity);
     while (episode.telemetry.headshotsPerWave.length <= waveIndex) {
       episode.telemetry.headshotsPerWave.push(0);
     }
@@ -205,6 +212,7 @@ export class SharedChampionRunLifecycle<TSession> {
     episode.activeFrame = false;
     this.current = null;
     return Object.freeze({
+      identity: this.identity,
       generation: episode.generation,
       activeTimeS: episode.activeTimeS,
       buffUsage: episode.buffs.finish(episode.activeTimeS),

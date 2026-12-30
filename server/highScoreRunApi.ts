@@ -80,6 +80,9 @@ function parseRunStartBody(value: unknown): SharedChampionRunStartRequest | null
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
   if (!isSharedChampionControlMode(record.controlMode)) return null;
+  // The historical board remains readable. Only disposable test/dev stores
+  // still exercise the archived Agent submission and reconciliation flow.
+  if (record.controlMode === "agent" && (process.env.NODE_ENV === "production" || process.env.VERCEL)) return null;
   const profileIdentity = parseCurrentGameplayProfileIdentity(record);
   if (!profileIdentity) return null;
   if (!isGameplayProfileCompatibleWithControlMode(profileIdentity, record.controlMode)) return null;
@@ -106,6 +109,7 @@ function parseRunFinishBody(value: unknown): SharedChampionRunFinishRequest | nu
     return null;
   }
   const profileIdentity = parseStoredGameplayProfileIdentity(record);
+  if (profileIdentity?.profileId === "desktop-agent" && (process.env.NODE_ENV === "production" || process.env.VERCEL)) return null;
   if (!profileIdentity) return null;
 
   return {

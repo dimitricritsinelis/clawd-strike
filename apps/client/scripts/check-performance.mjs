@@ -9,9 +9,10 @@ import {
   summarizeLaunch, summarizeMotion, summarizeQuality,
 } from "./lib/launchPerformance.mjs";
 
-const { values: { device, weak, fixed, dist } } = parseArgs({ options: {
+const { values: { device, weak, fixed, dist, kit } } = parseArgs({ options: {
   device: { type: "boolean" }, weak: { type: "boolean" }, fixed: { type: "boolean", default: false },
   dist: { type: "string", default: "apps/client/dist" },
+  kit: { type: "string", default: "ak47-raiders" },
 } });
 if ((weak || fixed) && !device) throw new Error("--weak and --fixed require perf:device");
 if (weak && fixed) throw new Error("Choose either --weak or --fixed");
@@ -23,7 +24,7 @@ const artifacts = join(root, "artifacts/performance");
 await mkdir(artifacts, { recursive: true });
 const output = await mkdtemp(join(artifacts, profile + "-"));
 const save = (name, value) => writeFile(join(output, name + ".json"), JSON.stringify(value, null, 2));
-const report = { profile, dist, launches: [], countdown: [], motion: [], startup: [], errors: [] };
+const report = { profile, dist, kit, launches: [], countdown: [], motion: [], startup: [], errors: [] };
 
 // Keep Playwright request interception off. Routing disables the HTTP cache.
 // Match the deployment's cache rules, serve only the build and isolate all APIs.
@@ -135,6 +136,7 @@ function snapshot() {
       webgl: state.render.webgl && !gl.isContextLost() && state.boot.hiddenWarmupRenderDone,
       active: state.gameplay.active && !state.agent.enabled && canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
       materials: floor.activeMode === "pbr" && wall.activeMode === "pbr" && props.modelCount > 0,
+      kit: state.kit && state.kit.weapon + "-" + state.kit.squad,
       weapon: state.weapon.loaded && state.weapon.visible,
       bots: state.bots.aliveCount,
       warnings: state.render.warnings,
@@ -184,7 +186,7 @@ async function launch(context, name, { height = device ? 1080 : 360, warm = fals
       });
     }
     await page.addInitScript(instrument, timeCountdown);
-    await page.goto(base + "?bootGate=1&seed=412805685&god=1&audio=1" + (locked ? "&dynres=0" : ""), { waitUntil: "domcontentloaded" });
+    await page.goto(base + "?bootGate=1&seed=412805685&god=1&audio=1&kit=" + encodeURIComponent(kit) + (locked ? "&dynres=0" : ""), { waitUntil: "domcontentloaded" });
     if (name === "menu") {
       // No click, keyboard event or focus gesture should be needed to warm
       // the world. Leave time for the same five-second submission below.
@@ -221,6 +223,7 @@ async function launch(context, name, { height = device ? 1080 : 360, warm = fals
     const data = await page.evaluate(snapshot);
     await save(name, data);
     const result = { name, warm, height, locked, ...summarizeLaunch(data), ...data.scene, image: await readPngMetrics(crop) };
+    if (result.kit !== kit) errors.push("Expected " + kit + ", loaded " + result.kit);
     report.launches.push(result);
     console.log(`${name}  ${result.transferMB.toFixed(2)} MB  ${result.textureGiB.toFixed(2)} GiB  ${result.drawCalls} draws  ${Math.round(result.revealMs)} ms`);
     errors.push(...result.warnings, ...launchFailures(result));

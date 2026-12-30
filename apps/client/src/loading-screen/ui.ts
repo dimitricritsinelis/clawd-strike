@@ -11,7 +11,7 @@ import {
 type LoadingScreenUICallbacks = {
   onWarmupAudio: () => void;
   onMuteToggle: () => void;
-  onPreviewMode: (mode: LoadingScreenMode) => void;
+  onPreviewMode: (mode: LoadingScreenMode, ranked?: boolean) => void;
   onSelectMode: (mode: LoadingScreenMode, playerName: string) => void;
 };
 
@@ -166,6 +166,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   const singlePlayerBtn = getRequiredEl<HTMLButtonElement>("#single-player-btn");
   const multiPlayerBtn = getRequiredEl<HTMLButtonElement>("#multi-player-btn");
   const infoBtn = getRequiredEl<HTMLButtonElement>("#info-btn");
+  const starter = getRequiredEl<HTMLButtonElement>("#watch-starter");
   const copyAgentPromptBtn = getRequiredEl<HTMLButtonElement>("#copy-agent-prompt");
   const agentHelp = getRequiredEl<HTMLElement>("#agent-help");
   const defaultAgentHelp = agentHelp.textContent;
@@ -484,7 +485,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       showBanner("Agent mode is available on desktop only");
       return;
     }
-    callbacks.onPreviewMode("agent");
+    callbacks.onPreviewMode("agent", true);
     agentHelp.textContent = defaultAgentHelp;
     cancelPendingSurfaceReveal();
     pendingMode = null;
@@ -534,7 +535,19 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       return;
     }
     if (disposed || token !== surfaceRequestToken) return;
-    agentHelp.textContent = "Copied. Paste into Codex or Claude Code to start.";
+    agentHelp.textContent = "Copied. Paste into your coding agent to start. Add a callsign or a tactic if you like.";
+  }
+
+  function onWatchStarter() {
+    if (disposed || !agentModeSupported || start.dataset.transitioning === "true") return;
+    let name = "";
+    try { name = localStorage.getItem("clawd-strike:starter-name") ?? ""; } catch { /* Optional */ }
+    if (!/^Rook[0-9]{4}$/.test(name)) {
+      name = "Rook" + (1000 + Math.floor(Math.random() * 9000));
+      try { localStorage.setItem("clawd-strike:starter-name", name); } catch { /* Per visit */ }
+    }
+    // A canonical URL prevents diagnostic flags from carrying into a ranked life.
+    location.assign("/?" + new URLSearchParams({ autostart: "agent", name, pilot: "1" }));
   }
 
   function onEnterAgentMode() {
@@ -568,6 +581,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   singlePlayerBtn.addEventListener("click", onSelectHuman);
   multiPlayerBtn.addEventListener("click", onSelectAgent);
   copyAgentPromptBtn.addEventListener("click", onCopyAgentPrompt);
+  starter.addEventListener("click", onWatchStarter);
   enterAgentModeBtn.addEventListener("click", onEnterAgentMode);
   playerNameInput.addEventListener("input", onNameInput);
   playerNameInput.addEventListener("keydown", onNameInputKeyDown);
@@ -576,6 +590,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   return {
     show() {
       start.style.display = "grid";
+      if (agentModeSupported && new URLSearchParams(location.search).get("mode") === "agent") onSelectAgent();
     },
     primeNameEntry(state) {
       if (state.mode === "agent" && !agentModeSupported) {
@@ -638,6 +653,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       singlePlayerBtn.removeEventListener("click", onSelectHuman);
       multiPlayerBtn.removeEventListener("click", onSelectAgent);
       copyAgentPromptBtn.removeEventListener("click", onCopyAgentPrompt);
+      starter.removeEventListener("click", onWatchStarter);
       enterAgentModeBtn.removeEventListener("click", onEnterAgentMode);
       enterGameBtn.removeEventListener("click", submitPendingModeSelection);
       playerNameInput.removeEventListener("input", onNameInput);

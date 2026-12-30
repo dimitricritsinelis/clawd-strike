@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { PerspectiveCamera, Vector3 } from "three";
+import { GAMEPLAY_TUNINGS } from "../tuning/gameplayTuning";
 import type { WeaponViewModel } from "../weapons/Ak47AnimatedViewModel";
 import { BuffVignette } from "./BuffVignette";
 import { HealthHud } from "./HealthHud";
@@ -96,6 +97,30 @@ test("reduced motion keeps the Vampire gain, crimson reserve and shield without 
   assert.equal(health["reserve"].hidden, true);
   assert.equal(health["shield"].textContent, "17");
   fx.dispose();
+});
+
+test("Adrenaline streaks match the kill speed gain and retain Assault's full burst", t => {
+  const { mount, reduced } = setup(t);
+  for (const profile of ["desktop-human", "mobile-human", "desktop-agent"] as const) {
+    const fx = new BuffVignette(mount, GAMEPLAY_TUNINGS[profile].buffs);
+    fx.activate("speed_boost");
+    const wind = fx["activeBuffs"].get("speed_boost")!;
+    const state = { rpm: 0, rushS: 0, shield: 1, bonusHp: 0, berserkerKills: 0, steady: 0, strafe: 1 };
+    reduced.matches = false;
+    fx.update(.1, 7.2, false, true, state);
+    assert.ok(Math.abs(wind.travel - .15) < 1e-9);
+    assert.ok(Math.abs(fx["speedPhase"] - .165) < 1e-9);
+    const assault = profile === "desktop-agent";
+    state.rushS = 1.5;
+    fx.update(.1, assault ? 12 : 8.4, false, true, state);
+    assert.ok(Math.abs(wind.travel - (assault ? .45 : .3375)) < 1e-9);
+    assert.ok(Math.abs(fx["speedPhase"] - (assault ? .44 : .3575)) < 1e-9);
+    reduced.matches = true;
+    fx.update(.1, 8.4, false, true, state);
+    assert.equal(wind.travel, 0);
+    assert.equal(fx["motion"].hidden, true);
+    fx.dispose();
+  }
 });
 
 test("Berserker raises rifle glow through five kills without replacing a bonus pickup's color", t => {

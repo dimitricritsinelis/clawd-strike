@@ -1,0 +1,297 @@
+{
+  "file": "apps/client/public/assets/audio/weapons/kits.wav",
+  "bytes": 268844,
+  "sha256": "47c9d654b6e667ec9b27b704886bf8642f097c0c4ed115ff5298936b947c4462",
+  "format": "Mono PCM16 WAV, 32000 Hz, 35 slots of 120 ms. Reports first in table order, then 8 M4 and 7 SMG contacts.",
+  "purpose": "Original game sound designs from CC0 recordings. The donors are timbral layers, not claims of exact weapon models.",
+  "source": {
+    "title": "The Free Firearm Sound Library",
+    "authors": [
+      "Ben Jaszczak",
+      "Brian Nelson",
+      "Kevin Heras",
+      "Matthew Nanney"
+    ],
+    "page": "https://lpc.opengameart.org/content/the-free-firearm-sound-library",
+    "licence": "CC0 1.0 Universal",
+    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "licenceEvidence": "The project statement on OpenGameArt says “Our team holds CC0 NO RIGHTS RESERVED for this library.” The listing also marks the collection CC0.",
+    "downloadUrl": "https://opengameart.org/sites/default/files/Prepared%20SFX%20Library.7z",
+    "downloadBytes": 193954738,
+    "downloadSha256": "cc1ab5a99a0a365105c7c5dd783f4b0b1fe90938114d3ceec53856bfe005f7d6",
+    "retrieved": "2026-12-12 UTC"
+  },
+  "additionalSource": {
+    "id": "fs725403",
+    "title": "A rifle being moved around and handled w/ magazine removals by serøutōnin--deprivəd",
+    "author": "serøutōnin--deprivəd",
+    "page": "https://freesound.org/people/ser%C3%B8ut%C5%8Dnin--depriv%C9%99d/sounds/725403/",
+    "downloadUrl": "https://cdn.freesound.org/previews/725/725403_7157894-hq.mp3",
+    "downloadSha256": "64bcf110ca8b0dac893045e06b621d302b57f328c7135961323dca0594516219",
+    "licence": "CC0 1.0 Universal (Public Domain Dedication)",
+    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/"
+  },
+  "inputs": {
+    "K_17": {
+      "file": "Model 12/K_17P.wav",
+      "sha256": "df18e60e5742bc18373ff46e5c471ef71849b138120d165f26104b249679ace0"
+    },
+    "K_22": {
+      "file": "Model 12/K_22P.wav",
+      "sha256": "ea19e9a0be4686054847a58b0a43f6be82fbe65345489f41aa02dbcf166d34d0"
+    },
+    "mag": {
+      "file": "https://cdn.freesound.org/previews/725/725403_7157894-hq.mp3",
+      "sha256": "64bcf110ca8b0dac893045e06b621d302b57f328c7135961323dca0594516219"
+    },
+    "P_18": {
+      "file": "PPSh/P_18P.wav",
+      "sha256": "e8649d28dfc629354af1eb25dc8765d460d8d15f8cd968c316f41ca6e876f4de"
+    },
+    "D_24": {
+      "file": "AR-15/D_24P.wav",
+      "sha256": "4c6a54ca0583150bbb32b7f658bc64da9ad9ba42fd3aca769c6120b44af8d3f0"
+    },
+    "M_26": {
+      "file": "Mosin Nagant/M_26P.wav",
+      "sha256": "51261c62c8c1dce64cd700e948dda4794473797753457621b480eff54ba30445"
+    },
+    "D_32": {
+      "file": "AR-15/D_32P.wav",
+      "sha256": "acee9d2106b68fe5956225a19d7aedf943d97793817f9bda9d486a2b74b0a812"
+    },
+    "U_19": {
+      "file": "SKS/U_19P.wav",
+      "sha256": "90078733c0821922073717a0a656919227ba381e794f70a43a35df9cb4f3a445"
+    },
+    "T_17": {
+      "file": "Savage 10 .300 Blackout/T_17P.wav",
+      "sha256": "73021a3fc6d90372986f14c5db63f80bae10241c263d2911ea68c49f72fafe46"
+    },
+    "G_31": {
+      "file": "Carl Gustav M45/G_31P.wav",
+      "sha256": "5982c6c2fa44545b750ba6217ed57797a6a15c02f5c9943ac0e99e5f3ab2b158"
+    },
+    "N_26": {
+      "file": "Mossberg/N_26P.wav",
+      "sha256": "311a5b016bebc21e7d812ef0756174fbdc77454229512bd5a64101ec055e8807"
+    },
+    "O_17": {
+      "file": "Nova/O_17P.wav",
+      "sha256": "878bdcaaa96ecbf04f7841b75219de57c41e38189f3c8371d52d68026f4e9d2c"
+    },
+    "G_33": {
+      "file": "Carl Gustav M45/G_33P.wav",
+      "sha256": "e31414f6c410634008662424631942a7966181430a6e0fc306f3b4d51d16495e"
+    },
+    "P_30": {
+      "file": "PPSh/P_30P.wav",
+      "sha256": "75621034e31c390edc44c963e00d44c995fb62ebcb11bec36ad7a752fafd4346"
+    },
+    "U_14": {
+      "file": "SKS/U_14P.wav",
+      "sha256": "ad33d11af79d73ec8b7a527a8aed948a086a0d764cec5a54d2e86887351d6c96"
+    },
+    "C_28": {
+      "file": "AK-47/C_28P.wav",
+      "sha256": "e0934c1d79192d2216db62fdf6ab57bf9d5d585267af367a1cfb21f0972a537d"
+    },
+    "I_22": {
+      "file": "Marlin 336/I_22P.wav",
+      "sha256": "88c2a543ae4df36975557d0715e46b33e3667853ae6bb6633016f5fb79ff17f1"
+    },
+    "M_21": {
+      "file": "Mosin Nagant/M_21P.wav",
+      "sha256": "970ed2322ba61579dc8afaefb4f25e6ae791a3acb1e6e23372ea948cfe2a97b3"
+    },
+    "C_31": {
+      "file": "AK-47/C_31P.wav",
+      "sha256": "5c3261c3bdd7657fd07c141f1f683bef06c2e03da475f43f3943f755360a4994"
+    },
+    "C_29": {
+      "file": "AK-47/C_29P.wav",
+      "sha256": "d8731d4c9afce639964fbb5a529677e75c6eb316176aee405d6f634707360987"
+    }
+  },
+  "reportSearchWindowsMs": {
+    "m4": [
+      [
+        "D_24",
+        530
+      ],
+      [
+        "D_32",
+        5600
+      ],
+      [
+        "D_24",
+        3880
+      ],
+      [
+        "T_17",
+        820
+      ],
+      [
+        "T_17",
+        4200
+      ]
+    ],
+    "smg": [
+      [
+        "G_31",
+        260
+      ],
+      [
+        "G_31",
+        3460
+      ],
+      [
+        "G_31",
+        6680
+      ],
+      [
+        "G_33",
+        250
+      ],
+      [
+        "G_33",
+        4210
+      ]
+    ],
+    "carbine": [
+      [
+        "P_30",
+        910
+      ],
+      [
+        "P_30",
+        4340
+      ],
+      [
+        "P_30",
+        8200
+      ],
+      [
+        "P_30",
+        11370
+      ],
+      [
+        "P_30",
+        15040
+      ]
+    ],
+    "scout": [
+      [
+        "C_28",
+        3220
+      ],
+      [
+        "C_28",
+        5980
+      ],
+      [
+        "C_28",
+        9120
+      ],
+      [
+        "C_31",
+        4360
+      ],
+      [
+        "C_29",
+        1010
+      ]
+    ]
+  },
+  "pressureSearchWindowsMs": {
+    "m4": [
+      [
+        "M_26",
+        6070
+      ],
+      [
+        "U_19",
+        2570
+      ],
+      [
+        "U_19",
+        7990
+      ],
+      [
+        "M_26",
+        10710
+      ],
+      [
+        "U_19",
+        12760
+      ]
+    ],
+    "smg": [
+      [
+        "N_26",
+        750
+      ],
+      [
+        "O_17",
+        650
+      ],
+      [
+        "N_26",
+        4520
+      ],
+      [
+        "O_17",
+        3660
+      ],
+      [
+        "N_26",
+        7910
+      ]
+    ],
+    "carbine": [
+      [
+        "U_14",
+        3530
+      ],
+      [
+        "U_14",
+        6710
+      ],
+      [
+        "U_14",
+        10170
+      ],
+      [
+        "U_14",
+        13240
+      ],
+      [
+        "U_14",
+        16710
+      ]
+    ],
+    "scout": [
+      [
+        "I_22",
+        700
+      ],
+      [
+        "M_21",
+        990
+      ],
+      [
+        "I_22",
+        6970
+      ],
+      [
+        "M_21",
+        4990
+      ],
+      [
+        "M_21",
+        9120
+      ]
+    ]
+  },
+  "processing": "Run assets/source/audio/build_kits.py with the two sources above. Downmix, polyphase resample, isolate recorded onsets, layer shaped octave bands, add early returns and action contacts. Reload cuts, speeds, blends and transient alignment are in mechanisms()."
+}

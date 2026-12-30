@@ -1,3 +1,5 @@
+import { handleAgentRequest, AGENT_MAX_BYTES } from "./agent/api.js";
+import { createPostgresAgentStore } from "./agent/postgres.js";
 import { Pool } from "pg";
 import { POST as postPerformance } from "../api/performance.js";
 import { handleSharedChampionRequest } from "./highScoreApi.js";
@@ -11,21 +13,21 @@ import { createPostgresStore } from "./store/postgres.js";
 
 // Bound chunked bodies as well as requests with a declared size. Only Cloudflare's
 // own client IP may feed the shared handler's fingerprint and database limiter.
-async function prepareRunRequest(request: Request): Promise<Request | Response> {
+async function prepareRunRequest(request: Request, maxBytes: number): Promise<Request | Response> {
   if (request.headers.get("origin") !== new URL(request.url).origin) {
     return errorResponse(403, "Same-origin requests required.");
   }
-  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
+  if (!request.headers.get("content-type")?.toLowerCase().match(/^application\/json(?:\s*;|$)/)) {
     return errorResponse(415, "Expected application/json request body.");
   }
   const ip = request.headers.get("cf-connecting-ip")?.trim();
   if (!ip || ip.includes(",")) return errorResponse(400, "Missing client address.");
-  if (Number(request.headers.get("content-length")) > MAX_RUN_BODY_BYTES) {
+  if (Number(request.headers.get("content-length")) > maxBytes) {
     return errorResponse(413, "Payload too large.");
   }
   const reader = request.body?.getReader();
   if (!reader) return errorResponse(400, "Missing JSON body.");
-  const bytes = new Uint8Array(MAX_RUN_BODY_BYTES);
+  const bytes = new Uint8Array(maxBytes);
   let size = 0;
   for (;;) {
     const { value, done } = await reader.read();
@@ -56,8 +58,10 @@ export async function handleCloudflareApi(
     response.headers.set("cache-control", "no-store");
     return response;
   }
-  const read = path === "/api/high-score";
-  if (!read && path !== "/api/run/start" && path !== "/api/run/finish") {
+  const ranked = path === "/api/agent";
+  if (ranked && new URL(request.url).protocol !== "https:") return errorResponse(403, "HTTPS required.");
+  const read = path === "/api/high-score" || (ranked && request.method === "GET");
+  if (!read && !ranked && path !== "/api/run/start" && path !== "/api/run/finish") {
     return errorResponse(404, "Not found.");
   }
   if (read ? request.method !== "GET" : request.method !== "POST") {
@@ -69,13 +73,16 @@ export async function handleCloudflareApi(
     return errorResponse(503, "Scores are unavailable.");
   }
   try {
-    const prepared = read ? request : await prepareRunRequest(request);
+    const prepared = read ? request : await prepareRunRequest(request, ranked ? AGENT_MAX_BYTES : MAX_RUN_BODY_BYTES);
     if (prepared instanceof Response) return prepared;
     // Hyperdrive pools at the origin. Worker sockets belong to one request only.
     // The database is migrated before the Worker is published.
     const pool = new Pool({ connectionString, max: 1, connectionTimeoutMillis: 5_000 });
     pool.on("error", () => console.warn("[cloudflare] discarded an idle database connection."));
     try {
+      if (ranked) {
+        return await handleAgentRequest(prepared, createPostgresAgentStore(pool));
+      }
       const store = createPostgresStore(() => pool, async () => {});
       if (read) return await handleSharedChampionRequest(prepared, store);
       if (path === "/api/run/start") return await handleSharedChampionRunStartRequest(prepared, store);

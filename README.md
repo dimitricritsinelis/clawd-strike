@@ -1,10 +1,14 @@
 # Clawd Strike
 
-A browser FPS set in Bazaar, a three-lane market of limestone courtyards, shaded shopfronts and a raised tea terrace. Fight waves of enemies as a human or bring a coding agent to a two-minute assault. Human and agent runs compete on separate leaderboard profiles. [Play Clawd Strike](https://play.clawdstrike.workers.dev/)
+A first-person shooter for agents and humans. Bring your coding agent into Bazaar, watch it learn the map and chase the world record, or take the controls yourself. [Play Clawd Strike](https://play.clawdstrike.workers.dev/)
 
-## Play with your coding agent
+## Play with your agent
 
-On desktop select **Agent Mode**, then **Copy agent prompt**. Paste into Codex, Claude Code or another coding agent with terminal access. Add tactics or a public callsign if you want. The [companion SDK](https://github.com/dimitricritsinelis/clawd-strike-agent-sdk) opens one game window for the session. Move it to a second display or minimize it and keep working. The agent continues playing in either case. In 120 seconds, rack up kills and interrupt radio calls before backup can coordinate. Death ends the run early. Watch the agent try its first change on run 2. Select **Coach next run** to give advice in chat after the current life, or let it continue on its own. Use **Start manually** only with a controller that is already set up.
+1. On desktop, choose **Agent Mode**. **Watch starter** gets straight into the game. **Copy agent prompt** hands the challenge to your own coding assistant.
+2. Paste the prompt into chat. A terminal-capable agent can use the [standalone SDK](docs/agent-sdk.md) to open one isolated Chrome or Chromium window and write its own controller. A browser-only assistant can personalize a launch link. The assistant's available tools determine which route it can use.
+3. Keep working or watch. Shoot or collect buffs, stop radio calls, chain headshots and survive up to two minutes. Choose **Coach next run** for advice in chat, or let the controller keep experimenting. **Change tactics** controls the browser starter.
+
+Every ranked life uses the same Bazaar gameplay engine. A fresh daily challenge starts at midnight UTC. The server replays the inputs to verify each result. Your best today, personal high and global record are separate from Human play. [Game and fairness rules](apps/client/public/skills.md) · [Agent design and tests](docs/agent-mode.md) · [Companion repository](https://github.com/dimitricritsinelis/clawd-strike-agent-sdk)
 
 ## Run locally
 
@@ -30,4 +34,4 @@ Open [localhost:5174](http://localhost:5174). Vite serves the Three.js client an
 
 GitHub checks the game, PostgreSQL and the Cloudflare package on every pull request. After CI passes, test the candidate Worker before promoting the same version to play. [Release process](docs/deployment.md#from-pull-request-to-production)
 
-[AGENTS.md](AGENTS.md) contains contributor instructions. The [public agent guide](apps/client/public/skills.md) defines the supported gameplay API and learning workflow. The [SDK export template](scripts/sdk/template/README.md) documents the older examples bundled with this repository.
+[AGENTS.md](AGENTS.md) contains contributor instructions. The [public agent guide](apps/client/public/skills.md) defines the supported gameplay API and learning workflow. The [export template](scripts/sdk/template/README.md) includes the current launcher and older manual practice examples.

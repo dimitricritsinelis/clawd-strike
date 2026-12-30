@@ -1,3 +1,5 @@
+import type { WeaponId } from "../combat/CombatKit";
+
 const KILL_DISPLAY_S = 3;
 const KILL_FADE_S = 0.4;
 const MAX_ENTRIES = 4;
@@ -27,9 +29,10 @@ export class KillFeed {
     while (this.free.length < Math.min(count, MAX_ENTRIES)) this.free.push(createEntry());
   }
 
-  addKill(enemyName: string, isHeadshot: boolean): void {
+  addKill(enemyName: string, isHeadshot: boolean, weapon: WeaponId): void {
     if (this.entries.length === MAX_ENTRIES) this.recycleOldest();
     const entry = this.free.pop() ?? createEntry();
+    entry.el.dataset.weapon = weapon;
     entry.el.classList.toggle("precision", isHeadshot);
     entry.el.setAttribute("aria-label", `${isHeadshot ? "Headshot" : "Kill"}, ${enemyName}`);
     entry.el.textContent = enemyName;

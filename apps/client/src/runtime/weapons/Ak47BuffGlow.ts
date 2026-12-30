@@ -137,16 +137,19 @@ export function createAk47BuffGlow(root: Object3D, camera: Camera, map: Texture,
     surge: { value: surge }, volley: { value: volley },
   };
 
-  function install(material: MeshStandardMaterial, weapon: boolean): void {
+  function install(material: MeshStandardMaterial, weapon: boolean, compact = false): void {
     const compile = material.onBeforeCompile;
-    const key = material.customProgramCacheKey() + (weapon ? "-twin-glints" : "-glove-glow");
+    const key = material.customProgramCacheKey() + (compact ? "-compact-glints" : weapon ? "-twin-glints" : "-glove-glow");
     material.customProgramCacheKey = () => key;
     material.onBeforeCompile = (shader, renderer) => {
       Object.assign(shader.uniforms, uniforms);
       if (weapon) {
-        shader.uniforms.isCover = { value: Number(material.name === "Satin graphite trim") };
+        shader.uniforms.isCover = { value: Number(material.name === "Satin graphite trim" || material.name === "Anodized alloy") };
+        // Map the short barrel and rearward magazine to the shared heat
+        // and feed effects in the shader's rest space.
+        const local = compact ? "vec2(position.x * 1.55 + .095, position.y)" : "position.xy";
         shader.vertexShader = "varying vec2 coverLocal;\n" + shader.vertexShader.replace(
-          "#include <begin_vertex>", "#include <begin_vertex>\ncoverLocal = position.xy;");
+          "#include <begin_vertex>", "#include <begin_vertex>\ncoverLocal = " + local + ";");
         shader.fragmentShader = shader.fragmentShader.replace("void main() {", REFLECTIONS + "\nvoid main() {");
       }
       const output = "#include <opaque_fragment>";
@@ -263,6 +266,7 @@ export function createAk47BuffGlow(root: Object3D, camera: Camera, map: Texture,
   }
 
   return {
+    addWeapon(material: MeshStandardMaterial, compact: boolean) { install(material, true, compact); },
     event(event: BuffWeaponEvent): void {
       switch (event) {
         case "pickup": pickupAge = 0; break;

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Object3D, Quaternion, Scene, ShaderLib, Vector3, type Vector4 } from "three";
+import {
+  BackSide, BoxGeometry, DoubleSide, FrontSide, Group, Mesh, MeshStandardMaterial, Object3D, Quaternion,
+  Scene, ShaderLib, SkinnedMesh, Vector3, WebGLRenderTarget, type Material, type Vector4, type WebGLRenderer,
+} from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   DEATH_DURATION_S,
@@ -48,6 +51,72 @@ test("shader warmup covers both Raider fade and opaque programs without changing
   assert.ok(squad.flat().every(m => !m.transparent));
   assert.ok(squad[0]!.every(m => m.version === 2));
   assert.ok(squad[1]!.every(m => m.version === 0));
+});
+
+test("the hidden frame draws the fade once without changing live depth, shadows or geometry", async () => {
+  const scene = new Scene();
+  const actor = new Group();
+  const material = new MeshStandardMaterial();
+  material.customProgramCacheKey = () => "test-raider";
+  material.onBeforeCompile = () => {};
+  const body = new SkinnedMesh(new BoxGeometry(), material);
+  body.name = "Raider_Low";
+  body.visible = false;
+  body.castShadow = true;
+  actor.add(body);
+  scene.add(actor);
+  let disposed = 0;
+  body.geometry.addEventListener("dispose", () => assert.fail("shared geometry released"));
+  material.addEventListener("dispose", () => assert.fail("live material released"));
+  await withRaiderFadeWarmup(scene, async () => {});
+  const draw = scene.children[1];
+  assert.ok(draw instanceof SkinnedMesh && draw.material instanceof MeshStandardMaterial);
+  assert.equal(draw.geometry, body.geometry);
+  assert.equal(draw.material.onBeforeCompile, material.onBeforeCompile);
+  assert.equal(draw.material.customProgramCacheKey(), "test-raider");
+  assert.ok(draw.visible && !draw.frustumCulled && !draw.castShadow);
+  assert.ok(draw.material.transparent && !draw.material.depthWrite && draw.material.opacity === 0);
+  assert.ok(!body.visible && body.castShadow && !material.transparent && material.depthWrite);
+  draw.material.addEventListener("dispose", () => { disposed++; });
+  const direct = { getRenderTarget: () => null } as unknown as WebGLRenderer;
+  draw.onAfterRender(direct, scene, noop, draw.geometry, draw.material, noop);
+  assert.equal(disposed, 1);
+  assert.deepEqual(scene.children, [actor]);
+  await assert.rejects(withRaiderFadeWarmup(scene, async () => { throw new Error("link failed"); }), /link failed/);
+  assert.deepEqual(scene.children, [actor]);
+});
+
+test("the fade warms both rifle faces on the resolve target and always restores MSAA", async () => {
+  const scene = new Scene();
+  const gun = new Mesh(new BoxGeometry(), new MeshStandardMaterial({ side: DoubleSide }));
+  gun.name = "Raider_Rifle";
+  scene.add(gun);
+  const target = new WebGLRenderTarget(32, 32, { samples: 4 });
+  for (const mode of ["explicit", "implicit", "failed"] as const) {
+    const samples: number[] = [], faces: number[] = [];
+    const renderer = {
+      getRenderTarget: () => target,
+      extensions: { has: () => mode === "implicit" },
+      setRenderTarget: () => samples.push(target.samples),
+      renderBufferDirect(_camera: unknown, _world: unknown, _geometry: unknown, material: Material) {
+        assert.equal(target.samples, 0);
+        faces.push(material.side);
+        if (mode === "failed") throw new Error("draw failed");
+      },
+    } as unknown as WebGLRenderer;
+    await withRaiderFadeWarmup(scene, async () => {});
+    const draw = scene.children[1];
+    assert.ok(draw instanceof Mesh);
+    const finish = () => draw.onAfterRender(renderer, scene, noop, draw.geometry, draw.material, noop);
+    if (mode === "failed") assert.throws(finish, /draw failed/);
+    else finish();
+    assert.deepEqual(faces, mode === "implicit" ? [] : mode === "failed" ? [BackSide] : [BackSide, FrontSide]);
+    assert.deepEqual(samples, mode === "implicit" ? [] : [0, 4]);
+    assert.equal(target.samples, 4);
+    assert.equal(gun.material.side, DoubleSide);
+    assert.deepEqual(scene.children, [gun]);
+  }
+  target.dispose();
 });
 
 function createVisual(): { visual: EnemyVisual; root: Object3D; bodyMat: MeshStandardMaterial } {

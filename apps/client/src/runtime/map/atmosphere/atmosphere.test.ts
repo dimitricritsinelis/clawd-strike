@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { Data3DTexture, Mesh, MeshStandardMaterial, ShaderLib } from "three";
+import { Data3DTexture, Group, Mesh, MeshStandardMaterial, PlaneGeometry, ShaderLib } from "three";
 import { applySurfaceWeathering, classifySurfaceMaterial } from "../../render/materials/surfaceWeathering";
-import { buildStreetAtmosphere, STREET_ATMOSPHERE } from "./buildStreetAtmosphere";
+import { Batches, buildStreetAtmosphere, clothGrid, STREET_ATMOSPHERE } from "./buildStreetAtmosphere";
 import { dressDistricts } from "./buildDistricts";
 
 type Surface = { rect: { x: number; y: number; w: number; h: number } };
@@ -143,4 +143,48 @@ test("Market dressing touches stay few, shallow below head height and on their c
   for (const name of ["r8_market_rug", "r8_market_tile", "r8_market_brass", "r8_market_lantern", "r8_market_glass", "r8_market_stock", "r8_market_ceramic", "r8_market_sack", "r8_market_iron"]) {
     assert.equal(classifySurfaceMaterial(name, false), null, name);
   }
+});
+
+test("both awning corners join the cloth, side panel and moving hem at the bar", () => {
+  const root = buildStreetAtmosphere({
+    seed: 7, wallMaterials: null, wallQuality: "1k", palmQuality: "1k", floorTopY: 0,
+    breezeTime: { value: 1 },
+    data: {
+      mapId: "bazaar-map", wallKit: [], rooftop: [], spans: [], decals: [], clutter: [], palms: [],
+      awnings: [{ id: "weaver", center: [0, 0], inward: [0, 1], widthM: 3, depthM: 1.74,
+        topZ: 3.46, frontZ: 2.865, valanceM: .243, color: "#316569", stripe: "#48887a", scallop: true }],
+    },
+  });
+  const cloth = root.getObjectByName("r8-cloth");
+  assert.ok(cloth instanceof Mesh);
+  const p = cloth.geometry.getAttribute("position"), breeze = cloth.geometry.getAttribute("breeze");
+  for (const x of [-1.5, 1.5]) {
+    const edge = Array.from({ length: p.count }, (_, i) => i)
+      .filter(i => p.getX(i) === x && p.getZ(i) > 1.7);
+    const top = edge.filter(i => Math.abs(p.getY(i) - 2.865) < 1e-5);
+    assert.equal(top.length, 3);
+    assert.equal(new Set(edge.map(i => p.getZ(i))).size, 1);
+    const bottom = Math.min(...edge.map(i => p.getY(i)));
+    assert.equal(edge.filter(i => p.getY(i) === bottom).length, 2);
+    for (const i of edge) assert.ok(Math.hypot(breeze.getX(i), breeze.getY(i), breeze.getZ(i)) < 1e-6);
+  }
+});
+
+test("the weave follows the measured length around a folded lip after batching", () => {
+  const panel = new PlaneGeometry(.4, .6, 1, 2);
+  const p = panel.getAttribute("position");
+  for (let i = 4; i < 6; i++) p.setXYZ(i, p.getX(i), 0, .15);
+  panel.computeVertexNormals();
+  const batches = new Batches();
+  batches.add("cloth", clothGrid(panel, 2).translate(23, 1, 55));
+  const root = new Group();
+  batches.build(root, { cloth: new MeshStandardMaterial() }, new Set());
+  const sheet = root.children[0];
+  assert.ok(sheet instanceof Mesh);
+  const uv = sheet.geometry.getAttribute("uv");
+  assert.equal(uv.getX(0), uv.getX(4));
+  assert.equal(uv.getX(1), uv.getX(5));
+  assert.ok(uv.getX(1) > uv.getX(0));
+  const long = uv.getY(0) - uv.getY(2), short = uv.getY(2) - uv.getY(4);
+  assert.ok(short > 0 && Math.abs(long / short - 2) < 1e-5);
 });

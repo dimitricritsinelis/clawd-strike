@@ -1,5 +1,6 @@
 import type { Data3DTexture, Material, Mesh, MeshStandardMaterial, Object3D, Texture, WebGLRenderer } from "three";
 import { DataTexture, NoColorSpace, RepeatWrapping, RGBAFormat, SRGBColorSpace, Vector4 } from "three";
+import { BAZAAR_FLOOR_WEAR } from "../../map/atmosphere/bazaarLight";
 import type { RuntimeTraversalSurface } from "../../map/spec/types";
 
 /**
@@ -75,10 +76,10 @@ const CLASS_PARAMS: Record<SurfaceClass, {
   loss: number;
   dust: number;
 }> = {
-  plaster: { detailNormal: 0.55, grunge: 0.42, normalBoost: 2.6, roughnessCap: 0.9, mottle: 0.43, warm: 0.52, grime: 0.51, grimeHeight: 1.16, streak: 0.21, loss: 0.66, dust: 0.3 },
-  masonry: { detailNormal: 0.45, grunge: 0.38, normalBoost: 1.8, roughnessCap: 0.82, mottle: 0.38, warm: 0.26, grime: 0.5, grimeHeight: 1.2, streak: 0.26, loss: 0, dust: 0.34 },
+  plaster: { detailNormal: 0.55, grunge: 0.42, normalBoost: 2.6, roughnessCap: 0.9, mottle: 0.43, warm: 0.26, grime: 0.51, grimeHeight: 1.16, streak: 0.21, loss: 0.66, dust: 0.3 },
+  masonry: { detailNormal: 0.45, grunge: 0.38, normalBoost: 1.8, roughnessCap: 0.82, mottle: 0.38, warm: 0.13, grime: 0.5, grimeHeight: 1.2, streak: 0.26, loss: 0, dust: 0.34 },
   timber: { detailNormal: 0, grunge: 0.2, normalBoost: 1.3, roughnessCap: 1, mottle: 0.2, warm: 0, grime: 0.35, grimeHeight: 0.8, streak: 0.12, loss: 0, dust: 0.2 },
-  floor: { detailNormal: 0.4, grunge: 0.34, normalBoost: 1.38, roughnessCap: 0.91, mottle: 0.38, warm: 0.14, grime: 0, grimeHeight: 1, streak: 0, loss: 0, dust: 0.5 },
+  floor: { detailNormal: 0.4, grunge: 0.34, normalBoost: 1.38, roughnessCap: 0.91, mottle: 0.56, warm: 0.14, grime: 0, grimeHeight: 1, streak: 0, loss: 0, dust: 0.5 },
 };
 
 // Classified by the material's kind suffix, not the whole id: unit prefixes
@@ -153,7 +154,7 @@ const NORMAL_BODY = /* glsl */ `
     // highlights. Keep the distant finish quiet and timber grain intact.
     float nearGrain = (1.0 - smoothstep(1.5, 6.5, length(vViewPosition))) * uR8DetailNormalStrength;
     float slope = min(1., dot(dn.xy, dn.xy) * 5.);
-    roughnessFactor = clamp(roughnessFactor + nearGrain * (slope - .28) * .36, .04, 1.);
+    roughnessFactor = clamp(roughnessFactor + nearGrain * (slope - .28) * .36 - r8Polish * fade, .04, 1.);
     normal = normalize(normal + perturb * (uR8DetailNormalStrength + nearGrain * .27) * fade);
   }
 }`;
@@ -253,7 +254,9 @@ float r8FloorAt(vec2 xz) {
   return floorY;
 }`;
 
-const FRAGMENT_BODY = /* glsl */ `
+function fragmentBody(floorWear: boolean) {
+  return /* glsl */ `
+float r8Polish = 0.;
 {
   vec3 r8N = normalize(vR8Normal);
   vec3 r8P = vR8World;
@@ -274,7 +277,7 @@ const FRAGMENT_BODY = /* glsl */ `
     // Vary the wash by foot traffic and mineral structure, independently
     // of the photographic paving repeat. Preserve the original joint scale.
     float mottle = r8Fbm(q * 0.34) - 0.5;
-    diffuseColor.rgb *= vec3(1.0, 1.025, 1.064) + mineralGrain * 0.107;
+    diffuseColor.rgb *= vec3(.93, 1.04, 1.14) + mineralGrain * 0.107;
     diffuseColor.rgb *= 1.0 + mottle * uR8Mottle;
     // Wind-blown sand settles into joints and low patches, softening the
     // slab grid without hiding the walking surface.
@@ -290,6 +293,7 @@ const FRAGMENT_BODY = /* glsl */ `
     float stain = smoothstep(0.62, 0.8, r8Fbm(q * 0.52 + vec2(-3.3, 1.9)));
     diffuseColor.rgb *= 1.0 - stain * 0.16;
     diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.02, 0.95, 0.84), uR8Warm);
+    ${floorWear ? BAZAAR_FLOOR_WEAR : ""}
   } else {
     float upness = r8N.y;
     float vertical = 1.0 - smoothstep(0.45, 0.8, abs(upness));
@@ -353,6 +357,7 @@ const FRAGMENT_BODY = /* glsl */ `
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.64, 0.48), ledge * uR8Dust);
   }
 }`;
+}
 
 function patchMaterial(
   material: MeshStandardMaterial,
@@ -402,10 +407,10 @@ function patchMaterial(
     }
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>${FRAGMENT_HEADER}`)
-      .replace("#include <color_fragment>", `#include <color_fragment>${FRAGMENT_BODY}`)
+      .replace("#include <color_fragment>", `#include <color_fragment>${fragmentBody(cls === "floor" && !!indirectLight)}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${NORMAL_BODY}`);
   };
-  material.customProgramCacheKey = () => `${previousKey}|bazaar-weathering-v6|${indirectLight?.fragment ?? ""}`;
+  material.customProgramCacheKey = () => `${previousKey}|bazaar-weathering-v7|${cls === "floor"}|${indirectLight?.fragment ?? ""}`;
   material.userData.r8Weathering = cls;
   material.needsUpdate = true;
 }

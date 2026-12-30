@@ -22,10 +22,12 @@ const EXPECTED_MANAGED_PATHS = [
   ".github/workflows/public-agent-smoke.yml",
   ".gitignore",
   "README.md",
+  "agent.mjs",
   "examples/baseline-loop.mjs",
   "examples/no-context-smoke.mjs",
   "examples/self-improving-runner.mjs",
   "package.json",
+  "practice.md",
   "skills.md",
   "src/contract.mjs",
   "src/index.mjs",
@@ -211,8 +213,14 @@ test("skills mirror preserves the authoritative contract body", async () => {
     });
 
     const sourceSkills = await readFile(SKILLS_SOURCE_PATH, "utf8");
+    assert.ok(sourceSkills.includes("bazaar-fps-v2"));
+    assert.equal(await readFile(path.join(targetRoot, "agent.mjs"), "utf8"),
+      await readFile(path.join(REPO_ROOT, "apps/client/public/agent.mjs"), "utf8"));
     assert.match(PUBLIC_AGENT_SDK_REVISION, /^[0-9a-f]{40}$/);
-    assert.ok(sourceSkills.includes(`git clone --no-checkout ${PUBLIC_AGENT_COMPANION_REPO_URL}.git . && git checkout --detach ${PUBLIC_AGENT_SDK_REVISION}`));
+    const practice = await readFile(path.join(targetRoot, "practice.md"), "utf8");
+    assert.equal(practice, await readFile(path.join(REPO_ROOT, "apps/client/public/practice.md"), "utf8"));
+    assert.ok(sourceSkills.includes("(practice.md)"));
+    assert.ok(practice.includes(`git clone --no-checkout ${PUBLIC_AGENT_COMPANION_REPO_URL}.git . && git checkout --detach ${PUBLIC_AGENT_SDK_REVISION}`));
     for (const selector of Object.values(PUBLIC_AGENT_STABLE_SELECTORS)) {
       assert.ok(sourceSkills.includes(selector), `undocumented public selector ${selector}`);
     }

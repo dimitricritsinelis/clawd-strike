@@ -1,4 +1,5 @@
 import type { BuffType } from "../buffs/BuffTypes";
+import { bloodlustRates, type WeaponId } from "../combat/CombatKit";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 
 export type BuffDisplayCopy = Readonly<{
@@ -15,8 +16,8 @@ function formatDecimal(value: number, maximumFractionDigits = 2): string {
   }).format(value);
 }
 
-/** Build all player-facing buff numbers from the immutable run tuning. */
-export function createBuffDisplayCopy(tuning: GameplayTuning): BuffDisplayCopy {
+/** Build all player-facing buff numbers from the run tuning and weapon. */
+export function createBuffDisplayCopy(tuning: GameplayTuning, weapon: WeaponId = "ak47"): BuffDisplayCopy {
   const buffs = tuning.buffs;
   const speedPercent = (buffs.speedMultiplier - 1) * 100;
   const speedPercentLabel = formatDecimal(speedPercent, 1);
@@ -27,7 +28,9 @@ export function createBuffDisplayCopy(tuning: GameplayTuning): BuffDisplayCopy {
   const enemySpeed = `${formatDecimal(buffs.enemyTimeScale * 100)}%`;
   const killExtension = `${formatDecimal(buffs.killExtensionS)}s`;
   const standardDurationLabel = `${formatDecimal(buffs.standardDurationS, 1)}s`;
-  const rpm = formatDecimal(60 / buffs.rapidFireIntervalS, 0);
+  const { base, step } = bloodlustRates(weapon, buffs);
+  const rpm = formatDecimal(base, 0);
+  const rpmPerKill = formatDecimal(step);
   const burst = formatDecimal(buffs.rushKillMultiplier);
   const maxHealth = formatDecimal(buffs.vampireMaxHealth);
   const maxRate = formatDecimal(buffs.rapidFireMaxRpm);
@@ -41,7 +44,7 @@ export function createBuffDisplayCopy(tuning: GameplayTuning): BuffDisplayCopy {
   return Object.freeze({
     compactEffects: Object.freeze({
       speed_boost: `+${speedPercentLabel}% speed · ${burst}× on kill`,
-      rapid_fire: `${rpm}–${maxRate} RPM · +${formatDecimal(buffs.rapidFireRpmPerKill)}/kill`,
+      rapid_fire: `${rpm}–${maxRate} RPM · +${rpmPerKill}/kill`,
       unlimited_ammo: ammoCompact,
       vampire: `+${formatDecimal(buffs.vampireKillHeal)} HP/kill · ${maxHealth} max`,
       one_tap: "Pierces and kills in a line",
@@ -57,7 +60,7 @@ export function createBuffDisplayCopy(tuning: GameplayTuning): BuffDisplayCopy {
     }),
     detailedEffects: Object.freeze({
       speed_boost: `+${speedPercentLabel}% speed. Running keeps your aim steady. Kills grant ${burst}× base speed for ${formatDecimal(buffs.rushKillDurationS)}s`,
-      rapid_fire: `${rpm} RPM, +${formatDecimal(buffs.rapidFireRpmPerKill)} per kill up to ${maxRate}. Less recoil and +${reloadRate}% reload speed`,
+      rapid_fire: `${rpm} RPM, +${rpmPerKill} per kill up to ${maxRate}. Less recoil and +${reloadRate}% reload speed`,
       unlimited_ammo: ammoDetailed,
       vampire: `Heal ${formatDecimal(buffs.vampireKillHeal)} HP per kill, up to ${maxHealth}. When it ends, HP above ${formatDecimal(tuning.player.economy.maxHealth)} drains at ${formatDecimal(buffs.overhealDecayPerS)}/s`,
       one_tap: "Each shot kills every enemy in its path until it hits cover",

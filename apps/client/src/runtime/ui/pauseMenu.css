@@ -128,7 +128,7 @@
 .arena-back svg { transform: rotate(180deg); }
 .arena-leave .arena-action { margin: 1.4em 0 .5em; justify-content: center; }
 .arena-guide { width: min(100%, clamp(590px, 69vw, 860px)); }
-.arena-record small, .arena-results span, .arena-final span {
+.arena-record small, .arena-results span, .arena-final span, .arena-carry h3 {
   font-size: .71em;
   letter-spacing: .11em;
   font-weight: 740;
@@ -235,6 +235,38 @@
 .arena-results b { font-size: 1.92em; font-weight: 760; letter-spacing: -.04em; }
 .arena-results small { font-size: .56em; color: var(--sub); font-weight: 580; letter-spacing: -.025em; }
 .arena-wave .arena-results div:nth-child(2) b { color: var(--gold); }
+.arena-wave:has(.arena-carry li) .arena-results { margin: .4em 0 1.1em; gap: .75em; }
+.arena-carry { padding: 1em 0 1.15em; border-top: 1px solid var(--line); }
+.arena-carry h3 { margin: 0 0 .8em; text-align: center; }
+.arena-carry ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.6em), 1fr));
+  gap: .52em 1.3em;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: max(13px, .82em);
+}
+.arena-carry li {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4em;
+  line-height: 1.2;
+  font-weight: 640;
+  letter-spacing: -.02em;
+}
+.arena-carry li::before {
+  content: "";
+  width: .48em;
+  height: .48em;
+  flex: none;
+  background: var(--buff-color);
+  transform: rotate(45deg);
+}
+.arena-carry small { color: var(--sub); }
+.arena-carry b { color: var(--gold); white-space: nowrap; }
+.arena-carry li:not(:only-child) b { margin-left: auto; }
 .arena-continue { justify-content: space-between; padding-top: 1.5em; border-top: 1px solid var(--line); min-height: 4.8em; }
 .arena-continue span { color: var(--sub); }
 .arena-continue .arena-action { gap: 1.1em; }
@@ -293,4 +325,52 @@
   .arena-continue { padding-top: .7em; min-height: 4em; }
   .arena-record { padding: .75em 0; }
   .arena-guide h3 { margin-top: .6em; }
+}
+@media (max-width: 600px) {
+  .arena-carry ul { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1em; }
+  .arena-carry li:only-child { grid-column: 1 / -1; }
+  .arena-carry li { gap: .28em; }
+  .arena-carry b { white-space: normal; text-align: right; }
+}
+@media (max-height: 680px) {
+  .arena-wave:has(.arena-carry li) .arena-header { margin-bottom: .25em; }
+  .arena-wave:has(.arena-carry li) h2 { margin-bottom: .3em; }
+  .arena-wave:has(.arena-carry li) .arena-results { gap: .45em; margin: .3em 0 .7em; }
+  .arena-wave:has(.arena-carry li) .arena-results b { font-size: 1.4em; }
+  .arena-wave:has(.arena-carry li) .arena-continue { min-height: 0; padding-top: .65em; }
+  .arena-carry { padding: .7em 0; }
+  .arena-carry ul { row-gap: .38em; }
+}
+@media (max-height: 640px) and (max-width: 539px) {
+  .arena-wave:has(.arena-carry li) .arena-results { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .arena-wave:has(.arena-carry li) .arena-results span { font-size: .68em; letter-spacing: .04em; }
+}
+/* Keep Continue visible above the bottom inset even with all twelve effects. */
+@media (max-height: 520px) and (min-width: 540px) {
+  .arena-mosaic .arena-wave:has(.arena-carry li) {
+    width: min(100%, 800px);
+    display: grid;
+    grid-template-columns: 36% minmax(0, 1fr);
+    column-gap: 1em;
+    padding: .7em 1em;
+  }
+  .arena-wave .arena-header, .arena-wave .arena-continue { grid-column: 1 / -1; }
+  .arena-wave:has(.arena-carry li) h2 { font-size: 1.55em; align-self: end; }
+  .arena-wave:has(.arena-carry li) .arena-results {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
+    gap: .5em;
+    line-height: 1.15;
+  }
+  .arena-wave:has(.arena-carry li) .arena-results span { letter-spacing: .04em; }
+  .arena-carry {
+    grid-area: 2 / 2 / span 2;
+    align-self: center;
+    padding: 0 0 0 1em;
+    border-top: none;
+    border-left: 1px solid var(--line);
+  }
+  .arena-carry ul { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1em; }
+  .arena-carry li:only-child { grid-column: 1 / -1; }
+  .arena-wave:has(.arena-carry li) .arena-continue { margin-top: .65em; }
 }

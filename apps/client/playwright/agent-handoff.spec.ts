@@ -1,29 +1,33 @@
 import { expect, test } from "@playwright/test";
-import { PUBLIC_AGENT_COMPANION_REPO_URL, PUBLIC_AGENT_SDK_REVISION } from "../../shared/publicAgentContract";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 function verifyPrompt(text: string, origin: string) {
   expect(text).toContain("Agent high score");
-  expect(text).toContain("120-second assault");
-  expect(text).toContain("radio caller");
-  expect(text).not.toContain("Clear waves");
-  const session = text.match(/--session ([a-zA-Z0-9_-]+)$/m)?.[1];
+  expect(text).toContain("two-minute assaults");
+  const session = text.match(/--session ([a-zA-Z0-9_-]+) --policy/)?.[1];
   expect(session).toBeTruthy();
-  expect(text).toContain("git rev-parse HEAD matches the revision below and play.mjs exists");
-  expect(text).toContain(`mkdir clawd-agent-${session} && cd clawd-agent-${session} && git clone --no-checkout ${PUBLIC_AGENT_COMPANION_REPO_URL}.git . && git checkout --detach ${PUBLIC_AGENT_SDK_REVISION}`);
-  expect(text).toContain("If setup fails or play.mjs is missing, stop");
+  const hash = createHash("sha256").update(readFileSync("public/agent.mjs")).digest("hex");
+  expect(text).toContain(hash);
+  expect(text).toContain(`${origin}/agent.mjs`);
   expect(text).toContain(`${origin}/skills.md`);
-  expect(text).toContain(`node play.mjs --url ${origin} --session `);
+  expect(text).toContain(`node agent-${hash.slice(0, 12)}.mjs --url ${origin} --session ${session} --policy policy-${session}.mjs`);
+  const link = text.split("\n").find(line => line.startsWith(origin + "/?autostart=agent"))!;
+  const launch = new URL(link);
+  expect(launch.searchParams.get("pilot")).toBe("1");
+  expect(launch.searchParams.get("name")).toBeTruthy();
+  expect([...launch.searchParams.keys()].sort()).toEqual([
+    "aggression", "autostart", "evasion", "loot", "name", "pilot", "precision", "turnRate",
+  ]);
+  expect(text).not.toContain("git clone");
   expect(text).toContain("15 completed attempts");
   expect(text).toContain("20 minutes");
-  expect(text).toContain("src/policies/visible-target.mjs");
-  expect(text).toContain("run 2 tests it immediately");
-  expect(text).toContain("separate --policy file");
-  expect(text).toContain("timing.markTactic()");
-  expect(text).toContain("Reuse the SDK window even when minimized");
-  expect(text).toContain("If I close the window, stop");
-  expect(text).toContain("Coach next run");
-  expect(text).toContain("wait for my advice in chat");
-  expect(text).toContain("without waiting for approval");
+  expect(text).toContain("decide(observation, baseline, timing)");
+  expect(text).toContain("Save it before the next run");
+  expect(text).toContain("background");
+  expect(text).toContain("--resume");
+  expect(text).toContain("close the window");
+  expect(text).toContain("Keep learning between runs");
   expect(text).not.toMatch(/qa=|PrivateQuery|PrivateFragment/);
   return text.replaceAll(session!, "SESSION");
 }
@@ -45,6 +49,7 @@ test("Agent Mode hands a complete, deployment-specific task to a coding agent wi
   for (const viewport of [{ width: 640, height: 400 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);
     await expect(copy).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Watch starter" })).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("link", { name: "Read guide" })).toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId("play")).toBeInViewport({ ratio: 1 });
     await expect(page.locator("#lobby-back")).toBeInViewport({ ratio: 1 });

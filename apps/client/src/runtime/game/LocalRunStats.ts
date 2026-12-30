@@ -1,7 +1,9 @@
+import type { GameplayProfileIdentity } from "../../../../shared/gameplayProfile";
 import {
   getWavesCleared,
   computeAccuracyPercent,
   getWaveKillValue,
+  SHARED_CHAMPION_SCORE_RULESET,
 } from "../../../../shared/highScore";
 
 export type RunScore = Readonly<Pick<LocalRunStats, "kills" | "headshots" | "score">>;
@@ -18,6 +20,8 @@ export class LocalRunStats {
   shotsFired = 0;
   shotsHit = 0;
   wave = emptyWave();
+
+  constructor(private readonly identity: GameplayProfileIdentity) {}
 
   startWave(): void {
     this.wave = emptyWave();
@@ -40,7 +44,7 @@ export class LocalRunStats {
       this.headshots++;
       this.wave.headshots++;
     }
-    const waveNumber = getWavesCleared(this.kills - 1) + 1;
+    const waveNumber = getWavesCleared(this.kills - 1, SHARED_CHAMPION_SCORE_RULESET, this.identity) + 1;
     const points = getWaveKillValue(waveNumber) * (isHeadshot ? 2 : 1);
     this.score += points;
     this.wave.score += points;

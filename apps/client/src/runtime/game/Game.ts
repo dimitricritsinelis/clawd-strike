@@ -32,7 +32,7 @@ import {
   type PlayerInputState,
 } from "../sim/PlayerController";
 import { type RuntimeColliderAabb, WorldColliders } from "../sim/collision/WorldColliders";
-import { deriveSubSeed, resolveRuntimeSeed } from "../utils/Rng";
+import { DeterministicRng, deriveSubSeed, resolveRuntimeSeed } from "../utils/Rng";
 import { disposeObjectRoot } from "../utils/disposeObjectRoot";
 import type {
   RuntimeControlMode,
@@ -41,7 +41,8 @@ import type {
   RuntimeSpawnId,
   RuntimeWallMode,
 } from "../utils/UrlParams";
-import { DEFAULT_FIRE_INTERVAL_S, type Ak47ShotEvent } from "../weapons/Ak47FireController";
+import { WEAPONS, bloodlustRates, type CombatKit, type WeaponId } from "../combat/CombatKit";
+import type { Ak47ShotEvent } from "../weapons/Ak47FireController";
 import { Ak47Weapon, type Ak47AmmoSnapshot } from "../weapons/Ak47Weapon";
 import { resetTickIntent, type AgentAction, type TickIntent } from "../input/AgentAction";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
@@ -258,6 +259,7 @@ export type CameraPose = {
 export type WeaponShotPayload = Ak47ShotEvent;
 
 type GameOptions = {
+  simulationOnly?: boolean;
   desktopFinishes?: boolean;
   gameplayTuning: GameplayTuning;
   controlMode: RuntimeControlMode;
@@ -323,6 +325,8 @@ export class Game {
   private trackingHead = false;
   private aimNeedsRelease = false;
   private readonly playerController: PlayerController;
+  private weaponId: WeaponId = "ak47";
+  private bloodlustRates: ReturnType<typeof bloodlustRates>;
   private weapon = new Ak47Weapon({ seed: 1 });
   private adrenalineRush = false;
   private rushRemainingS = 0;
@@ -433,6 +437,7 @@ export class Game {
   private readonly recoilRecovery = new RecoilRecovery();
   /** Render-only per-shot camera thump; never touches yaw/pitch or the shot ray. */
   private readonly viewPunch = new ViewPunch(1);
+  private damageShakeRng?: DeterministicRng;
 
   // Camera shake: spring state for X and Y offset
   private shakeX = 0;
@@ -504,6 +509,7 @@ export class Game {
     this.scene = new Scene();
     this.desktopFinishes = options.desktopFinishes ?? false;
     this.gameplayTuning = options.gameplayTuning;
+    this.bloodlustRates = bloodlustRates(this.weaponId, this.gameplayTuning.buffs);
 
     this.camera = new PerspectiveCamera(DEFAULT_FOV, 1, 0.1, 1500);
     this.camera.rotation.order = "YXZ";
@@ -528,9 +534,9 @@ export class Game {
     this.unlimitedHealth = options.unlimitedHealth ?? false;
     this.playerController = new PlayerController(options.playerRunSpeedMps);
 
-    this.setupLighting();
+    if (!options.simulationOnly) this.setupLighting();
     this.setupInitialView();
-    this.enemyManager = new EnemyManager(this.scene, this.gameplayTuning);
+    this.enemyManager = new EnemyManager(this.scene, this.gameplayTuning, options.simulationOnly);
 
     const weaponSeed = resolveRuntimeSeed(this.mapId, this.seedOverride);
     this.weapon = new Ak47Weapon({
@@ -542,6 +548,7 @@ export class Game {
     this.viewPunch.reseed(deriveSubSeed(weaponSeed, "view-punch"));
     this.playerHealth = this.gameplayTuning.player.economy.waveStartHealth;
 
+    if (options.simulationOnly) return;
     const mountEl = options.mountEl ?? document.querySelector<HTMLElement>("#runtime-root") ?? document.querySelector<HTMLElement>("#app");
     if (options.debug && mountEl) {
       this.hud = new Hud(mountEl);
@@ -661,9 +668,22 @@ export class Game {
     return roots;
   }
 
-  getPublicPerception() {
+  // Three short range samples through the ordinary view. Discard geometry
+  // identity and distances beyond the immediate steering horizon.
+  private steeringClearance() {
+    const camera = this.camera;
+    const angle = Math.min(Math.PI / 6, Math.atan(.85 * camera.aspect * Math.tan(camera.fov * Math.PI / 360)));
+    const sample = (yaw: number) => {
+      const dir = new Vector3(Math.sin(yaw), 0, -Math.cos(yaw)).applyQuaternion(camera.quaternion);
+      return !!this.worldColliders && raycastFirstHit(this.worldColliders, camera.position, dir, 2.5, this.sunProbeHit);
+    };
+    return { left: sample(-angle), front: sample(0), right: sample(angle) };
+  }
+
+  getPublicPerception(enhanced = false) {
     return {
-      visibleTargets: this.getIsDead() ? [] : this.enemyManager?.getVisibleTargets(this.camera) ?? [],
+      ...(enhanced && !this.getIsDead() ? { nearWall: this.steeringClearance() } : {}),
+      visibleTargets: this.getIsDead() ? [] : this.enemyManager?.getVisibleTargets(this.camera, enhanced) ?? [],
       movementBlocked: !this.getIsDead() && this.playerController.getMovementBlocked(),
     };
   }
@@ -760,7 +780,7 @@ export class Game {
         this.recoilRecovery.addShot(this.pitch - pitchBefore, this.yaw - yawBefore);
       }
       if (!this.lockedCameraPose) {
-        const recovery = this.recoilRecovery.step(deltaSeconds);
+        const recovery = this.recoilRecovery.step(deltaSeconds * WEAPONS[this.weaponId].recoveryRate);
         if (recovery.pitchRad !== 0 || recovery.yawRad !== 0) {
           this.setLookAngles(this.yaw + recovery.yawRad, this.pitch + recovery.pitchRad);
         }
@@ -804,7 +824,7 @@ export class Game {
         if (delta > 0) {
           const damageNorm = Math.min(1, delta / this.gameplayTuning.enemy.combat.damagePerHit);
           const impulse = SHAKE_DAMAGE_BASE * damageNorm;
-          this.shakeXVel += (Math.random() * 2 - 1) * impulse;
+          this.shakeXVel += ((this.damageShakeRng?.next() ?? Math.random()) * 2 - 1) * impulse;
           this.shakeYVel -= Math.abs(impulse) * 0.6; // bias upward jolt on damage
         }
         if (!this.unlimitedHealth && this.playerHealth <= 0 && !this.isDead) {
@@ -968,6 +988,7 @@ export class Game {
     if (!sun || !hemi) return null;
     out.sunDirection.copy(sun.position).sub(sun.target.position).normalize();
     out.sunColor.copy(sun.color);
+    out.sunShadow = sun.castShadow ? sun.shadow : null;
     out.sunIntensity = sun.intensity;
     out.sunVisible = !(this.worldColliders
       && raycastFirstHit(this.worldColliders, this.camera.position, out.sunDirection, 150, this.sunProbeHit));
@@ -1041,6 +1062,14 @@ export class Game {
       ? buffs.rushKillMultiplier : active ? buffs.speedMultiplier : 1);
   }
 
+  /** Install the selected kit before the first spawn or a full run reset. */
+  setCombatKit({ weapon, squad }: CombatKit): void {
+    this.weaponId = weapon;
+    this.bloodlustRates = bloodlustRates(weapon, this.gameplayTuning.buffs);
+    this.weapon.setWeapon(weapon);
+    this.enemyManager?.setSquad(squad);
+  }
+
   getBloodlustRpm(): number {
     return this.bloodlustRpm;
   }
@@ -1048,14 +1077,14 @@ export class Game {
   getBloodlustIntensity(): number {
     if (!this.bloodlustRpm) return 0;
     const buffs = this.gameplayTuning.buffs;
-    const base = 60 / buffs.rapidFireIntervalS;
+    const base = this.bloodlustRates.base;
     return .25 + .75 * (this.bloodlustRpm - base) / Math.max(1, buffs.rapidFireMaxRpm - base);
   }
 
   setBloodlust(active: boolean): void {
     const buffs = this.gameplayTuning.buffs;
-    this.bloodlustRpm = active ? this.bloodlustRpm || 60 / buffs.rapidFireIntervalS : 0;
-    this.weapon.setFireIntervalS(active ? 60 / this.bloodlustRpm : DEFAULT_FIRE_INTERVAL_S,
+    this.bloodlustRpm = active ? this.bloodlustRpm || this.bloodlustRates.base : 0;
+    this.weapon.setFireIntervalS(active ? 60 / this.bloodlustRpm : 60 / WEAPONS[this.weaponId].rpm,
       1 - .6 * this.getBloodlustIntensity());
     this.weapon.setReloadSpeedMultiplier(active ? buffs.rapidReloadSpeedMultiplier : 1);
   }
@@ -1067,7 +1096,7 @@ export class Game {
       this.playerController.setSpeedMultiplier(buffs.rushKillMultiplier);
     }
     if (this.bloodlustRpm && this.bloodlustRpm < buffs.rapidFireMaxRpm) {
-      this.bloodlustRpm = Math.min(buffs.rapidFireMaxRpm, this.bloodlustRpm + buffs.rapidFireRpmPerKill);
+      this.bloodlustRpm = Math.min(buffs.rapidFireMaxRpm, this.bloodlustRpm + this.bloodlustRates.step);
       this.setBloodlust(true);
     }
   }
@@ -1147,6 +1176,10 @@ export class Game {
 
   setAssaultCallCallback(cb: Parameters<EnemyManager["setAssaultCallCallback"]>[0]): void {
     this.enemyManager?.setAssaultCallCallback(cb);
+  }
+
+  setEnemySoundCallback(cb: NonNullable<EnemyManager["onEnemySound"]>): void {
+    if (this.enemyManager) this.enemyManager.onEnemySound = cb;
   }
 
   setEnemyKillCallback(cb: EnemyKillCallback): void {
@@ -1235,7 +1268,7 @@ export class Game {
   }
 
   setWeaponCallbacks(cbs: {
-    onReloadStart?: (durationSeconds: number) => void;
+    onReloadStart?: (durationSeconds: number, emptyReload: boolean) => void;
     /** `finishedEarly`: a fire press after the latch skipped the rest of the reload. */
     onReloadEnd?: (finishedEarly: boolean) => void;
     onReloadCancel?: () => void;
@@ -1310,6 +1343,15 @@ export class Game {
     if (action.crouch !== undefined) {
       this.agentCrouchHeld = action.crouch;
     }
+  }
+
+  /** Select combat streams independently of the installed map and its collision geometry. */
+  setAgentSeed(seed: number): void {
+    if (this.controlMode !== "agent") throw new Error("Agent combat seeds require Agent Mode");
+    this.enemyManager?.setAgentSeed(seed);
+    this.weapon.setAgentSeed(seed);
+    this.viewPunch.reseed(deriveSubSeed(seed, "view-punch"));
+    this.damageShakeRng = new DeterministicRng(deriveSubSeed(seed, "damage-shake"));
   }
 
   restartRun(): void {
@@ -1894,9 +1936,21 @@ export class Game {
     this.wallFootVisibility = yield* buildWallFootVisibility(builtBlockout.root, this.propsRoot);
 
     yield;
-    this.runtimeColliders = [...builtBlockout.colliders, ...this.propColliders].sort((a, b) => a.id.localeCompare(b.id));
+    const colliders = [...builtBlockout.colliders, ...this.propColliders].sort((a, b) => a.id.localeCompare(b.id));
+    this.installColliders(blockoutSpec, this.anchorsSpec, colliders);
+  }
+
+  /** Server replay supplies the same static collision set without staging a visual world. */
+  installColliders(
+    blockoutSpec: RuntimeBlockoutSpec,
+    anchors: RuntimeAnchorsSpec | null,
+    colliders: RuntimeColliderAabb[],
+  ): void {
+    this.blockoutSpec = blockoutSpec;
+    this.anchorsSpec = anchors;
+    this.runtimeColliders = colliders;
     this.worldColliders = new WorldColliders(
-      this.runtimeColliders,
+      colliders,
       blockoutSpec.playable_boundary,
       blockoutSpec.traversalSurfaces ?? [],
     );

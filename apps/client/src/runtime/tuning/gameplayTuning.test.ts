@@ -157,6 +157,7 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.deepEqual(tuning.buffs.selection, {
     rng: "seeded",
     recentExclusionCount: 2,
+    berserker: { fromWave: 5, weight: 2, stackedFromWave: 8, stackedWeight: 4 },
     carryAcrossWaves: true,
   });
   assert.deepEqual(tuning.buffs.waveCarry, {
@@ -164,7 +165,7 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
     droppedOrbs: true,
   });
   assert.equal(tuning.buffs.speedMultiplier, 1.2);
-  assert.equal(tuning.buffs.rushKillMultiplier, 2);
+  assert.equal(tuning.buffs.rushKillMultiplier, 1.4);
   assert.equal(tuning.buffs.rushKillDurationS, 1.5);
   assert.equal(tuning.buffs.rapidFireIntervalS, 60 / 900);
   assert.equal(tuning.buffs.rapidFireRpmPerKill, 100);
@@ -187,8 +188,8 @@ test("canonical shared baseline encodes the approved progressive difficulty", ()
   assert.equal(tuning.buffs.killExtensionS, 2);
   assert.equal(tuning.buffs.shieldHealth, 30);
   assert.equal(tuning.buffs.shieldPersistsUntilBroken, true);
-  assert.equal(tuning.buffs.standardDurationS, 12);
-  assert.equal(tuning.buffs.waveStartMinimumS, 6);
+  assert.equal(tuning.buffs.standardDurationS, 15);
+  assert.equal(tuning.buffs.waveStartMinimumS, 10);
   assert.equal(tuning.buffs.orbLifetimeS, 15);
   assert.deepEqual(tuning.flow, {
     intermissionDurationS: 3,
@@ -240,14 +241,16 @@ test("shared score validation bounds track the fastest baseline mechanics", () =
   }
 });
 
-test("baseline fingerprint forces every competitive revision to move with mechanics", () => {
+test("human fingerprint tracks human mechanics while the complete assault profile remains unchanged", () => {
   const actualFingerprint = createHash("sha256")
     .update(JSON.stringify(DESKTOP_HUMAN_BALANCE_BASELINE))
     .digest("hex")
     .slice(0, 12);
 
   assert.equal(actualFingerprint, GAMEPLAY_BALANCE_BASELINE_FINGERPRINT);
-  for (const tuning of Object.values(GAMEPLAY_TUNINGS)) {
+  assert.equal(createHash("sha256").update(JSON.stringify(DESKTOP_AGENT_GAMEPLAY_TUNING)).digest("hex"),
+    "b221facd2fdc9dd6a64d26510abf7a018e6174851b441179e9c26320b1f4aaae", "Agent Assault r19");
+  for (const tuning of [DESKTOP_HUMAN_GAMEPLAY_TUNING, MOBILE_HUMAN_GAMEPLAY_TUNING]) {
     assert.match(
       tuning.identity.tuningRevision,
       new RegExp(`-baseline-${actualFingerprint}-r\\d+$`),
@@ -264,7 +267,8 @@ test("validation reports unsafe numeric changes", () => {
   (invalid.buffs.openingDrop as { byKill: number }).byKill = 0;
   (invalid.buffs.openingDrop as { types: readonly string[] }).types = ["god_mode"];
   (invalid.buffs as unknown as { dropChancePerKill: number }).dropChancePerKill = 2;
-  (invalid.buffs as { waveStartMinimumS: number }).waveStartMinimumS = 13;
+  (invalid.buffs as { waveStartMinimumS: number }).waveStartMinimumS = 16;
+  (invalid.buffs.selection.berserker as { stackedWeight: number }).stackedWeight = 1;
   (invalid.flow as unknown as { skipAvailableAfterS: number }).skipAvailableAfterS = 6;
   (invalid.touch.aimAssist as unknown as { enabled: boolean }).enabled = true;
 
@@ -276,6 +280,7 @@ test("validation reports unsafe numeric changes", () => {
   assert.ok(errors.includes("buffs.openingDrop must offer offensive buffs"));
   assert.ok(errors.includes("buffs.dropChancePerKill must be in [0, 1]"));
   assert.ok(errors.includes("buffs.waveStartMinimumS cannot exceed standardDurationS"));
+  assert.ok(errors.includes("Berserker waves and weights must be positive, nondecreasing integers"));
   assert.ok(errors.includes("flow.skipAvailableAfterS must be within the intermission"));
   assert.ok(errors.includes("touch.aimAssist.enabled is unsupported by the runtime"));
   assert.equal(Object.isFrozen(errors), true);
@@ -285,7 +290,12 @@ test("assault accelerates search and limits Berserker sustain without changing d
   const a = DESKTOP_AGENT_GAMEPLAY_TUNING;
   const h = DESKTOP_HUMAN_GAMEPLAY_TUNING;
   assert.equal(a.enemy, h.enemy);
-  assert.deepEqual(a.buffs, { ...h.buffs, fixedBerserker: false, killExtensionS: 0.5 });
+  assert.deepEqual(a.buffs, {
+    ...h.buffs,
+    selection: { rng: "seeded", recentExclusionCount: 2, carryAcrossWaves: true },
+    standardDurationS: 12, waveStartMinimumS: 6, rushKillMultiplier: 2,
+    fixedBerserker: false, killExtensionS: 0.5,
+  });
   assert.deepEqual(a.player.economy, { ...h.player.economy, killHeal: 4, resetHealthEachWave: false, resetAmmoEachWave: false });
   assert.equal(a.flow.intermissionDurationS, 0);
   assert.equal(a.flow.autoAdvance, false);

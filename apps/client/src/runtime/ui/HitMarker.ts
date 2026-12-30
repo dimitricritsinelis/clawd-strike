@@ -223,6 +223,7 @@ export class HitMarker {
 
   private createArm(angleDeg: number): HTMLDivElement {
     const arm = document.createElement("div");
+    arm.className = "hud-hit-arm";
     arm.style.position = "absolute";
     arm.style.transform = `rotate(${angleDeg}deg)`;
     arm.style.transformOrigin = "center center";

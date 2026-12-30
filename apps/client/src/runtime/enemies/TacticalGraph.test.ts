@@ -218,3 +218,18 @@ test("the souk uses the nearby arch by default and can reach the drying hall fla
   assert.ok(flank.includes("zone:DRYING_HALL"));
   assert.ok(flank.slice(0, -1).every(id => graph.nodeById.get(id)!.zoneId !== "INDIGO_YARD"));
 });
+
+test("sparse path search keeps sorted tie order, shorter discoveries and disconnected fallback", () => {
+  const graph = buildTacticalGraph(makeElevatedGraphSpec(), null);
+  const id = (index: number) => graph.nodes[index]!.id;
+  // Node 2 is reached first, but node 1 wins their equal cost by original
+  // node order. Its route to 3 improves on the expensive direct edge.
+  graph.links = graph.nodes.map(() => []);
+  graph.links[0] = [{ to: 2, cost: 1 }, { to: 3, cost: 8 }, { to: 1, cost: 1 }];
+  graph.links[1] = graph.links[2] = [{ to: 3, cost: 2 }];
+  assert.deepEqual(findTacticalPath(graph, id(0), id(3)), [id(0), id(1), id(3)]);
+  assert.deepEqual(findTacticalPath(graph, id(0), id(4)), [id(0)]);
+  assert.deepEqual(findTacticalPath(graph, id(0), "unknown"), [id(0)]);
+  assert.deepEqual(findTacticalPath(graph, id(0), id(0)), [id(0)]);
+  assert.deepEqual(findTacticalPath(graph, id(0), null), []);
+});

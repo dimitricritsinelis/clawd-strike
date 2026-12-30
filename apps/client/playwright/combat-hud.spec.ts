@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { BUFF_TYPES } from "../src/runtime/buffs/BuffTypes";
-import { advanceRuntime, buildRuntimeUrl, gotoAgentRuntime, waitForRuntimeReady } from "../scripts/lib/runtimePlaywright.mjs";
+import { advanceRuntime, buildRuntimeUrl, gotoAgentRuntime, renderRuntimeFrame, waitForRuntimeReady } from "../scripts/lib/runtimePlaywright.mjs";
 
 test("mouse sensitivity affects camera travel and the crosshair settles with the rifle", async ({ page }) => {
   await page.addInitScript(() => {
@@ -81,6 +81,10 @@ test("kill feed shows only names and distinct kill symbols while the total track
   }).toBe(true);
   const bounds = (await banner.boundingBox())!;
   const clock = (await page.locator(".hud-timer").boundingBox())!;
+  expect(bounds.width).toBeLessThanOrEqual(157);
+  const arms = page.locator(".hud-crosshair .hud-hit-arm");
+  await expect(arms).toHaveCount(2);
+  expect(await arms.first().evaluate(el => getComputedStyle(el).maskImage)).toContain("linear-gradient");
   expect(bounds.y).toBeGreaterThanOrEqual(clock.y + clock.height);
   expect(bounds.y + bounds.height).toBeLessThan(page.viewportSize()!.height / 3);
   await advanceRuntime(page, 3200);
@@ -114,17 +118,22 @@ test("only reloading shows a progress bar and the ammo numbers stay in place", a
 
 test("buff pickups announce their color above the crosshair and restore the previous pulse on expiry", async ({ page }, testInfo) => {
   await page.goto(buildRuntimeUrl(testInfo.project.use.baseURL as string, {
-    autostart: "human", agentName: "BuffTest", extraSearchParams: { debug: 1 },
+    autostart: "human", agentName: "BuffTest", extraSearchParams: { debug: 1, qa: 1, floorRes: "1k" },
   }), { waitUntil: "domcontentloaded" });
   await waitForRuntimeReady(page, { routeId: "buff-hud" });
-  await advanceRuntime(page, 5100);
+  // Advance the pickup clock exactly and present the resulting edge artwork.
+  const tick = async (ms: number) => {
+    await advanceRuntime(page, ms);
+    await renderRuntimeFrame(page);
+  };
+  await tick(5100);
   const notices = page.locator(".hud-buff-notices");
   const veins = page.locator(".hud-buff-veins");
   await page.evaluate(() => {
     window.__debug_set_buff_vignette!({ type: "health_boost" });
     window.__debug_set_buff_vignette!({ type: "god_mode", exclusive: false });
   });
-  await advanceRuntime(page, 180);
+  await tick(180);
   const latest = notices.getByText("God Mode Activated", { exact: true });
   await expect(latest).toHaveCSS("color", "rgb(96, 202, 255)");
   await expect(veins).toHaveCSS("color", "rgb(96, 202, 255)");
@@ -134,7 +143,7 @@ test("buff pickups announce their color above the crosshair and restore the prev
   expect((await notices.boundingBox())!.y).toBeGreaterThan(clock.y + clock.height);
   expect(box.y + box.height).toBeLessThan(page.viewportSize()!.height * .30);
   expect(box.x + box.width / 2).toBeCloseTo(page.viewportSize()!.width / 2, 0);
-  await advanceRuntime(page, 1900);
+  await tick(1900);
   await expect(notices).toBeEmpty();
   await expect(page.locator(".hud-buff-captions")).toContainText("Invincible");
   const edges = veins.locator("canvas");
@@ -145,7 +154,9 @@ test("buff pickups announce their color above the crosshair and restore the prev
     return box.width > 0 && (box.right <= .12 * w || box.left >= .88 * w)
       && Number(getComputedStyle(el.parentElement!).opacity) > .5;
   }), width)).toBe(true);
-  await advanceRuntime(page, 10100);
+  await tick(10100);
+  await expect(page.locator(".hud-buff-captions")).toContainText("Invincible");
+  await tick(3000);
   await expect(veins).toHaveCSS("color", "rgb(69, 210, 127)");
   await expect(page.locator(".hud-buff-captions")).not.toContainText("Invincible");
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -153,7 +164,7 @@ test("buff pickups announce their color above the crosshair and restore the prev
   expect(state.visual.flashOpacity).toBe(0);
   await expect(notices).toHaveText("One Tap Activated");
   await page.evaluate(() => window.__debug_set_buff_vignette!({ type: "rapid_fire" }));
-  await advanceRuntime(page, 100);
+  await tick(100);
   const bloodlust = page.locator(".hud-buff-captions > div");
   await expect(bloodlust).toHaveText(/Bloodlust\s+\d+s\s*900 RPM · \+35% reload/);
   expect((await bloodlust.boundingBox())!.width).toBeLessThan(180);
@@ -161,7 +172,7 @@ test("buff pickups announce their color above the crosshair and restore the prev
   const edge = veins.locator(":scope > div").first();
   const steady = await edge.evaluate(el => getComputedStyle(el).opacity);
   const still = await edges.first().evaluate(el => (el as HTMLCanvasElement).toDataURL());
-  await advanceRuntime(page, 650);
+  await tick(650);
   await expect(edge).toHaveCSS("opacity", steady);
   expect(await edges.first().evaluate(el => (el as HTMLCanvasElement).toDataURL())).toBe(still);
 });

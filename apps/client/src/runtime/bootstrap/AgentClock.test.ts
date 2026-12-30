@@ -2,6 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentClock } from "./AgentClock";
 
+test("reading the spectator fraction never advances time and clamps a late decision", () => {
+  const clock = new AgentClock();
+  clock.reset(1000);
+  let steps = 0;
+  assert.equal(clock.presentationFraction(975), 0);
+  clock.advance(1050, false, () => steps++);
+  assert.equal(steps, 3);
+  assert.ok(Math.abs(clock.presentationFraction(1050 + 1000 / 120) - .5) < 1e-8);
+  assert.equal(clock.presentationFraction(1100), 1);
+  assert.equal(clock.advance(1100, true, () => steps++, () => false), false);
+  assert.equal(steps, 3);
+  assert.equal(clock.advance(1100, true, () => steps++), true);
+  assert.equal(steps, 6);
+  assert.equal(clock.presentationFraction(1100), 0);
+});
+
 test("agent wakeups share elapsed time across repeated reads, timers and frames", () => {
   const clock = new AgentClock();
   clock.reset(300);
@@ -40,4 +56,15 @@ test("a delayed wake keeps all elapsed ticks due and a retry discards idle time"
   ticks = 0;
   clock.advance(90200, true, step);
   assert.equal(ticks, 6);
+});
+
+test("an unfinished agent decision leaves its tick due and cannot advance the run twice", () => {
+  const clock = new AgentClock();
+  let ticks = 0;
+  const step = () => { ticks++; };
+  assert.equal(clock.advance(100, true, step, () => ticks < 5), false);
+  assert.equal(ticks, 5);
+  assert.equal(clock.advance(100, true, step, () => true), true);
+  assert.equal(ticks, 6);
+  assert.equal(clock.advance(100, true, step), false);
 });
