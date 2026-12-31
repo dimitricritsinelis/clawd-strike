@@ -10,6 +10,10 @@ import {
   type GameplayProfileId,
 } from "./gameplayProfile.js";
 import { ASSAULT_DURATION_S } from "./agentAssault.js";
+import {
+  isHumanRunSplit, MAX_RUN_SPLITS, parseHumanRunPlay,
+  type HumanCheckpoint, type HumanRunPlay, type HumanRunSplit,
+} from "./humanRunEvidence.js";
 import { parseBuffUsage, type BuffUsageSummary } from "./buffUsage.js";
 
 export const HIGH_SCORE_MAP_ID_MAX_LENGTH = 64;
@@ -37,6 +41,7 @@ export const SHARED_CHAMPION_RUN_TOKEN_TTL_MS = {
 } as const;
 export const SHARED_CHAMPION_SCORE_WRITE_ENDPOINT = "/api/high-score";
 export const SHARED_CHAMPION_RUN_START_ENDPOINT = "/api/run/start";
+export const SHARED_CHAMPION_RUN_CHECKPOINT_ENDPOINT = "/api/run/checkpoint";
 export const SHARED_CHAMPION_RUN_FINISH_ENDPOINT = "/api/run/finish";
 
 const SHARED_CHAMPION_MAX_STARTING_KILLS = SHARED_CHAMPION_WAVE_ENEMY_COUNT;
@@ -94,6 +99,8 @@ export type SharedChampionRunSummary = {
   /** Deaths beyond the first on each multi-kill bullet. */
   extraKills?: number;
   buffUsage?: BuffUsageSummary;
+  splits?: HumanRunSplit[];
+  play?: HumanRunPlay;
   headshots: number;
   headshotsPerWave: number[];
   shotsFired: number;
@@ -106,6 +113,7 @@ export type SharedChampionRunSummary = {
 export type SharedChampionRunFinishRequest = GameplayProfileIdentity & {
   runToken: string;
   summary: SharedChampionRunSummary;
+  checkpoint?: HumanCheckpoint;
 };
 
 export type SharedChampionRunFinishResponse = {
@@ -416,6 +424,11 @@ export function normalizeSharedChampionRunSummary(value: unknown): SharedChampio
   if (!value || typeof value !== "object") return null;
 
   const record = value as Record<string, unknown>;
+  const play = parseHumanRunPlay(record.play);
+  if (record.play !== undefined && !play) return null;
+  const splits = record.splits;
+  if (splits !== undefined && (!Array.isArray(splits) || splits.length < 1 ||
+      splits.length > MAX_RUN_SPLITS || !splits.every(isHumanRunSplit))) return null;
   const rawDeathCause = record.deathCause;
   if (rawDeathCause !== undefined && !isSharedChampionRunDeathCause(rawDeathCause)) {
     return null;
@@ -436,6 +449,8 @@ export function normalizeSharedChampionRunSummary(value: unknown): SharedChampio
     survivalTimeS,
     kills,
     ...(buffUsage ? { buffUsage } : {}),
+    ...(splits ? { splits } : {}),
+    ...(play ? { play } : {}),
     ...(typeof extraKills === "number" ? { extraKills } : {}),
     headshots: normalizeRunCount(record.headshots),
     headshotsPerWave,

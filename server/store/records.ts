@@ -139,6 +139,11 @@ export function mapRunRow(row: RunRow): SharedChampionRunRecord {
     kills: row.kills,
     extraKills: row.extra_kills,
     headshots: row.headshots,
+    headshotsPerWave: row.headshots_per_wave,
+    scoreEvidence: row.score_evidence,
+    reviewReason: row.review_reason,
+    reviewStatus: row.review_status,
+    reviewedAt: row.reviewed_at?.toISOString() ?? null,
     shotsFired: row.shots_fired,
     shotsHit: row.shots_hit,
     buffUsage: parseBuffUsage(row.buff_usage),
@@ -154,7 +159,7 @@ export function mapRunRow(row: RunRow): SharedChampionRunRecord {
   };
 }
 
-export function parseBigIntCount(value: string | number | null | undefined): number {
+function parseBigIntCount(value: string | number | null | undefined): number {
   const parsed = typeof value === "number" ? value : Number.parseInt(value ?? "0", 10);
   return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -229,6 +234,8 @@ export function normalizeRunRecord(input: {
   elapsedMs: number;
   score: number;
   championUpdated: boolean;
+  evidence?: SharedChampionRunRecord["scoreEvidence"];
+  reviewReason?: SharedChampionRunRecord["reviewReason"];
   clientIpFingerprint: string | null;
   userAgentFingerprint: string | null;
   buildId?: string | null;
@@ -275,6 +282,11 @@ export function normalizeRunRecord(input: {
     // A tracked run can omit zero extras. Earlier clients did not always count them.
     extraKills: input.summary.extraKills ?? (input.summary.buffUsage ? 0 : null),
     headshots: input.summary.headshots,
+    headshotsPerWave: [...input.summary.headshotsPerWave],
+    scoreEvidence: input.evidence ?? null,
+    reviewReason: input.reviewReason ?? null,
+    reviewStatus: input.reviewReason ? "pending" : null,
+    reviewedAt: null,
     shotsFired: input.summary.shotsFired,
     shotsHit: input.summary.shotsHit,
     buffUsage: input.summary.buffUsage ?? null,
@@ -321,6 +333,11 @@ function getRunInsertValues(run: SharedChampionRunRecord): unknown[] {
     run.createdAt,
     run.buffUsage,
     run.extraKills,
+    run.headshotsPerWave,
+    run.scoreEvidence,
+    run.reviewReason,
+    run.reviewStatus,
+    run.reviewedAt,
   ];
 }
 
@@ -329,12 +346,13 @@ export async function insertRunRecord(
   run: SharedChampionRunRecord,
   options: { ignoreConflicts?: boolean } = {},
 ): Promise<SharedChampionRunRecord | null> {
-  const result = await client.query<RunRow>(
+  // Every column was supplied by this writer. Avoid a second copy of the
+  // entire evidence payload over Hyperdrive just to confirm the insert.
+  const result = await client.query<{ run_id: string }>(
     options.ignoreConflicts ? INSERT_RUN_IF_MISSING_SQL : INSERT_RUN_SQL,
     getRunInsertValues(run),
   );
-  const row = result.rows[0] ?? null;
-  return row ? mapRunRow(row) : null;
+  return result.rows[0]?.run_id === run.runId ? run : null;
 }
 
 export function mapOverviewRow(row: OverviewRow | undefined): SharedChampionStatsOverview {

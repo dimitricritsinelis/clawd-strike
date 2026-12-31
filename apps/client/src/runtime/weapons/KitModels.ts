@@ -26,19 +26,17 @@ function machinedFinish() {
   return material;
 }
 
+function machinedParts() {
+  return new KitSurfaces(COATINGS, "rolled", "triplanar");
+}
+
 function pin(body: KitSurfaces, x: number, y: number, z: number, r = 3.6) {
-  body.rod(SOOT, "z", x, y, z, 1.3, r + .66, 0, 24, .21);
-  body.rod(STEEL, "z", x, y, z - .80, 1.33, r, 0, 24, .42);
-  body.rod(INK, "z", x, y, z - 1.46, .18, r * .71, 0, 16, .08);
-  body.rod(0x090a0b, "z", x, y, z - 1.56, .13, r * .50, 0, 6, .04);
+  body.insetHead(STEEL, INK, SOOT, x, y, z, r, true);
 }
 
 /** Flush hardened receiver pins and the shallow groove left by the punch. */
 function axle(body: KitSurfaces, x: number, y: number, z: number, r: number) {
-  body.rod(SOOT, "z", x, y, z, .84, r + .4, 0, 24, .18);
-  body.rod(STEEL, "z", x, y, z - .48, .61, r, 0, 24, .19);
-  body.rod(LOWER, "z", x, y, z - .81, .10, r * .68, 0, 20, .035);
-  body.rod(INK, "z", x, y, z - .87, .12, r * .15, 0, 12, .04);
+  body.insetHead(STEEL, LOWER, INK, x, y, z, r, false);
 }
 
 function rail(body: KitSurfaces, x: number, y: number, n: number) {
@@ -219,6 +217,15 @@ function carbine(body: KitSurfaces) {
   body.rod(SOOT, "x", -127.4, 141, 0, .57, 4.28, 3.58, 36, .19);
   body.box(SIGNAL, -126.53, 133.3, 0, .22, 2.7, .88, .08);
   body.box(SOOT, -133, 120, 0, 5.5, 3.8, 22, .46);
+  // The index is cut into the fixed crossbar. The sight stem turns
+  // behind it, leaving the hole and front post unobstructed.
+  body.box(STEEL, -135.8, 120, 0, .56, 3.28, 20.2, .21);
+  body.box(SOOT, -136.1, 120, 0, .24, 2.85, 19.5, .09);
+  body.box(PIN, -134, 122.45, 0, 2.5, .73, .78, .21);
+  body.plate(GRAPHITE, [[-133,134],[-129,132],[-119,137],[-115,143],[-120,146],[-125,146],[-130,143]],
+    -13.45, 1.15, .42);
+  body.plate(LOWER, [[-132,136],[-123,140],[-117,143],[-121,145],[-125,145],[-130,142]], -14, .43, .16);
+  body.box(PIN, -124, 136.2, -13.76, .81, 3.2, .65, .18, -.35);
   body.rod(STEEL, "z", -134, 120, 0, 21, 1.25, 0, 12);
   for (let i = -5; i <= 5; i++) body.rod(INK, "z", -134, 120, i * 1.7, .71, 1.6, 0, 12, .12);
   body.rod(STEEL, "x", -123, 141, 0, 7, 7, 3.65, 36);
@@ -256,7 +263,9 @@ function compactNine(body: KitSurfaces, bolt: KitSurfaces) {
   body.box(RUBBER, -401, 47, 0, 14, 81, 41, 5, -.08);
   body.casing(STEEL, [[-218,79,42,37,16],[-213,79,46,40,19],[-28,79,46,40,19],[-21,79,41,36,16]]);
   body.casing(SOOT, [[-229,79,45,40,16],[-207,79,48,42,20],[-199,79,48,42,20]]);
-  body.casing(INK, [[-237,79,33,28,12],[-233,79,43,40,17],[-229,79,50,46,21],[-205,79,50,46,21],[-203,79,48,44,21]]);
+  body.casing(INK, [[-237,79,33,28,12],[-235,79,40,36,16],[-232,79,46,42,19],[-229,79,49,45,21],
+    [-227,79,50,46,21],[-205,79,50,46,21],[-203,79,48,44,21]]);
+  body.casing(GRAPHITE, [[-229.5,79,49,45,21],[-228.9,79,50.2,46.2,21],[-228.1,79,50.2,46.2,21],[-227.7,79,49.8,45.8,21]]);
   body.casing(PARKER, [[-202,79,48,42,20],[-201,79,49,43,20],[-199,79,49,43,20],[-198,79,46.3,40.4,19]]);
   body.plate(INK, [[-232,52], [-202,52], [-202,76], [-207,83], [-229,83], [-232,80]], 0, 46.5, 2);
   body.box(SOOT, -220, 67, -23.2, 19, 25, 1.6, 3.8);
@@ -272,8 +281,9 @@ function compactNine(body: KitSurfaces, bolt: KitSurfaces) {
   body.rod(STEEL, "x", -238, 79, 0, 2.7, 13.2, 10.3, 32, .57);
   body.rod(GRAPHITE, "x", -238, 79, 0, 1.8, 9.5, 0, 28);
   body.box(SOOT, -239, 79, 0, .4, 2.3, 13, .2);
-  body.box(INK, -217, 103.2, 0, 14, 2.9, 10, 1.2);
-  for (let i = 0; i < 4; i++) body.box(PARKER, -222 + i * 3.2, 104.7, 0, 1.47, 1.1, 8, .46);
+  body.box(SOOT, -216, 103.1, 0, 18.5, 3.5, 13, 1.3);
+  body.box(STEEL, -217, 104.5, 0, 14.6, 1.8, 10.5, .61);
+  for (let i = 0; i < 5; i++) body.box(PARKER, -222 + i * 2.56, 105.57, 0, 1.57, 1.1, 9.5, .39);
   // Rolled seam, spot welds and a sliding charging handle with a flared heel.
   body.box(INK, -115, 60, 0, 176, 9, 38, 2.5);
   body.box(PARKER, -116, 62.3, -19, 171, 3, 3.8, 1.2);
@@ -309,6 +319,8 @@ function compactNine(body: KitSurfaces, bolt: KitSurfaces) {
   body.plate(LOWER, [[-171,101],[-119,101],[-127,110],[-155,110],[-171,106]], 0, 33, 1.4);
   body.box(INK, -142, 112, 0, 33, 9, 29, 2);
   body.box(GRAPHITE, -161, 108, 0, 8.5, 3.4, 28, 1.3);
+  body.box(INK, -165.23, 108, 0, .58, 2.81, 24, .24);
+  body.box(LIP, -165.56, 108, 0, .23, 2.25, 1.35, .09);
   body.rod(STEEL, "z", -157, 110, 0, 23, 2.4);
   for (let i = 0; i < 5; i++) body.rod(INK, "z", -157, 110, -9 + i * 4.5, 2.5, 2.73, 0, 12);
   body.rod(INK, "x", -142, 124, 0, 15, 12, 8.4, 40, 1.2);
@@ -364,7 +376,7 @@ function compactNine(body: KitSurfaces, bolt: KitSurfaces) {
 }
 
 function magazine(compact: boolean) {
-  const mag = new KitSurfaces(COATINGS, "rolled");
+  const mag = machinedParts();
   const x = compact ? -80 : -30, w = compact ? 37 : 54, h = compact ? 193 : 175;
   const finish = compact ? GRAPHITE : STEEL;
   mag.box(finish, x, 47 - h/2, 0, w, h - 10, 24, 2);
@@ -392,7 +404,7 @@ function magazine(compact: boolean) {
 }
 
 function cartridges(compact: boolean) {
-  const round = new KitSurfaces(COATINGS, "rolled");
+  const round = machinedParts();
   const centre = compact ? -80 : -42;
   const length = compact ? 18 : 34;
   const x = centre - (compact ? 4 : 7);
@@ -414,7 +426,7 @@ function cartridges(compact: boolean) {
 }
 
 function boltRelease(material: MeshStandardMaterial) {
-  const paddle = new KitSurfaces(COATINGS, "rolled");
+  const paddle = machinedParts();
   paddle.plate(INK, [[-3,-8], [3,-8], [4,11], [-4,11]], 0, 5, .85);
   paddle.rod(LOWER, "x", 0, 0, 0, 8.6, 3.3, 2.1, 16, .4);
   paddle.box(STEEL, 0, 15, -2, 15, 13, 6, 2);
@@ -429,9 +441,9 @@ export function makePrimary(id: Primary) {
   const compact = id === "smg";
   const material = machinedFinish();
   material.userData.metalFinish = id;
-  const body = new KitSurfaces(COATINGS, "rolled");
-  const bolt = new KitSurfaces(COATINGS, "rolled");
-  const trigger = new KitSurfaces(COATINGS, "rolled");
+  const body = machinedParts();
+  const bolt = machinedParts();
+  const trigger = machinedParts();
   if (compact) compactNine(body, bolt);
   else carbine(body);
   bolt.box(LIP, compact ? -78 : -19, compact ? 77 : 83, compact ? 22 : 19, compact ? 49 : 71, 15, 3, 1);
@@ -474,7 +486,7 @@ export function makePrimary(id: Primary) {
 /** Fit original fastener centres and magazine stamping on the existing Slate
  * receiver. The sight shoe and hinge travel with the gun, never the bolt. */
 export function makeSlateHardware() {
-  const body = new KitSurfaces(COATINGS, "rolled");
+  const body = machinedParts();
   for (const [x, y] of [[-3.74, 51.98], [29.86, 70.74], [47.93, 70.26], [-174.37, 56.33], [-209.25, 69.93]] as const) {
     body.rod(SOOT, "z", x, y, -18.91, .51, 3.88, 0, 24, .13);
     body.rivet(PARKER, x, y, -18.93, 3.37, 1.8);
@@ -496,12 +508,17 @@ export function makeSlateHardware() {
   body.box(PARKER, 61, 86.38, -15.92, 7.1, 1.14, 6.35, .47);
   body.rivet(LOWER, 60.7, 62.7, -19.23, 1.83, .9);
   // Rear sight leaf. Keep the centre notch open.
+  body.plate(GRAPHITE, [[40,101],[47,96],[75,97],[83,101],[82,109],[74,112],[44,110]], -9.17, 1.75, .57);
+  body.plate(INK, [[44,101],[50,98],[75,99],[80,102],[78,107],[47,107]], -10.02, .52, .24);
+  body.box(LOWER, 61, 110, -10.22, 26, 1.41, .82, .45, .052);
+  axle(body, 73, 103.5, -10.49, 3.35);
+  body.box(PARKER, 49, 119, -8.18, 8.9, 4.5, 3.2, .54);
   body.rod(INK, "z", 49, 123, -12.4, 1.7, 3.7, 0, 24);
   body.rivet(STEEL, 49, 123, -13.14, 2.55, .63);
   for (let i = 0; i < 5; i++) body.box(INK, 46 + 1.5 * i, 123, -13.72, .72, 4, .46, .22, .07);
   for (const side of [-1, 1]) {
     body.box(INK, 30.88, 126.5, 6.35 * side, 1, 4.5, 5.4, .45);
-    body.box(LIP, 30.29, 127.4, 6.35 * side, .24, .75, 2.9, .09);
+    body.box(PIN, 30.29, 127.4, 6.35 * side, .24, .95, 3.24, .09);
   }
   const mesh = body.finish("Slate captured hardware", machinedFinish());
   if (typeof document !== "undefined") mesh.add(inspectionMarks("ak47"));

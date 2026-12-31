@@ -8,7 +8,7 @@ import { EnemyManager } from "../enemies/EnemyManager";
 import { Game } from "../game/Game";
 import { resetMobileDetectionCacheForTest } from "../input/MobileDetect";
 import { loadMap } from "../map/spec/loadMap";
-import { createQaAssetPlan, plannedPropModelIds, QaAssetReadinessTracker } from "../qa/assetReadiness";
+import { createQaAssetPlan, plannedFloorMaterialIds, plannedPropModelIds, plannedWallMaterialIds, QaAssetReadinessTracker } from "../qa/assetReadiness";
 import { FloorMaterialLibrary } from "../render/materials/FloorMaterialLibrary";
 import { WallMaterialLibrary } from "../render/materials/WallMaterialLibrary";
 import { PropModelLibrary, type PropModelLoadOptions } from "../render/models/PropModelLibrary";
@@ -42,6 +42,65 @@ function gate() {
   const pending = new Promise<void>(resolve => { release = resolve; });
   return { release, pending };
 }
+
+test("explicit headless warmup and cold retries keep floor and wall samplers isolated from visible sessions", async t => {
+  serveMap(t);
+  t.after(resetMobileDetectionCacheForTest);
+  Object.assign(window, { location: new URL("http://headless-switch.test/?autostart=agent&floorRes=1k") });
+  t.mock.getter(globalThis, "navigator", () => ({ userAgent: "Desktop", maxTouchPoints: 0 }));
+  t.mock.method(GLTFLoader.prototype, "loadAsync", async () => ({ scene: new Group() }));
+  t.mock.method(console, "warn", (message: string) => assert.match(message, /failed to preload enemy visuals/));
+  const pixels = { width: 1024, height: 1024 };
+  const load = t.mock.method(TextureLoader.prototype, "loadAsync", async () => {
+    const texture = new Texture();
+    texture.image = pixels;
+    return texture;
+  });
+  const warmup = await warmupRuntimeAssets({ requested: true, headlessAgent: true });
+  t.after(() => warmup.dispose());
+  await warmup.enemyVisualsReady;
+  assert.equal(warmup.viewModel, undefined);
+  const { mapAssets } = warmup;
+  assert.ok(mapAssets);
+  const floor = plannedFloorMaterialIds(mapAssets, null)[0]!;
+  const wall = plannedWallMaterialIds(mapAssets, null)[0]!;
+  const boot = async (headlessAgent: boolean, warmupAssets: typeof warmup | null = null) => {
+    const assets = await loadRuntimeMaterials({
+      ...defaults, headlessAgent, warmupAssets, mapAssets, mobile: false, qaAssetPlan: null, qaAssetTracker: null,
+    });
+    assert.equal(assets.resolvedFloorMode, "pbr");
+    assert.equal(assets.resolvedWallMode, "pbr");
+    assert.ok(assets.floorMaterials && assets.wallMaterials && assets.propModels && assets.facadeModels);
+    const result = [
+      assets.floorMaterials.createStandardMaterial(floor, "1k"),
+      assets.wallMaterials.createStandardMaterial(wall, "1k"),
+    ];
+    assets.propModels.dispose();
+    assets.facadeModels.dispose();
+    return result;
+  };
+  const primed = await boot(true, warmup);
+  const retry = await boot(true);
+  assert.equal(load.mock.callCount(), 0);
+  const visible = await boot(false);
+  assert.ok(load.mock.callCount() > 0);
+  const hiddenAgain = await boot(true);
+  for (const [i, material] of visible.entries()) {
+    for (const slot of ["map", "normalMap", "roughnessMap", "aoMap"] as const) {
+      const displayed = material[slot];
+      assert.ok(displayed);
+      assert.equal(displayed.image, pixels);
+      for (const headless of [primed, retry, hiddenAgain]) {
+        const sampler = headless[i]![slot];
+        assert.ok(sampler);
+        assert.equal(sampler.image, null);
+        for (const key of ["wrapS", "wrapT", "anisotropy", "format", "colorSpace"] as const) {
+          assert.equal(sampler[key], displayed[key]);
+        }
+      }
+    }
+  }
+});
 
 for (const mobile of [false, true]) {
   test(`${mobile ? "mobile" : "desktop"} warmup and cold boot load only planned materials and props`, async (t) => {

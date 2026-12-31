@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { AnimationMixer, Box3, LoopOnce, Quaternion, SkinnedMesh, Texture, Vector3 } from "three";
+import { AnimationMixer, Box3, Group, LoopOnce, Quaternion, SkinnedMesh, Texture, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { WEAPONS } from "../combat/CombatKit";
 import { Ak47Motion } from "./Ak47Motion";
 import { makePrimary } from "./KitModels";
-import { KitReload } from "./KitReload";
+import { KitReload, loadShoulder } from "./KitReload";
 import { ViewModelArm } from "./ViewModelArm";
 
 async function loadRig() {
@@ -19,6 +19,33 @@ async function loadRig() {
   action.clampWhenFinished = action.paused = true;
   return { scene, mixer, action, animations };
 }
+
+test("the firing shoulder takes the load across the exchange and meets idle smoothly at both clip ends", () => {
+  const rest = new Quaternion();
+  for (const id of ["ak47", "m4", "smg"] as const) {
+    const m = WEAPONS[id].reload;
+    for (const empty of [false, true]) {
+      const sample = (time: number) => {
+        const root = new Group();
+        loadShoulder(root, id, time, empty, 16 / 9);
+        return root;
+      };
+      for (const t of [0, m.end, .0001, m.end - .0001]) {
+        const pose = sample(t);
+        assert.ok(pose.position.length() < 1e-7 && pose.quaternion.angleTo(rest) < 1e-6, id);
+      }
+      assert.ok(sample(m.drop).position.z > .008 && sample(m.latch).position.z < -.003, id);
+      let last = sample(0);
+      for (let f = 1; f <= m.end * 240; f++) {
+        const pose = sample(f / 240);
+        assert.ok(pose.position.length() < .027 && pose.quaternion.angleTo(rest) < .09, id);
+        assert.ok(pose.position.distanceTo(last.position) * 240 < .36, id);
+        assert.ok(pose.quaternion.angleTo(last.quaternion) * 240 < 1.8, id);
+        last = pose;
+      }
+    }
+  }
+});
 
 test("the fitted arms keep the clip's hand frames, limit wrist deviation and return smoothly across all kits", async () => {
   const degree = Math.PI / 180;

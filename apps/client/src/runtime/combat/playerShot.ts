@@ -2,7 +2,7 @@ import { WEAPONS } from "./CombatKit";
 import type { EnemyController } from "../enemies/EnemyController";
 import type { EnemyRayHit } from "../enemies/EnemyManager";
 import { createLineOfSightScratch, hasLineOfSight } from "../enemies/enemyLineOfSight";
-import { ENEMY_HEIGHT_M } from "../enemies/enemyDimensions";
+import { RAIDER_CROUCH_DROP_M } from "../enemies/enemyDimensions";
 import type { WorldColliders } from "../sim/collision/WorldColliders";
 import type { GameplayTuning } from "../tuning/gameplayTuning";
 import type { Ak47ShotEvent } from "../weapons/Ak47FireController";
@@ -24,7 +24,7 @@ type DamageEvent = {
 
 function chest(enemy: EnemyController): Point {
   const { x, y, z } = enemy.getPosition();
-  return { x, y: y + ENEMY_HEIGHT_M * .6, z };
+  return { x, y: y + enemy.getHeightM() * .6, z };
 }
 
 /** Resolve all damage before AI movement and the single end-of-frame death pass. */
@@ -68,7 +68,8 @@ export function resolvePlayerShot(
   for (const hit of entries) {
     const enemy = enemies.find(candidate => candidate.id === hit.enemyId);
     if (!enemy || enemy.isDead()) continue;
-    const { damage, isHeadshot } = resolveEnemyHitDamage(hit.hitY, hit.feetY, WEAPONS[shot.weapon ?? "ak47"].damage);
+    const { damage, isHeadshot } = resolveEnemyHitDamage(hit.hitY, hit.feetY, WEAPONS[shot.weapon ?? "ak47"].damage,
+      enemy.getCrouchProgress() * RAIDER_CROUCH_DROP_M);
     const worldPos = { x: hit.hitX, y: hit.hitY, z: hit.hitZ };
     if (!direct) {
       direct = enemy;

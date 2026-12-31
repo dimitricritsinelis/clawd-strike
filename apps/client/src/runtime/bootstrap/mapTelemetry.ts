@@ -131,6 +131,11 @@ export function collectVisibleAnchorIds(
 ): Set<string> {
   const visible = new Set<string>();
   if (!anchors || anchors.length === 0) return visible;
+  // A diagnostic read can run before the first draw in a minimized tab.
+  // Raycasting a posed skeleton with last frame's mesh transform can cache
+  // its bounds in the wrong place and hide it from later Agent observations.
+  sceneRoot.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
   const rendered = new Set(renderedAnchorIds);
   const target = new Vector3();
   const projected = new Vector3();

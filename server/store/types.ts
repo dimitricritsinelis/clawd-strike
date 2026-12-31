@@ -3,6 +3,7 @@ import {
   type SharedChampionScoreRuleset,
   type SharedChampion,
   type SharedChampionRunSummary,
+  type SharedChampionRunFinishResponse,
 } from "../../apps/shared/highScore.js";
 import {
   type GameplayProfileId,
@@ -47,6 +48,8 @@ export type RunTokenRow = {
   issued_at: Date;
   expires_at: Date;
   claimed_at: Date | null;
+  finish_digest?: string | null;
+  finish_receipt?: SharedChampionRunFinishResponse | null;
 };
 
 export type RunRow = {
@@ -67,6 +70,11 @@ export type RunRow = {
   kills: number;
   extra_kills: number | null;
   headshots: number;
+  headshots_per_wave: number[] | null;
+  score_evidence: SharedChampionRunRecord["scoreEvidence"];
+  review_reason: SharedChampionRunRecord["reviewReason"];
+  review_status: SharedChampionRunRecord["reviewStatus"];
+  reviewed_at: Date | null;
   shots_fired: number;
   shots_hit: number;
   buff_usage: unknown;
@@ -142,9 +150,14 @@ export type SharedChampionAuditEvent = {
   userAgentFingerprint?: string | null;
   reason?: string | null;
   payload?: unknown;
+  receipt?: { tokenHash: string; digest: string; response: SharedChampionRunFinishResponse };
 };
 
+export type FinishStore = Pick<SharedChampionStore,
+  "consumeRunToken" | "finalizeValidatedRun" | "getChampion" | "recordAuditEvent">;
+
 export type SharedChampionStore = {
+  withRunFinish<T>(task: (store: FinishStore) => Promise<T>): Promise<T>;
   getChampion: (identity?: GameplayProfileIdentity | null) => Promise<SharedChampion | null>;
   /**
    * Shared (database-backed) sliding-window limiter. `key` is a namespaced
@@ -166,11 +179,13 @@ export type SharedChampionStore = {
   }) => Promise<SharedChampionRunTokenRecord>;
   consumeRunToken: (input: {
     tokenHash: string;
+    digest?: string;
     clientIpFingerprint: string | null;
     userAgentFingerprint: string | null;
   }) => Promise<{
     status: "consumed" | "missing" | "expired" | "used";
     record: SharedChampionRunTokenRecord | null;
+    receipt?: SharedChampionRunFinishResponse;
   }>;
   finalizeValidatedRun: (input: {
     tokenRecord: SharedChampionRunTokenRecord;
@@ -180,6 +195,8 @@ export type SharedChampionStore = {
     clientIpFingerprint: string | null;
     userAgentFingerprint: string | null;
     buildId?: string | null;
+    evidence?: SharedChampionRunRecord["scoreEvidence"];
+    reviewReason?: SharedChampionRunRecord["reviewReason"];
   }) => Promise<{
     updated: boolean;
     champion: SharedChampion | null;

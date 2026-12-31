@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { Client, type ClientConfig } from "pg";
+import { Client } from "pg";
 import * as XLSX from "xlsx";
 
 import {
   normalizePgConnectionString,
   resolvePgConnectionSelection,
-} from "../../../server/highScoreStoreImpl.js";
+  resolveSslConfig,
+} from "../../../server/store/connection.js";
 
 type RelationKind = "BASE TABLE" | "VIEW";
 
@@ -72,6 +73,8 @@ const SHEET_NAME_OVERRIDES: Record<string, string> = {
 const RELATION_ORDER = [
   "shared_champion_scores",
   "champion_submissions_log",
+  "shared_champion_rate_limits",
+  "shared_champion_rejections",
   "shared_champion_run_tokens",
   "shared_champion_run_audit",
   "shared_champion_runs",
@@ -91,23 +94,39 @@ const RELATION_METADATA: Record<string, Omit<RelationDefinition, "relationName" 
   champion_submissions_log: {
     orderByClause: 'ORDER BY "submitted_at" DESC, "id" DESC',
     timestampColumn: "submitted_at",
-    purpose: "Direct-write submission rate-limit log.",
+    purpose: "Legacy shared rate-limit log. New admissions use shared_champion_rate_limits.",
     collectedFields: "Submission id, client IP fingerprint, submission timestamp.",
-    logicalRelationships: "Used only for direct shared champion write throttling. No foreign keys.",
+    logicalRelationships: "The upgrade imports reservations for the active rolling minute. No foreign keys.",
     retentionCleanup: "Rows older than 24 hours are deleted by runtime cleanup queries.",
+  },
+  shared_champion_rate_limits: {
+    orderByClause: 'ORDER BY "updated_at" DESC, "bucket"',
+    timestampColumn: "updated_at",
+    purpose: "Rolling Human admission limits shared by all servers.",
+    collectedFields: "Per-action address fingerprint, bounded array of reservation times, last update.",
+    logicalRelationships: "Start and finish have separate keys. No foreign keys.",
+    retentionCleanup: "Sampled cleanup removes buckets idle for over 24 hours.",
+  },
+  shared_champion_rejections: {
+    orderByClause: 'ORDER BY "day" DESC, "event_type", "reason"',
+    timestampColumn: "day",
+    purpose: "Known-ticket rejections grouped by UTC date, event and reason.",
+    collectedFields: "UTC day, event type, rejection reason and count. No player identifiers.",
+    logicalRelationships: "Aggregate only. Does not include malformed requests or edge denials.",
+    retentionCleanup: "Sampled cleanup removes dates more than 90 days old.",
   },
   shared_champion_run_tokens: {
     orderByClause: 'ORDER BY "issued_at" DESC, "run_id" DESC',
     timestampColumn: "issued_at",
     purpose: "Issued shared champion run tokens and claim state.",
-    collectedFields: "Run id, token hash, player name, control mode, map id, issue/expiry/claim timestamps, created/claim IP fingerprints, created/claim user-agent fingerprints.",
+    collectedFields: "Run id, token hash, player name, control mode, map id, issue/expiry/claim timestamps, created/claim IP fingerprints, created/claim user-agent fingerprints, optional Human finish digest and original response.",
     logicalRelationships: "Run id logically links run-start, run-finish audit events, and final shared_champion_runs rows. No foreign keys are enforced.",
     retentionCleanup: "Rows older than 7 days past expiry are deleted by runtime cleanup queries.",
   },
   shared_champion_run_audit: {
     orderByClause: 'ORDER BY "created_at" DESC, "id" DESC',
     timestampColumn: "created_at",
-    purpose: "Accepted and rejected shared champion run workflow audit trail.",
+    purpose: "Accepted starts, finishes, operator decisions and earlier individual rejections.",
     collectedFields: "Audit id, event type, outcome, optional run id, IP fingerprint, user-agent fingerprint, rejection reason, arbitrary JSON payload, created timestamp.",
     logicalRelationships: "Run id logically links audit rows to shared_champion_run_tokens and shared_champion_runs. Payload content varies by event/outcome. No foreign keys are enforced.",
     retentionCleanup: "Rows older than 30 days are deleted by runtime cleanup queries.",
@@ -116,7 +135,7 @@ const RELATION_METADATA: Record<string, Omit<RelationDefinition, "relationName" 
     orderByClause: 'ORDER BY "created_at" DESC, "run_id" DESC',
     timestampColumn: "created_at",
     purpose: "Validated run history used for admin stats and champion derivation.",
-    collectedFields: "Run id, player name/name key, control mode, map id, ruleset, start/end timing, elapsed time, score, kills, extra kills on multi-kill shots, headshots, shots fired/hit, accuracy, waves cleared/reached, optional buff usage summary, death cause, champion-updated flag, build id, client IP fingerprint, user-agent fingerprint, created timestamp.",
+    collectedFields: "Run id, player name/name key, control mode, map id, ruleset, start/end timing, elapsed time, score, kills, extra kills on multi-kill shots, headshots per wave, shots fired/hit, accuracy, waves cleared/reached, buff usage, death cause, champion update, build, cumulative Human counters and checkpoint, optional damage, attempt, returning and improvement indicators, review reason/status/time, legacy address/device fingerprints, creation time.",
     logicalRelationships: "Finalized run record for a claimed run token. Correlates to shared_champion_scores and audit rows by run attributes and run id, but no foreign keys are enforced.",
     retentionCleanup: "No automated cleanup. Rows remain as durable run history.",
   },
@@ -177,20 +196,6 @@ export function serializeWorkbookCell(value: unknown): string | number | boolean
     return value.toString();
   }
   return JSON.stringify(value);
-}
-
-function resolveSslConfig(connectionString: string): ClientConfig["ssl"] {
-  try {
-    const parsedUrl = new URL(connectionString);
-    const sslMode = parsedUrl.searchParams.get("sslmode")?.trim().toLowerCase();
-    const isLocalHost = parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1";
-    if (sslMode === "disable" || isLocalHost) {
-      return undefined;
-    }
-    return { rejectUnauthorized: true };
-  } catch {
-    return { rejectUnauthorized: true };
-  }
 }
 
 function compareRelations(a: string, b: string): number {
@@ -404,7 +409,7 @@ export async function exportPostgresAudit(options: ExportPostgresAuditOptions): 
 
   try {
     await client.connect();
-    await client.query("BEGIN READ ONLY;");
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;");
 
     const relations = await discoverRelations(client);
     const summaries: RelationSummary[] = [];
@@ -438,9 +443,9 @@ export async function exportPostgresAudit(options: ExportPostgresAuditOptions): 
 
     await client.query("COMMIT;");
     await mkdir(path.dirname(outputPath), { recursive: true });
-    XLSX.writeFile(workbook, outputPath, {
-      compression: true,
-    });
+    await writeFile(outputPath, XLSX.write(workbook, {
+      bookType: "xlsx", type: "buffer", compression: true,
+    }), { mode: 0o600 });
 
     return {
       outputPath,

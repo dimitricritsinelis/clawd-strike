@@ -91,5 +91,7 @@ export function fitExtremities(mesh: SkinnedMesh, clothing: Clothing, regular: b
     const a = source[i]!, b = source[i + 1]!, c = source[i + 2]!;
     if (fitted[a] && fitted[a] === fitted[b] && fitted[b] === fitted[c]) keep.push(a, b, c);
   }
+  // Reserve the full rifle allowance. Removing hidden parts from the
+  // carbine must not silently increase the clothing budget.
   return joinUniform(mesh, keep, clothing, positions, regular ? 3280 : 3800);
 }

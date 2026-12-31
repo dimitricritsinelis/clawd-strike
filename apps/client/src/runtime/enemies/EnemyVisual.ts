@@ -1,17 +1,18 @@
+import { EnemyMuzzle } from "./EnemyMuzzle";
 import { SquadRifle } from "./SquadRifle";
 import { SquadUniform } from "./SquadUniform";
 import { supportSamples } from "./RaiderSupport";
 import { FALL_SETTLED_S } from "./RaiderFall";
 import type { WorldColliders } from "../sim/collision/WorldColliders";
 import { resolveEnemyHitDamage } from "../combat/enemyHitZone";
+import { ENEMY_HEIGHT_M, RAIDER_CROUCH_DROP_M } from "./enemyDimensions";
 import type { SquadId } from "../combat/CombatKit";
 import { RAIDER_MODEL_URL } from "../assetManifests";
 import { registerActorShadow } from "../render/ActorShadows";
 import { loadSceneModel } from "../render/sceneDelivery";
+import { createSharedTextureLoadingManager } from "../render/models/sharedGltfTextures";
 import {
-  AdditiveBlending,
   BackSide,
-  CanvasTexture,
   Vector4,
   CylinderGeometry,
   DetachedBindMode,
@@ -27,8 +28,6 @@ import {
   Scene,
   Sphere,
   SphereGeometry,
-  Sprite,
-  SpriteMaterial,
   Vector3,
   type AnimationClip,
 } from "three";
@@ -68,8 +67,6 @@ const FALLBACK_MUZZLE_Z_OFFSET = 0.38;
 
 const BODY_COLOR = 0x2a2e2a;
 const HEAD_COLOR = 0x3a2e28;
-
-const MUZZLE_FLASH_DURATION_S = 0.085;
 
 // Short pulse on the struck raider, independent of its authored lighting.
 export const HIT_FLASH_DURATION_S = 0.07;
@@ -160,11 +157,12 @@ type EnemyModelTemplate = {
   animations: AnimationClip[];
 };
 
-let enemyModelTemplate: Promise<EnemyModelTemplate> | null = null;
+// A windowless rig must never provide materials to a later visible game.
+const enemyTemplates = new Map<boolean, Promise<EnemyModelTemplate>>();
 
-export async function preloadEnemyVisualAssets(): Promise<Object3D> {
+export async function preloadEnemyVisualAssets(headlessAgent = false): Promise<Object3D> {
   const warmupLoader = new GLTFLoader();
-  return (await loadEnemyModelTemplate(warmupLoader)).template;
+  return (await loadEnemyModelTemplate(warmupLoader, headlessAgent)).template;
 }
 
 export function setEnemyVisualModelStreamingEnabled(enabled: boolean): void {
@@ -260,10 +258,12 @@ export function withRaiderFadeWarmup(scene: Scene, compile: () => Promise<void>)
   }
 }
 
-function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader): Promise<EnemyModelTemplate> {
-  if (enemyModelTemplate) return enemyModelTemplate;
+function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader, headlessAgent: boolean): Promise<EnemyModelTemplate> {
+  const existing = enemyTemplates.get(headlessAgent);
+  if (existing) return existing;
 
-  const promise = loadSceneModel(sharedGltfLoader, RAIDER_MODEL_URL)
+  const loader = headlessAgent ? new GLTFLoader(createSharedTextureLoadingManager(true)) : sharedGltfLoader;
+  const promise = loadSceneModel(loader, RAIDER_MODEL_URL, headlessAgent ? RAIDER_MODEL_URL + ".rig" : undefined)
     .then((gltf) => {
       gltf.scene.updateMatrixWorld(true);
 
@@ -311,29 +311,12 @@ function loadEnemyModelTemplate(sharedGltfLoader: GLTFLoader): Promise<EnemyMode
     })
     .catch((error) => {
       // Allow retry if the first load fails.
-      enemyModelTemplate = null;
+      enemyTemplates.delete(headlessAgent);
       throw error;
     });
 
-  enemyModelTemplate = promise;
+  enemyTemplates.set(headlessAgent, promise);
   return promise;
-}
-
-function createMuzzleFlashTexture(): CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext("2d")!;
-  const g = ctx.createRadialGradient(64, 64, 8, 64, 64, 64);
-  g.addColorStop(0,    "rgba(255,250,214,1)");
-  g.addColorStop(0.22, "rgba(255,214,132,0.98)");
-  g.addColorStop(0.65, "rgba(255,134,50,0.44)");
-  g.addColorStop(1,    "rgba(255,80,10,0)");
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 128, 128);
-  const tex = new CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
 }
 
 export class EnemyVisual {
@@ -356,6 +339,7 @@ export class EnemyVisual {
   private squad: SquadId = "raiders";
   private readonly fallbackMotion = new RaiderMotion();
   private footstep = false;
+  private crouchDropM = 0;
   private disposed = false;
   readonly nameSprite: EnemyNameplate;
   private waist: Object3D;
@@ -387,15 +371,9 @@ export class EnemyVisual {
   private rootFlinchTwist: 1 | -1 = 1;
   private nextFallbackTwist: 1 | -1 = 1;
 
-  // Muzzle flash (sprite-only — no PointLight to avoid per-light reshading cost)
-  private muzzleFlash: Sprite | null = null;
-  private muzzleFlashMat: SpriteMaterial | null = null;
-  private muzzleFlashTex: CanvasTexture | null = null;
-  private muzzleTimerS = 0;
-  private muzzleBaseScale = 1;
-  private muzzleRandState = 0xdeadbeef;
+  private readonly muzzleFlash: EnemyMuzzle;
 
-  constructor(name: string, scene: Scene, sharedGltfLoader: GLTFLoader) {
+  constructor(name: string, scene: Scene, sharedGltfLoader: GLTFLoader, headlessAgent = false) {
     this.root = new Group();
 
     // Body — cylinder (foot at y=0, top at y=BODY_HEIGHT_M)
@@ -431,27 +409,13 @@ export class EnemyVisual {
     this.muzzleAnchor.position.set(FALLBACK_MUZZLE_X_OFFSET, FALLBACK_MUZZLE_Y_OFFSET, FALLBACK_MUZZLE_Z_OFFSET);
     this.root.add(this.muzzleAnchor);
 
-    // Create muzzle flash regardless of model load state.
-    this.muzzleFlashTex = createMuzzleFlashTexture();
-    this.muzzleFlashMat = new SpriteMaterial({
-      map: this.muzzleFlashTex,
-      transparent: true,
-      depthWrite: false,
-      depthTest: false,
-      blending: AdditiveBlending,
-      opacity: 0,
-    });
-    this.muzzleFlash = new Sprite(this.muzzleFlashMat);
-    this.muzzleFlash.visible = false;
-    this.muzzleFlash.renderOrder = 100;
-    this.muzzleFlash.position.set(0, 0, 0);
-    this.muzzleFlash.scale.setScalar(0.15);
+    this.muzzleFlash = new EnemyMuzzle(name);
     this.muzzleAnchor.add(this.muzzleFlash);
 
     // Load enemy GLB once, then clone per enemy instance.
     // This avoids repeated glTF parse/texture setup work per spawn.
     if (enemyVisualModelStreamingEnabled) {
-      loadEnemyModelTemplate(sharedGltfLoader).then((templateData) => {
+      loadEnemyModelTemplate(sharedGltfLoader, headlessAgent).then((templateData) => {
         if (this.disposed) return;
         // Clone skeleton for independent transforms. The hit flash needs its
         // own pulse, so this instance gets material clones; the
@@ -477,7 +441,7 @@ export class EnemyVisual {
         this.setSquad(this.squad);
         this.fallbackMotion.reset();
         this.footstep = false;
-        this.muzzleFlashMat!.depthTest = true;
+        this.muzzleFlash.material.depthTest = true;
         this.muzzleAnchor.position.set(0, 0, 0);
         modelInstance.getObjectByName("MuzzleSocket")!.add(this.muzzleAnchor);
         this.root.add(this.modelRoot);
@@ -502,6 +466,13 @@ export class EnemyVisual {
     this.uniform?.setSquad(id);
     this.squadRifle?.setSquad(id);
     this.animation?.setSquad(id);
+    // Keep the flash just beyond the metal lip. A billboard centred on
+    // the carbine's end face was cut in half by its own depth-tested rim.
+    // Leave the actual muzzle socket and the gameplay ray untouched.
+    if (this.modelRoot) {
+      if (id === "british") this.muzzleFlash.position.set(.021, -.004, 0);
+      else this.muzzleFlash.position.set(.009, -.008, .002);
+    }
   }
 
   update(x: number, y: number, z: number, yaw: number, isAlive: boolean,
@@ -515,8 +486,22 @@ export class EnemyVisual {
     this.yaw = yaw;
     this.root.position.set(x, y, z);
     this.root.rotation.set(0, yaw, 0);
+    const drop = (pose?.crouch ?? 0) * RAIDER_CROUCH_DROP_M;
+    if (!this.animation) {
+      // The temporary capsule needs a real head at the lowered hit zone
+      // even if the rig has not arrived. Keep the stock fallback elsewhere.
+      const physical = pose?.crouch !== undefined;
+      const headY = physical ? ENEMY_HEIGHT_M - HEAD_RADIUS_M - drop : HEAD_Y_OFFSET;
+      const bodyHeight = physical ? headY - HEAD_RADIUS_M : BODY_HEIGHT_M;
+      this.bodyMesh.scale.y = bodyHeight / BODY_HEIGHT_M;
+      this.bodyMesh.position.y = bodyHeight * .5;
+      this.headMesh.position.y = headY;
+      this.muzzleAnchor.position.y = FALLBACK_MUZZLE_Y_OFFSET - drop;
+    }
+    this.crouchDropM = drop;
     if (this.animation) {
       this.animation.update(this.root.position, yaw, dt, grounded, surfaces, viewerDistanceM, pose);
+      this.squadRifle?.reload(pose?.reloadPhase, this.animation.magazineDraw, dt, this.root.position, surfaces);
       this.uniform?.look(dt, !!pose?.engaged, pose?.aimYaw ?? 0);
       this.footstep = this.animation.stepped;
     } else {
@@ -552,7 +537,7 @@ export class EnemyVisual {
     if (!frame) return;
     if (this.animation) {
       const zone = reaction.headshot ? "head" : reaction.hitY === undefined ? "body"
-        : resolveEnemyHitDamage(reaction.hitY, this.root.position.y).zone;
+        : resolveEnemyHitDamage(reaction.hitY, this.root.position.y, undefined, this.crouchDropM).zone;
       this.animation.hit(frame.leanAxisX, frame.leanAxisZ, frame.twistSign, zone);
     } else {
       this.rootFlinchAxis.set(frame.leanAxisX, 0, frame.leanAxisZ).normalize();
@@ -567,6 +552,7 @@ export class EnemyVisual {
   }
 
   reset(): void {
+    this.squadRifle?.reset();
     this.animation?.reset(this.nameSprite.actorName);
     this.uniform?.fit(this.nameSprite.actorName);
     this.nearOpacity = 1;
@@ -586,10 +572,7 @@ export class EnemyVisual {
     this.bodyMat.opacity = 1;
     this.headMat.opacity = 1;
 
-    this.muzzleTimerS = 0;
-    this.muzzleBaseScale = 1;
-    if (this.muzzleFlash) this.muzzleFlash.visible = false;
-    if (this.muzzleFlashMat) this.muzzleFlashMat.opacity = 0;
+    this.muzzleFlash.stop();
   }
 
   setRenderVisible(visible: boolean): void {
@@ -607,9 +590,7 @@ export class EnemyVisual {
     this.deathBaseY = this.root.position.y;
     this.root.visible = this.renderVisible;
     this.nameSprite.visible = false;
-    // Kill any muzzle flash immediately
-    if (this.muzzleFlash) this.muzzleFlash.visible = false;
-    this.muzzleTimerS = 0;
+    this.muzzleFlash.stop();
     this.rootFlinch.reset();
 
     const frame = reaction ? this.resolveReactionFrame(reaction) : null;
@@ -622,6 +603,7 @@ export class EnemyVisual {
     const entrySide = reaction?.hitX === undefined || reaction.hitZ === undefined ? 0
       : (reaction.hitX - this.root.position.x) * Math.cos(this.yaw)
         - (reaction.hitZ - this.root.position.z) * Math.sin(this.yaw);
+    this.squadRifle?.release();
     this.animation?.die(this.deathFallAxis.x, this.deathFallAxis.z, reaction?.headshot ?? false, frame?.twistSign,
       reaction?.hitY === undefined ? 1.2 : reaction.hitY - this.root.position.y, world, entrySide, reaction?.oneTap);
     if (reaction) this.beginHitFlash(reaction);
@@ -653,35 +635,19 @@ export class EnemyVisual {
   }
 
   triggerShotFx(): void {
+    if (this.fadingOut || this.disposed) return;
     this.animation?.shoot();
-    if (!this.muzzleFlash || !this.muzzleFlashMat) return;
-
-    this.muzzleTimerS = MUZZLE_FLASH_DURATION_S;
-    this.muzzleFlash.visible = true;
-    // Slightly larger sprite to compensate for removed PointLight bounce
-    this.muzzleBaseScale = 1.1 + this.nextRand() * 0.4;
-    this.muzzleFlash.scale.setScalar(0.15 * this.muzzleBaseScale);
-    this.muzzleFlashMat.opacity = 1.0;
-    this.muzzleFlashMat.rotation = (this.nextRand() - 0.5) * Math.PI * 0.7;
+    this.muzzleFlash.fire();
   }
 
   updateFx(dt: number): void {
     this.advanceHitFlash(dt);
-    if (this.muzzleTimerS <= 0) {
-      if (this.muzzleFlash) this.muzzleFlash.visible = false;
-      return;
-    }
-    this.muzzleTimerS = Math.max(0, this.muzzleTimerS - dt);
-    const lifeT = this.muzzleTimerS / MUZZLE_FLASH_DURATION_S;
-    if (this.muzzleFlash) {
-      this.muzzleFlash.visible = lifeT > 0;
-      this.muzzleFlashMat!.opacity = lifeT * lifeT;
-      this.muzzleFlash.scale.setScalar(0.15 * this.muzzleBaseScale * (1 + (1 - lifeT) * 0.26));
-    }
+    this.muzzleFlash.advance(dt);
   }
 
   dispose(scene: Scene): void {
     this.disposed = true;
+    this.squadRifle?.dispose();
     this.animation?.dispose();
     this.animation = null;
     this.uniform = null;
@@ -693,16 +659,9 @@ export class EnemyVisual {
       this.root.remove(this.modelRoot);
       this.modelRoot = null;
     }
+    this.muzzleFlash.dispose();
     disposeObjectRoot(this.root);
     this.nameSprite.disposeTextures();
-    if (this.muzzleFlashTex) {
-      this.muzzleFlashTex.dispose();
-      this.muzzleFlashTex = null;
-    }
-    if (this.muzzleFlashMat) {
-      this.muzzleFlashMat.dispose();
-      this.muzzleFlashMat = null;
-    }
     // Per-instance clones only; their textures belong to the shared template.
     for (const material of this.instanceMaterials) material.dispose();
     this.instanceMaterials = [];
@@ -790,7 +749,9 @@ export class EnemyVisual {
       // Once the weapon and limbs settle, only the final fade needs updates.
       if (visible && previous < FALL_SETTLED_S) {
         this.animation.updateFall(this.deathElapsedS);
+        this.squadRifle?.fall(this.deathElapsedS - previous);
         this.uniform?.followHood(this.deathElapsedS - previous);
+        this.uniform?.settleFace(this.deathElapsedS);
       }
       if (visible && this.deathElapsedS > FADE_START_S) {
         const opacity = 1 - MathUtils.smoothstep(this.deathElapsedS, FADE_START_S, RAIDER_LIFETIME_S);
@@ -807,10 +768,5 @@ export class EnemyVisual {
     this.root.position.y = this.deathBaseY - pose.sinkM;
     this.root.visible = pose.visible && this.renderVisible;
     return pose.visible;
-  }
-
-  private nextRand(): number {
-    this.muzzleRandState = (Math.imul(this.muzzleRandState, 1664525) + 1013904223) >>> 0;
-    return this.muzzleRandState / 0x1_0000_0000;
   }
 }

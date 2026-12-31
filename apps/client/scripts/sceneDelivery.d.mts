@@ -11,8 +11,10 @@ export function packScene(
     directFolders: string[];
     banner: string;
     characters: string[];
+    headlessCharacter?: string;
     market?: string;
     mobile?: { folder: string; size: number };
   },
   emit: (url: string, bytes: Buffer) => void,
+  onModelImages?: (model: string, images: string[]) => void,
 ): Promise<Record<string, string>>;

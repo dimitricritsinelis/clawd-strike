@@ -87,6 +87,19 @@ export class RaiderLimb {
       const turn = Math.atan2(this.cross.crossVectors(foot, this.pole).dot(this.ray), foot.dot(this.pole));
       this.pole.copy(foot).applyAxisAngle(this.ray, .26 * Math.tanh(turn / .4));
     }
+    this.fitBoot(target, rotation, clearance);
+  }
+
+  /** Carry the sampled knee plane to a new heel height. Feeding the
+   * solved knee back through bendPlane would apply its turnout twice. */
+  liftHeel(target: Vector3, rotation: Quaternion, clearance: number): void {
+    this.direction.copy(this.ray);
+    this.ray.subVectors(target, this.origin).normalize();
+    this.pole.applyQuaternion(this.rotation.setFromUnitVectors(this.direction, this.ray));
+    this.fitBoot(target, rotation, clearance);
+  }
+
+  private fitBoot(target: Vector3, rotation: Quaternion, clearance: number): void {
     this.solve(target, rotation);
     // As the knee folds the toe must follow the shin. Local +Y runs
     // down the shin and along the sole in the respective bone frames.

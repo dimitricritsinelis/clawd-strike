@@ -13,7 +13,8 @@ test("only normal production menu visits are eligible, with both privacy signals
   ]) {
     assert.equal(canReportPlay(origin, empty, {}), false);
   }
-  for (const browser of [{ globalPrivacyControl: true }, { doNotTrack: "1" }, { webdriver: true }, { userAgent: "Claude/1" }]) {
+  for (const browser of [{ globalPrivacyControl: true }, { doNotTrack: "1" }, { doNotTrack: " Yes " },
+    { doNotTrack: "0, 1" }, { webdriver: true }, { userAgent: "Claude/1" }]) {
     assert.equal(canReportPlay(PLAY_ORIGIN, empty, browser), false);
   }
   for (const query of ["mode=agent", "autostart=human", "qa=1", "qaProfile=a", "shot=a", "perf=1", "debug=1", "gfx=high"]) {
@@ -68,5 +69,35 @@ test("failures use fixed categories and never send driver or error details", t =
   }
   assert.deepEqual(post.mock.calls.map(call => call.arguments[1]?.body), [
     '["failed","webgl"]', '["failed","first-draw"]', '["failed","timeout"]', '["failed","startup"]',
+  ]);
+});
+
+test("a fatal game loop stop shares the single failure allowance with graphics and launch errors", t => {
+  const post = t.mock.method(globalThis, "fetch", async () => new Response());
+  const page = new PlayPerformance("desktop");
+  page.loopStopped();
+  page.loopStopped();
+  page.failure(new LaunchError(GRAPHICS_LOST, "Private"));
+  assert.deepEqual(post.mock.calls.map(c => c.arguments[1]?.body), ['["failed","loop-stopped","desktop"]']);
+});
+
+test("mobile and desktop report bounded tail latency and stalls once with no hidden intervals", t => {
+  const post = t.mock.method(globalThis, "fetch", async () => new Response());
+  const page = new PlayPerformance("mobile");
+  page.prepared(3600);
+  page.revealed(1400);
+  for (let i = 0; i <= 200; i++) page.frame(i * 20);
+  page.frame(null);
+  page.frame(27000);
+  for (let i = 1; i <= 10; i++) page.frame(27000 + i * 100, 0.9);
+  page.flush();
+  page.failure(new LaunchError(GRAPHICS_LOST));
+  const early = new PlayPerformance("desktop");
+  early.revealed(10);
+  early.flush();
+  assert.deepEqual(post.mock.calls.map(c => c.arguments[1]?.body), [
+    '["ready","3-5s","1-3s","30-44","mobile","18-25","51-100","6+","below1x"]',
+    '["failed","context-lost","mobile"]',
+    '["ready","<1s","<1s","short","desktop","short","short","short","unknown"]',
   ]);
 });

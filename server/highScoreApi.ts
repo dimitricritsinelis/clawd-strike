@@ -9,7 +9,7 @@ import type { SharedChampionStore } from "./highScoreStoreImpl.js";
 
 const MAX_POST_BODY_BYTES = 1024;
 
-function parseChampionReadIdentity(request: Request): {
+export function parseChampionReadIdentity(request: Request): {
   valid: boolean;
   identity: GameplayProfileIdentity | null;
 } {

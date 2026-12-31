@@ -4,13 +4,18 @@ import {
 } from "three";
 
 // An indexed Raider shares vertices between faces. Use Three's own posed
-// positions at full precision, once per vertex per ray, even between draws.
+// positions at full precision, once per vertex per synchronous observation.
+// Neither hits nor visibility survive between rays. A new observation always
+// samples the current pose, even when the spectator has stopped drawing.
 class PerceptionSkin extends SkinnedMesh {
-  private positions = new Float64Array();
-  private sampled = new Uint8Array();
+  private readonly poses = new WeakMap<SkinnedMesh, Pose>();
+  private currentPose: Pose | undefined;
+  private observation = 0;
   private source!: SkinnedMesh;
 
-  sample(source: SkinnedMesh, raycaster: Raycaster, hits: Intersection[]) {
+  sample(source: SkinnedMesh, raycaster: Raycaster, hits: Intersection[], observation: number) {
+    this.observation = observation;
+    this.currentPose = undefined;
     this.source = source;
     this.geometry = source.geometry;
     this.material = source.material;
@@ -19,21 +24,34 @@ class PerceptionSkin extends SkinnedMesh {
     if (!source.boundingSphere) source.computeBoundingSphere();
     this.boundingSphere = source.boundingSphere;
     this.boundingBox = source.boundingBox;
-    const count = this.geometry.getAttribute("position").count;
-    if (this.sampled.length < count) {
-      this.positions = new Float64Array(count * 3);
-      this.sampled = new Uint8Array(count);
-    } else this.sampled.fill(0);
     this.raycast(raycaster, hits);
   }
 
+  private samplePose(): Pose {
+    // Most actors miss the bounding sphere check. Allocate scratch only for
+    // the meshes whose triangles Three actually visits.
+    const count = this.geometry.getAttribute("position").count;
+    let pose = this.poses.get(this.source);
+    if (!pose || pose.sampled.length < count) {
+      pose = { positions: new Float64Array(count * 3), sampled: new Uint8Array(count), observation: this.observation };
+      this.poses.set(this.source, pose);
+    } else if (pose.observation !== this.observation) {
+      pose.sampled.fill(0);
+      pose.observation = this.observation;
+    }
+    return pose;
+  }
+
   override getVertexPosition(index: number, target: Vector3) {
-    if (this.sampled[index]) return target.fromArray(this.positions, index * 3);
-    this.source.getVertexPosition(index, target).toArray(this.positions, index * 3);
-    this.sampled[index] = 1;
+    const pose = this.currentPose ??= this.samplePose();
+    if (pose.sampled[index]) return target.fromArray(pose.positions, index * 3);
+    this.source.getVertexPosition(index, target).toArray(pose.positions, index * 3);
+    pose.sampled[index] = 1;
     return target;
   }
 }
+
+type Pose = { observation: number; positions: Float64Array; sampled: Uint8Array };
 
 // Merged scenery has huge bounds. Consecutive triangles typically belong to
 // the same detail. Cache only their local boxes, never visibility or hits.
@@ -71,16 +89,22 @@ function runBounds(geometry: BufferGeometry, position: BufferAttribute) {
 export class PerceptionRaycaster extends Raycaster {
   private readonly subset = new Mesh();
   private readonly skin = new PerceptionSkin();
+  private observation = 0;
+
+  /** Share exact vertex samples only across the rays of this observation. */
+  beginObservation(): number {
+    return ++this.observation;
+  }
 
   // Keep native sides, draw ranges, equal-depth ordering and custom raycasts.
   // Scratch meshes are never added to the scene or returned to the caller.
-  perceptionHits(meshes: Mesh[]) {
+  perceptionHits(meshes: Mesh[], observation = this.beginObservation()) {
     const hits: Intersection[] = [];
     for (const mesh of meshes) {
       if (!mesh.layers.test(this.layers)) continue;
       const first = hits.length;
       if (mesh instanceof SkinnedMesh && mesh.raycast === SkinnedMesh.prototype.raycast && mesh.geometry.index) {
-        this.skin.sample(mesh, this, hits);
+        this.skin.sample(mesh, this, hits, observation);
       } else if (!this.castRuns(mesh, hits)) {
         mesh.raycast(this, hits);
         continue;

@@ -1,9 +1,11 @@
 /** Top-center elapsed wave time. Preserve the 30s and 90s urgency cues. */
 export class TimerHud {
   readonly root: HTMLDivElement;
+  private readonly overtimeLabel = document.createElement("span");
   private elapsedS = 0;
   private running = false;
   private lastDisplaySecs = -1;
+  private overtime = 0;
   private pulsePhase = 0;
 
   constructor(mountEl: HTMLElement) {
@@ -25,6 +27,7 @@ export class TimerHud {
 
   /** Reset elapsed time to zero (call at start of new wave). */
   reset(): void {
+    this.overtime = 0;
     this.elapsedS = 0;
     this.lastDisplaySecs = -1;
     this.root.textContent = "00:00";
@@ -34,11 +37,16 @@ export class TimerHud {
   }
 
   /** The official active-combat clock is also the spectator countdown. */
-  countdown(remainingS: number): void {
-    const seconds = Math.ceil(remainingS);
-    if (this.lastDisplaySecs === seconds) return;
+  countdown(remainingS: number, overtime = 0): void {
+    const seconds = Math.ceil(Math.max(0, remainingS));
+    if (this.lastDisplaySecs === seconds && this.overtime === overtime) return;
+    this.overtime = overtime;
     this.lastDisplaySecs = seconds;
     this.root.textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+    if (overtime) {
+      this.overtimeLabel.textContent = `OT ${overtime} `;
+      this.root.prepend(this.overtimeLabel);
+    }
     this.root.style.color = seconds <= 10 ? "#ff6459" : seconds <= 30 ? "#ffcd73" : "";
   }
 

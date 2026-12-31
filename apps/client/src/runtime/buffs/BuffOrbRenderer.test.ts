@@ -95,6 +95,24 @@ test("growth, pickup and reuse preserve the right color without adding draw call
   assert.equal(scene.children.length, 0);
 });
 
+test("a charged cache uses a distinct pattern and restores ordinary One Tap on slot reuse", () => {
+  const scene = new Scene();
+  const renderer = new BuffOrbRenderer(scene, 1);
+  const charged = new BuffOrb({ x: 0, y: 0, z: 0 }, BUFF_DEFINITIONS.one_tap, 8, false, true);
+  const ordinary = new BuffOrb({ x: 0, y: 0, z: 0 }, BUFF_DEFINITIONS.one_tap);
+  const storm = scene.getObjectByName("buff-orb-storm");
+  assert.ok(storm instanceof Mesh && storm.geometry instanceof InstancedBufferGeometry);
+  const pattern = storm.geometry.getAttribute("iDeep");
+  renderer.spawn(charged);
+  assert.equal(pattern.getW(charged.renderSlot), BUFF_TYPES.length);
+  renderer.remove(charged);
+  renderer.spawn(ordinary);
+  assert.equal(pattern.getW(ordinary.renderSlot), BUFF_TYPES.indexOf("one_tap"));
+  assert.equal(renderer.getCapacity(), 1);
+  assert.equal(scene.children.length, 4);
+  renderer.dispose();
+});
+
 test("warmup compiles all layers, then pause freezes pickup trails and retry clears them", () => {
   const scene = new Scene();
   const renderer = new BuffOrbRenderer(scene);

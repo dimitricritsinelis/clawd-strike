@@ -11,6 +11,7 @@ import {
   Object3D,
   PlaneGeometry,
   RepeatWrapping,
+  RGFormat,
   SRGBColorSpace,
   SphereGeometry,
   Texture,
@@ -256,10 +257,10 @@ let crownCoreGeometryCache: SphereGeometry | null = null;
 
 function loadTexture(
   url: string,
-  colorSpace: Texture["colorSpace"],
+  role: keyof PalmTextureSet,
   repeat: Vector2 | null,
 ): Texture {
-  const cacheKey = `${url}|${colorSpace}|${repeat ? "repeat" : "clamp"}`;
+  const cacheKey = `${url}|${role}|${repeat ? "repeat" : "clamp"}`;
   const cached = textureCache.get(cacheKey);
   if (cached) {
     // The planter body and rim sample the same stone with different tiling.
@@ -275,7 +276,9 @@ function loadTexture(
   // Unit tests exercise the complete batching contract without a DOM image loader.
   const texture = typeof document === "undefined" ? new Texture() : loadPropMap(textureLoader, url);
   texture.name = url;
-  texture.colorSpace = colorSpace;
+  texture.colorSpace = role === "albedo" ? SRGBColorSpace : NoColorSpace;
+  // Every palm finish is nonmetallic, including both planter samplers.
+  if (role === "arm") texture.format = RGFormat;
   if (repeat) {
     texture.wrapS = RepeatWrapping;
     texture.wrapT = RepeatWrapping;
@@ -309,11 +312,11 @@ function getTrunkMaterial(quality: PalmTextureQuality): MeshStandardMaterial {
   const repeat = new Vector2(1.35, 5.8);
   const material = new MeshStandardMaterial({
     color: 0xffffff,
-    map: loadTexture(textures.albedo, SRGBColorSpace, repeat),
-    normalMap: loadTexture(textures.normal, NoColorSpace, repeat),
+    map: loadTexture(textures.albedo, "albedo", repeat),
+    normalMap: loadTexture(textures.normal, "normal", repeat),
     normalScale: new Vector2(0.54, 0.54),
-    roughnessMap: loadTexture(textures.arm, NoColorSpace, repeat),
-    metalnessMap: loadTexture(textures.arm, NoColorSpace, repeat),
+    roughnessMap: loadTexture(textures.arm, "arm", repeat),
+    metalnessMap: loadTexture(textures.arm, "arm", repeat),
     roughness: 0.92,
     metalness: 0,
     emissive: 0x2b1b10,
@@ -332,11 +335,11 @@ function getFrondMaterial(quality: PalmTextureQuality): MeshStandardMaterial {
   const textures = PROJECT_FROND_TEXTURES[quality];
   const material = new MeshStandardMaterial({
     color: 0xffffff,
-    map: loadTexture(textures.albedo, SRGBColorSpace, null),
-    normalMap: loadTexture(textures.normal, NoColorSpace, null),
+    map: loadTexture(textures.albedo, "albedo", null),
+    normalMap: loadTexture(textures.normal, "normal", null),
     normalScale: new Vector2(0.38, 0.38),
-    roughnessMap: loadTexture(textures.arm, NoColorSpace, null),
-    metalnessMap: loadTexture(textures.arm, NoColorSpace, null),
+    roughnessMap: loadTexture(textures.arm, "arm", null),
+    metalnessMap: loadTexture(textures.arm, "arm", null),
     roughness: 0.9,
     metalness: 0,
     emissive: 0x10260d,
@@ -360,11 +363,11 @@ function getPlanterBodyMaterial(quality: PalmTextureQuality): MeshStandardMateri
   const repeat = new Vector2(2.2, 1.35);
   const material = new MeshStandardMaterial({
     color: 0xc6a87c,
-    map: loadTexture(textures.albedo, SRGBColorSpace, repeat),
-    normalMap: loadTexture(textures.normal, NoColorSpace, repeat),
+    map: loadTexture(textures.albedo, "albedo", repeat),
+    normalMap: loadTexture(textures.normal, "normal", repeat),
     normalScale: new Vector2(0.34, 0.34),
-    roughnessMap: loadTexture(textures.arm, NoColorSpace, repeat),
-    metalnessMap: loadTexture(textures.arm, NoColorSpace, repeat),
+    roughnessMap: loadTexture(textures.arm, "arm", repeat),
+    metalnessMap: loadTexture(textures.arm, "arm", repeat),
     roughness: 0.92,
     metalness: 0,
   });
@@ -382,11 +385,11 @@ function getPlanterCopingMaterial(quality: PalmTextureQuality): MeshStandardMate
   const repeat = new Vector2(2.8, 0.7);
   const material = new MeshStandardMaterial({
     color: 0xe0c695,
-    map: loadTexture(textures.albedo, SRGBColorSpace, repeat),
-    normalMap: loadTexture(textures.normal, NoColorSpace, repeat),
+    map: loadTexture(textures.albedo, "albedo", repeat),
+    normalMap: loadTexture(textures.normal, "normal", repeat),
     normalScale: new Vector2(0.3, 0.3),
-    roughnessMap: loadTexture(textures.arm, NoColorSpace, repeat),
-    metalnessMap: loadTexture(textures.arm, NoColorSpace, repeat),
+    roughnessMap: loadTexture(textures.arm, "arm", repeat),
+    metalnessMap: loadTexture(textures.arm, "arm", repeat),
     roughness: 0.88,
     metalness: 0,
   });

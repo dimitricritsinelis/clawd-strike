@@ -10,6 +10,7 @@ export default defineConfig({
   // The build fingerprints the imported lobby loops. In development Vite
   // serves the same generated files directly at their public root.
   define: {
+    __DEMO_R2__: process.env.DEMO_R2 === "1",
     __AGENT_SDK_HASH__: JSON.stringify(createHash("sha256")
       .update(readFileSync(new URL("./public/agent.mjs", import.meta.url))).digest("hex")),
   },

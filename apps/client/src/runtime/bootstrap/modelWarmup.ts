@@ -1,8 +1,7 @@
-import type { Object3D } from "three";
 import { FACADE_MANIFEST_URL, PROP_MANIFEST_URL } from "../assetManifests";
 import type { RuntimeMapAssets } from "../map/spec/types";
 import { compiledPrefabModelIds, plannedPropModelIds } from "../qa/assetReadiness";
-import { PropModelLibrary } from "../render/models/PropModelLibrary";
+import { PropModelLibrary, type PropModelLoadOptions } from "../render/models/PropModelLibrary";
 import type { RuntimeSpawnId } from "../utils/UrlParams";
 
 export function facadeModelIds({ blockout }: RuntimeMapAssets): Set<string> {
@@ -47,13 +46,15 @@ function spawnPriorities({ blockout }: RuntimeMapAssets, spawn: RuntimeSpawnId):
 /** Begin both libraries when the map arrives. A failed speculative pack is
  * retried by the normal launch path. Never reuse libraries after teardown. */
 export function warmModelLibraries(
-  map: RuntimeMapAssets, spawn: RuntimeSpawnId, mobile: boolean, onModel?: (model: Object3D) => void,
+  map: RuntimeMapAssets, spawn: RuntimeSpawnId, mobile: boolean,
+  { onModel, facadeNormals, headlessAgent = false }: Pick<PropModelLoadOptions, "onModel" | "facadeNormals" | "headlessAgent"> = {},
 ) {
   const abort = new AbortController();
   const propIds = new Set(plannedPropModelIds(map, !mobile));
   const ids = facadeModelIds(map);
   const shared = {
     priority: spawnPriorities(map, spawn),
+    headlessAgent,
     ...(onModel ? { onModel } : {}),
     signal: abort.signal,
   };
@@ -63,6 +64,7 @@ export function warmModelLibraries(
   const facades = ids.size
     ? PropModelLibrary.load(FACADE_MANIFEST_URL, {
       ...shared, modelIds: ids, concurrency: mobile ? 2 : 4,
+      ...(!mobile && facadeNormals ? { facadeNormals } : {}),
     }).catch(() => null)
     : Promise.resolve(null);
 

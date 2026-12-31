@@ -6,26 +6,47 @@ import { describeKit, ORIGINAL_KIT } from "../runtime/combat/CombatKit";
 import type { PublicAgentObserveState } from "../runtime/bootstrap/runtimeState";
 import { AgentClock } from "../runtime/bootstrap/AgentClock";
 import { AgentController, SearchTurns } from "./controller";
+import type { ScreenPerception } from "./sight";
 
-function sight(): PublicAgentObserveState {
+function sight(): Omit<PublicAgentObserveState, "perception"> & { perception: ScreenPerception } {
   return {
     apiVersion: 1, contract: "public-agent-v1", mode: "runtime", profile: AGENT_PROFILE, kit: describeKit(ORIGINAL_KIT),
     gameplay: { alive: true, gameOverVisible: false }, runtimeReady: true, health: 100,
     ammo: { mag: 30, reserve: 120, reloading: false },
     score: { current: 0, best: 0, lastRun: null, scope: "browser-session" },
     lastRunSummary: null, sharedChampion: null,
-    perception: { visibleTargets: [], visibleOrbs: [], movementBlocked: false },
+    perception: { screen: { width: 113, height: 63, verticalFovDeg: 75 }, visibleTargets: [], visibleOrbs: [], movementBlocked: false },
   };
 }
 
 const noop = () => {};
+test("local diagnostics exclude hidden frames and count a missed decision only once", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  let resolve!: () => void;
+  const c = new AgentController({}, () => new Promise(r => { resolve = () => r({ fire: true }); }));
+  const view = new PerspectiveCamera();
+  for (const at of [0, 16, 33, 100]) c.present(view, noop, 0, at);
+  c.breakPresentation(true);
+  for (const at of [10_000, 10_016]) c.present(view, noop, 0, at);
+  assert.equal(c.ready(() => { now += 3; return sight(); }, noop, noop), false);
+  now += 43;
+  assert.equal(c.ready(sight, noop, noop), true);
+  resolve();
+  await Promise.resolve();
+  assert.equal(c.applied, 0);
+  assert.deepEqual(c.performanceSummary(), {
+    observationP95Ms: 3, decisionP95Ms: 43, decisionTimeouts: 1,
+    frameIntervals: 4, frameStalls: 1, frameP95Ms: 67, frameP99Ms: 67, graphicsLosses: 1,
+  });
+});
 test("full-speed flicks, follow-up shots and movement survive the ranked turn limits", async t => {
   t.mock.method(performance, "now", () => 0);
   for (const sign of [1, -1]) {
     const requests = [180, 60, 180, 180, 180, ...Array<number>(12).fill(0), -180].map(v => v * sign);
     const limits: number[][] = [];
     const visible = sight();
-    visible.perception.visibleTargets.push({ id: "raider", yawOffsetDeg: 20, pitchOffsetDeg: 0 });
+    visible.perception.visibleTargets.push({ id: "raider", x: 72, y: 31 });
     const controller = new AgentController({}, async (_obs, _baseline, timing) => {
       limits.push([timing.minYawDelta, timing.maxYawDelta]);
       return { lookYawDelta: requests[timing.tick]!, lookPitchDelta: 7, moveX: -.6, moveZ: 1, fire: true };
@@ -62,7 +83,7 @@ test("only a stuck, identical search yields to the pilot, never a new command or
   for (const kind of ["enemy", "orb", "new"]) {
     assert.deepEqual([command(180), command(65), command(5)], [180, 65, 5]);
     for (let i = 0; i < 12; i++) assert.equal(command(65), 0);
-    const point = { yawOffsetDeg: 20, pitchOffsetDeg: 0 };
+    const point = { x: 72, y: 31 };
     if (kind === "enemy") assert.equal(command(65, { ...empty, visibleTargets: [{ ...point, id: "1" }] }), 65);
     if (kind === "orb") assert.equal(command(65, { ...empty, visibleOrbs: [point] }), 65);
     if (kind === "new") assert.equal(command(30), 30);
@@ -98,7 +119,7 @@ test("the spectator sees intermediate turns while every shot and control still u
     const rad = Math.PI / 180;
     assert.equal(controller.ready(sight, noop, noop), false);
     await Promise.resolve();
-    const eased = [.05, .20, .40, .60, .80];
+    const eased = [.04, .12, .24, .40, .60];
     for (let i = 1; i <= AGENT_TICKS; i++) {
       assert.equal(controller.ready(sight, action => {
         camera.rotation.set(action.lookPitchDelta! * rad, -action.lookYawDelta! * rad, 0);
@@ -116,6 +137,27 @@ test("the spectator sees intermediate turns while every shot and control still u
     assert.equal(unpackControl(controller.tape[0]!).fire, fire);
     assert.equal(controller.changed, 1);
   }
+});
+
+test("opposing small corrections ease out before changing direction and never alter the actual aim", async t => {
+  t.mock.method(performance, "now", () => 0);
+  const c = new AgentController({}, async (_o, _base, time) => ({ lookYawDelta: [5, -5, 0][time.tick] ?? 0 }));
+  const camera = new PerspectiveCamera();
+  const path: number[] = [];
+  for (let i = 0; i < 15; i++) {
+    if (!(i % 5)) {
+      assert.equal(c.ready(sight, noop, noop), false);
+      await Promise.resolve();
+    }
+    assert.equal(c.ready(sight, a => { camera.rotation.y -= a.lookYawDelta! * Math.PI / 180; }, noop), true);
+    const before = camera.rotation.y;
+    c.present(camera, () => path.push(-camera.rotation.y * 180 / Math.PI));
+    assert.equal(camera.rotation.y, before);
+  }
+  assert.deepEqual(c.tape.map(t => unpackControl(t).lookYawDelta), [5, -5, 0]);
+  assert.ok(Math.max(...path) <= 3.81 && Math.max(...path) > 3.7);
+  assert.ok(path.every(v => v >= -1e-8));
+  assert.equal(Math.abs(path.at(-1)!), 0);
 });
 
 test("a held trigger still pans between bullets, with constant speed across decisions and no overshoot", async t => {
@@ -179,7 +221,9 @@ test("a visible wide shot approaches during its decision window and commits once
   await Promise.resolve();
   for (now of [100, 114, 128, 141]) {
     assert.equal(c.ready(sight, apply, noop, 100), false);
-    c.present(camera, () => assert.ok(Math.abs(camera.rotation.y + (now - 100) * Math.PI / 126) < 1e-8));
+    const fraction = (now - 100) / 42;
+    const eased = fraction ** 2 * (3 - 2 * fraction);
+    c.present(camera, () => assert.ok(Math.abs(camera.rotation.y + eased * Math.PI / 3) < 1e-8));
     assert.equal(camera.rotation.y, 0);
     assert.equal(c.tape.length, 0);
     assert.equal(c.metrics.decisions, 0);
@@ -240,4 +284,61 @@ test("late replies are discarded and the next decision can still control the sam
   assert.equal(controller.ready(sight, noop, noop), true);
   assert.equal(unpackControl(controller.tape[1]!).crouch, true);
   assert.equal(controller.changed, 1);
+});
+
+test("the controller cannot inherit a shot, aim correction or trigger from the demo or an earlier reply", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const obs = sight();
+  const primary = { id: "new", x: 56, y: 31 };
+  obs.perception.visibleTargets = [primary];
+  const seen: object[] = [];
+  const custom = new AgentController({}, async (_input, base, { tick }) => {
+    seen.push({ ...base });
+    assert.equal(base.fire, false);
+    base.fire = true;
+    base.lookYawDelta = 112;
+    if (tick === 0) return { fire: true, lookYawDelta: 25 };
+    if (tick === 2) throw Error("Disconnected");
+    if (tick === 3) {
+      now += 52;
+      return { fire: true, lookYawDelta: 40 };
+    }
+    if (tick === 4) return { moveZ: .65 };
+    return null;
+  });
+  for (let i = 0; i < 5; i++) {
+    obs.perception.visibleTargets = [{ ...primary, id: "enemy" + i, x: i % 2 ? 11 : 90 }];
+    assert.equal(custom.ready(() => obs, noop, noop), false);
+    await Promise.resolve();
+    for (let f = 0; f < AGENT_TICKS; f++) assert.equal(custom.ready(() => obs, noop, noop), true);
+  }
+  const actions = custom.tape.map(unpackControl);
+  assert.deepEqual(actions.map(a => a.fire), [true, false, false, false, false]);
+  assert.deepEqual(actions.map(a => a.lookYawDelta), [25, 0, 0, 0, 0]);
+  assert.equal(actions[4]!.moveZ, .65);
+  assert.equal(seen.length, 5);
+  assert.ok(seen.every(value => JSON.stringify(value) === JSON.stringify(seen[0])));
+  assert.equal(custom.samples.length, 1);
+  assert.equal(custom.samples[0]?.action?.fire, true);
+  assert.equal("contacts" in custom, false);
+  assert.ok(!JSON.stringify(custom.samples).includes("visibleTargets"));
+});
+
+test("the demo plays immediately without publishing actions or contact-triggered samples", () => {
+  const demo = new AgentController({});
+  for (let i = 0; i < 36; i++) {
+    const obs = sight();
+    obs.perception.visibleTargets = [{ id: "enemy-" + (i >> 1), x: 56, y: 31 }];
+    for (let n = 0; n < AGENT_TICKS; n++) assert.equal(demo.ready(() => obs, noop, noop), true);
+  }
+  assert.ok(demo.tape.some(t => !!(t[4] & 1)));
+  assert.deepEqual(demo.samples.map(s => s.tick), [0, 6, 12, 18, 24, 30]);
+  assert.equal(demo.samples.length, 6);
+  assert.equal("contacts" in demo, false);
+  for (const sample of demo.samples) {
+    assert.ok(!("action" in sample));
+    assert.ok(!("screen" in sample.observation.perception));
+    assert.ok(!("visibleTargets" in sample.observation.perception));
+  }
 });

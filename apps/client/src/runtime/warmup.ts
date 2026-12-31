@@ -60,10 +60,11 @@ type ModelTextures = ReturnType<typeof prepareModelTextures> | null;
 
 /** Hand off the map immediately. Each consumer waits for just its dependencies. */
 export async function warmupRuntimeAssets(
-  { requested = false, signal = new AbortController().signal, modelTextures = null }: {
+  { requested = false, signal = new AbortController().signal, modelTextures = null, headlessAgent = false }: {
     requested?: boolean;
     signal?: AbortSignal;
     modelTextures?: ModelTextures;
+    headlessAgent?: boolean;
   } = {},
 ): Promise<RuntimeWarmupAssets> {
   signal.throwIfAborted();
@@ -102,7 +103,7 @@ export async function warmupRuntimeAssets(
   const mapLoad = loadMap(parsed.mapId).catch(() => null);
   const lobbyImages = allowLobbyImagesToFinish();
   if (parsed.floorMode === "pbr" && !mobile) {
-    result.floorMaterials = Promise.all([FloorMaterialLibrary.load(FLOOR_MANIFEST_URL), mapLoad, lobbyImages])
+    result.floorMaterials = Promise.all([FloorMaterialLibrary.load(FLOOR_MANIFEST_URL, { headlessAgent }), mapLoad, lobbyImages])
       .then(async ([materials, map]) => {
         if (stopped() || !map) return null;
         await materials.preloadAllTextures(parsed.floorQuality, {
@@ -114,7 +115,7 @@ export async function warmupRuntimeAssets(
   }
 
   if (parsed.wallMode === "pbr" && !mobile) {
-    result.wallMaterials = Promise.all([WallMaterialLibrary.load(WALL_MANIFEST_URL), mapLoad, lobbyImages])
+    result.wallMaterials = Promise.all([WallMaterialLibrary.load(WALL_MANIFEST_URL, { headlessAgent }), mapLoad, lobbyImages])
       .then(async ([materials, map]) => {
         if (stopped() || !map) return null;
         const wallQuality = parsed.floorQuality === "1k" ? "1k" : "2k";
@@ -123,7 +124,7 @@ export async function warmupRuntimeAssets(
           stopDistricts = prepareDistricts(materials, signal, () =>
             new Worker(new URL("./map/atmosphere/districtGeometryWorker.ts", import.meta.url), { type: "module" }));
         }
-        if (bazaar && STREET_ATMOSPHERE.palms.length) {
+        if (!headlessAgent && bazaar && STREET_ATMOSPHERE.palms.length) {
           preloadPalmMaterials(wallQuality);
           preloadPropMaps(QA_RENDERER_DIRECT_TEXTURE_URLS);
         }
@@ -137,7 +138,7 @@ export async function warmupRuntimeAssets(
       }).catch(error => failed("wall textures", error));
   }
 
-  if (parsed.vm) {
+  if (parsed.vm && !headlessAgent) {
     result.viewModel = (async () => {
       try {
         viewModel = createAk47ViewModel();
@@ -153,7 +154,7 @@ export async function warmupRuntimeAssets(
     })();
   }
 
-  result.enemyVisualsReady = preloadEnemyVisualAssets().then(template => {
+  result.enemyVisualsReady = preloadEnemyVisualAssets(headlessAgent).then(template => {
     if (stopped()) return false;
     modelTextures?.enqueue(template);
     return true;
@@ -170,7 +171,12 @@ export async function warmupRuntimeAssets(
     result.mapAssets = await waitForStartup(mapLoad, signal);
     signal.throwIfAborted();
     if (result.mapAssets) {
-      result.models = warmModelLibraries(result.mapAssets, parsed.spawn, mobile, modelTextures?.enqueue);
+      result.models = warmModelLibraries(result.mapAssets, parsed.spawn, mobile, {
+        headlessAgent,
+        ...(modelTextures ? { onModel: modelTextures.enqueue } : {}),
+        ...(!headlessAgent && parsed.floorQuality !== "1k" && result.wallMaterials
+          ? { facadeNormals: result.wallMaterials } : {}),
+      });
     }
     return result;
   } catch (error) {

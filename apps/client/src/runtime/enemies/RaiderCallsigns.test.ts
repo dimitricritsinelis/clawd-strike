@@ -1,7 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Scene } from "three";
 import { getWaveEnemyCount } from "../../../../shared/highScore";
+import { DESKTOP_AGENT_GAMEPLAY_TUNING } from "../tuning/gameplayTuning";
+import { EnemyManager } from "./EnemyManager";
 import { CALLSIGNS, RaiderCallsigns } from "./RaiderCallsigns";
+
+test("a managed course reproduces all initial and reserve appearances across retries and fresh games", () => {
+  const scene = new Scene();
+  const manager = () => new EnemyManager(scene, DESKTOP_AGENT_GAMEPLAY_TUNING, true);
+  const names = (game: EnemyManager, seed: number) => {
+    game.setAgentSeed(seed);
+    const roster = game["callsigns"];
+    const result = [...roster.nextWave(10)];
+    for (let i = 0; i < 240; i++) result.push(roster.nextReserve(result.slice(-10)));
+    return result;
+  };
+  const pooled = manager();
+  const baseline = names(pooled, 738);
+  assert.deepEqual(names(pooled, 738), baseline);
+  assert.deepEqual(names(manager(), 738), baseline);
+  assert.notDeepEqual(names(pooled, 739), baseline);
+  assert.deepEqual(names(pooled, 738), baseline);
+});
 
 test("each 12-wave cycle uses all 120 callsigns once, including across reshuffles", () => {
   assert.equal(CALLSIGNS.length, 120);

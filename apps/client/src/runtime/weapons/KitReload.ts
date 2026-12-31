@@ -12,6 +12,42 @@ function ramp(s: number, a: number, b: number, start: number, end: number) {
   return start + (end - start) * phase(s, a, b);
 }
 
+function pulse(s: number, start: number, peak: number, end: number) {
+  return ease(s, start, peak) - ease(s, peak, end);
+}
+
+/**
+ * The empty hand shifts the load onto the firing shoulder, then the
+ * returning hand takes the weight back. Move the whole fitted chain so
+ * neither grip slides. Sample the actual clip, including reverse playback.
+ */
+export function loadShoulder(root: Object3D, id: WeaponId, s: number, empty: boolean, aspect: number): void {
+  const m = WEAPONS[id].reload;
+  const rock = id === "ak47";
+  const mass = rock ? 1 : id === "m4" ? .84 : .63;
+  const brace = pulse(s, 0, m.release * .46, m.release);
+  // Clear the long, rocking magazine before meeting the fresh one.
+  // Both straight magazines continue to load the shoulder until entry.
+  const draw = pulse(s, m.release - .07, m.drop + .025, rock ? m.newMagazineInView : m.hook);
+  const reach = pulse(s, m.drop, m.newMagazineInView + .045, m.latch);
+  const catchLoad = pulse(s, m.hook, m.latch + .025, m.latch + .16);
+  const close = empty && id === "m4" ? pulse(s, m.readyEmpty - .035, m.readyEmpty + .022, m.readyEmpty + .13) : 0;
+  const home = pulse(s, m.latch + .085, m.handOnHandguard, m.end);
+  const settle = pulse(s, m.handOnHandguard - .04, m.end - .084, m.end);
+  // Tuck the longer receiver in as the magazine pivots so that the
+  // trigger stays in frame on a narrower landscape screen.
+  const tuck = rock ? .016 * ease(aspect, 1.58, 1.31) * (ease(s, 0, m.release) - ease(s, m.latch, m.end)) : 0;
+  root.position.x += mass * (.006 * brace + (rock ? -.009 : .014) * draw + .012 * reach - .006 * home) + .006 * close - tuck;
+  root.position.y += mass * (-.006 * brace + (rock ? .008 : -.005) * draw + .004 * reach + .005 * catchLoad - .004 * settle);
+  root.position.z += mass * (.007 * brace + (rock ? .009 : .016) * draw - .007 * catchLoad - .009 * home) - .008 * close;
+  const r = root.rotation;
+  r.set(
+    r.x + mass * (-.018 * brace + .026 * draw - .014 * reach + .033 * catchLoad - .018 * settle) - .018 * close,
+    r.y + mass * (.022 * draw - .019 * reach + .011 * home),
+    r.z + mass * (.024 * brace - .034 * draw + .018 * reach - .026 * catchLoad + .016 * home) + .028 * close,
+  );
+}
+
 /**
  * Keep the baked anatomical gestures and sleeve twist. The two new actions
  * supply their own rifle pose, hand goals and magazine constraints in rifle

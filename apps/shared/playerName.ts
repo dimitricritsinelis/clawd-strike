@@ -87,12 +87,12 @@ function toModerationKey(value: string): string {
 function tokenizeModerationKey(value: string): string[] {
   return value
     .toLowerCase()
-    .split(/[\s._'-]+/)
+    .split(/[\s._'+-]+/)
     .map((token) => toModerationKey(token))
     .filter((token) => token.length > 0);
 }
 
-function isBlockedPlayerName(normalized: string, moderationKey: string): boolean {
+export function isBlockedDisplayName(normalized: string, moderationKey = toModerationKey(normalized)): boolean {
   if (BLOCKED_PLAYER_NAME_KEYS.has(moderationKey)) {
     return true;
   }
@@ -122,7 +122,7 @@ export function validatePlayerName(value: unknown): PlayerNameValidationResult {
   }
 
   const moderationKey = toModerationKey(normalized);
-  if (isBlockedPlayerName(normalized, moderationKey)) {
+  if (isBlockedDisplayName(normalized, moderationKey)) {
     return {
       ok: false,
       reason: "blocked",

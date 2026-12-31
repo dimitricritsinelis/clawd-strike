@@ -27,6 +27,14 @@ export function createBvhTriangleHit(): BvhTriangleHit {
   return { t: 0, triangle: -1, u: 0, v: 0, frontFacing: true };
 }
 
+export type BvhInput = { positions: Float32Array; triangleVertices: Uint32Array };
+export type BvhData = BvhInput & {
+  order: Uint32Array;
+  nodeBounds: Float32Array;
+  nodeData: Uint32Array;
+  maxDepth: number;
+};
+
 export class GeometryBvh {
   readonly triangleCount: number;
   /** Vertex indices of each triangle in original order (3 per triangle). */
@@ -55,30 +63,53 @@ export class GeometryBvh {
   }
 
   static fromGeometry(geometry: BufferGeometry): GeometryBvh | null {
+    const input = this.copyInput(geometry);
+    return input && this.build(input.positions, input.triangleVertices);
+  }
+
+  static copyInput(geometry: BufferGeometry): BvhInput | null {
     const position = geometry.getAttribute("position");
     if (!position || position.itemSize < 3 || position.count === 0) return null;
     const vertexCount = position.count;
     const positions = new Float32Array(vertexCount * 3);
-    for (let i = 0; i < vertexCount; i++) {
-      positions[i * 3] = position.getX(i);
-      positions[i * 3 + 1] = position.getY(i);
-      positions[i * 3 + 2] = position.getZ(i);
+    if (!("isInterleavedBufferAttribute" in position) && position.itemSize === 3
+      && !position.normalized && position.array instanceof Float32Array) {
+      positions.set(position.array);
+    } else {
+      for (let i = 0; i < vertexCount; i++) {
+        positions[i * 3] = position.getX(i);
+        positions[i * 3 + 1] = position.getY(i);
+        positions[i * 3 + 2] = position.getZ(i);
+      }
     }
     let triangleVertices: Uint32Array;
     const index = geometry.getIndex();
     if (index) {
       const count = index.count - (index.count % 3);
       triangleVertices = new Uint32Array(count);
-      for (let i = 0; i < count; i++) triangleVertices[i] = index.getX(i);
+      if (index.itemSize === 1 && !index.normalized && !("isFloat16BufferAttribute" in index)) {
+        triangleVertices.set(index.array.subarray(0, count));
+      } else {
+        for (let i = 0; i < count; i++) triangleVertices[i] = index.getX(i);
+      }
     } else {
       const count = vertexCount - (vertexCount % 3);
       triangleVertices = new Uint32Array(count);
       for (let i = 0; i < count; i++) triangleVertices[i] = i;
     }
-    return GeometryBvh.build(positions, triangleVertices);
+    return { positions, triangleVertices };
   }
 
   static build(positions: Float32Array, triangleVertices: Uint32Array): GeometryBvh | null {
+    const data = this.prepare(positions, triangleVertices);
+    return data && this.fromData(data);
+  }
+
+  static fromData(data: BvhData): GeometryBvh {
+    return new GeometryBvh(data.positions, data.triangleVertices, data.order, data.nodeBounds, data.nodeData, data.maxDepth);
+  }
+
+  static prepare(positions: Float32Array, triangleVertices: Uint32Array): BvhData | null {
     const triCount = Math.floor(triangleVertices.length / 3);
     if (triCount === 0) return null;
 
@@ -199,14 +230,11 @@ export class GeometryBvh {
       work.push(left, start, leftCount, depth + 1);
     }
 
-    return new GeometryBvh(
-      positions,
-      triangleVertices,
-      order,
-      nodeBounds.slice(0, nodeCount * 6),
-      nodeData.slice(0, nodeCount * 2),
-      maxDepth,
-    );
+    return {
+      positions, triangleVertices, order, maxDepth,
+      nodeBounds: nodeBounds.slice(0, nodeCount * 6),
+      nodeData: nodeData.slice(0, nodeCount * 2),
+    };
   }
 
   /**

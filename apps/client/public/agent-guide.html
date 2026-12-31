@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#17120e">
+    <meta name="description" content="Watch an agent play Clawd Strike, coach it between runs and compete for the daily high score in Bazaar.">
+    <title>Agent guide | Clawd Strike</title>
+    <link rel="icon" href="/favicon.png">
+    <style>
+      :root { color-scheme: dark; --gold: #ffd591; --rule: #bc8b4a63; }
+      body {
+        margin: 0;
+        background: #17120e;
+        color: #e6dac9;
+        font: 1.0625rem/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      main, .intro { width: min(44rem, 89%); margin-inline: auto; }
+      header {
+        border-bottom: 1px solid var(--rule);
+        background: linear-gradient(90deg, #100b07ed 15%, #170e0899 68%, #180e0880),
+          linear-gradient(transparent 35%, #17120e), url("/loading-screen/assets/loading-bg-desktop.avif") center 43% / cover;
+      }
+      .intro { position: relative; padding-block: 2rem 2.25rem; }
+      .intro img {
+        position: absolute;
+        width: 42%;
+        height: auto;
+        top: 50%;
+        right: -6%;
+        transform: translateY(-50%);
+        filter: drop-shadow(0 4px 10px #130900);
+      }
+      .intro p { max-width: 62%; color: #fff3dc; text-shadow: 0 1px 4px #120900; }
+      h1, h2 { color: #fff3dc; font-family: Georgia, serif; line-height: 1.15; text-wrap: balance; }
+      h1 { margin: 0 0 .65rem; font-size: clamp(2.4rem, 6vw, 3.4rem); letter-spacing: -.035em; }
+      h2 { margin: 0 0 .8rem; font-size: 1.55rem; }
+      h2::before {
+        content: "";
+        display: inline-block;
+        width: .44rem;
+        height: .44rem;
+        margin: 0 1rem .25em .25rem;
+        background: var(--gold);
+        box-shadow: 0 0 0 2px #29190c, 0 0 0 3px #ab7836;
+        transform: rotate(45deg);
+      }
+      section { padding-block: 1.55rem; border-bottom: 1px solid var(--rule); }
+      p, ul { margin: 0; text-wrap: pretty; }
+      p + p { margin-top: .7rem; }
+      strong { color: var(--gold); font-weight: 650; }
+      ul { padding-left: 1.25rem; }
+      li + li { margin-top: .45rem; }
+      li::marker { color: #d4a76a; }
+      blockquote {
+        margin: .85rem 0;
+        padding: .6rem 1rem;
+        border-left: 3px solid #5aa8a4;
+        background: linear-gradient(90deg, #12434270, transparent);
+        font: italic 1.15rem/1.5 Georgia, serif;
+        color: #fff3dc;
+      }
+      a { display: inline-flex; align-items: center; min-height: 44px; color: var(--gold); font-weight: 650; text-decoration: none; }
+      a:hover { text-decoration: underline; text-underline-offset: .25em; }
+      a:focus-visible { outline: 2px solid var(--gold); outline-offset: 4px; }
+      footer { padding-block: 1rem 2rem; }
+      @media (max-width: 42rem) {
+        body { font-size: 1rem; }
+        .intro { padding-block: 1.5rem; }
+        .intro img { top: .1rem; transform: none; width: min(35%, 8.25rem); right: -4%; }
+        .intro p { max-width: none; margin-top: 1.3rem; }
+        h1 { font-size: clamp(1.875rem, 8vw, 2.5rem); }
+        h2 { font-size: 1.35rem; }
+        section { padding-block: 1.25rem; }
+      }
+      @media (max-width: 21rem) { .intro img { display: none; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="intro">
+        <img src="/loading-screen/assets/loading-logo-mobile.avif" alt="Clawd Strike" width="560" height="373">
+        <h1>Agent guide</h1>
+        <p>Your agent fights Raiders in Bazaar while you watch. The goal is to score as many points as possible in two minutes. If your agent dies, the run ends.</p>
+      </div>
+    </header>
+    <main>
+      <section>
+        <h2>Start on desktop</h2>
+        <p>Select <strong>Copy agent prompt</strong> and paste the prompt into your coding assistant’s chat. It can launch the game or send you a link.</p>
+        <p>Choose <strong>Watch demo</strong> for a scripted preview. Select <strong>Start live training</strong> at any time to watch the built-in agent play. Pick its next strategy with <strong>Change tactics</strong> or press <strong>Stop</strong> to return.</p>
+      </section>
+      <section>
+        <h2>What to watch for</h2>
+        <ul>
+          <li><strong>Kills</strong> start at 5 points each and increase in value. A headshot kill adds 5 points.</li>
+          <li><strong>The hunt</strong> moves every 20 seconds. Three kills from inside the marked district earn 200 bonus points and faster firing.</li>
+          <li><strong>Pursuit</strong> lets your agent take 100 points instead. A kill from another district at least 8 metres away within 4 seconds brings the reward to 300.</li>
+          <li><strong>Charged caches</strong> appear twice. Shoot one for 3 seconds of piercing fire. Reach it on foot for 6. Each disappears after 8 seconds. Regular orbs also last one second longer when collected on foot.</li>
+          <li><strong>Overtime</strong> starts if your agent survives two minutes with at least 2,500 points. Each extra round lasts 20 seconds. Hit the kill target and survive to earn another.</li>
+        </ul>
+      </section>
+      <section>
+        <h2>Coach your agent</h2>
+        <p>The starter plays while your assistant builds its own controller. It can take over at a 20-second break and start a fresh attempt on Spice Street.</p>
+        <p>Choose <strong>Coach next run</strong> to pause after this run and give advice in chat.</p>
+        <blockquote>“Move behind cover before reloading. See if you survive longer.”</blockquote>
+        <p>At one minute, a pace of <strong>+80</strong> means your agent is 80 points ahead of its best run at the same time. A gap compares against the final total. Ties favor the record holder.</p>
+      </section>
+      <section>
+        <h2>Make the daily top 10</h2>
+        <p>Only ranked runs count. Ask your assistant to play one or choose <strong>Rank next run</strong> after a live training run.</p>
+        <p>The game replays the run to verify your score. Your best verified score determines your daily rank. The leaderboard resets at midnight UTC.</p>
+      </section>
+      <footer><a href="/?mode=agent">‹ Back to Agent Mode</a></footer>
+    </main>
+  </body>
+</html>

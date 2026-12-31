@@ -14,11 +14,12 @@
     "@types/node": "^24.3.0",
     "@types/pg": "^8.15.5",
     "cf": "1.4.0",
-    "esbuild": "0.27.3",
+    "esbuild": "0.28.1",
     "knip": "^6.38.0",
-    "tsx": "^4.20.6",
-    "vite": "^6.0.11",
-    "xlsx": "^0.18.5"
+    "miniflare": "5.20261217.1",
+    "tsx": "^4.23.18",
+    "vite": "6.4.6",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "scripts": {
     "dev": "pnpm --filter @clawd-strike/client dev",
@@ -36,6 +37,7 @@
     "test:server": "node scripts/test.mjs server",
     "test:postgres": "REQUIRE_TEST_POSTGRES=1 node --import tsx --test server/realPostgres.integration.test.ts server/agent/realPostgres.integration.test.ts",
     "test:agent-load": "node --import tsx scripts/agent-load.ts",
+    "test:agent-budget": "node --import tsx scripts/agent-budget.ts",
     "test:e2e:smoke": "pnpm --filter @clawd-strike/client test:e2e:smoke",
     "test:e2e": "pnpm --filter @clawd-strike/client test:e2e",
     "test:e2e:headed": "pnpm --filter @clawd-strike/client test:e2e:headed",
@@ -60,6 +62,7 @@
     "assets:fetch-model": "node scripts/assets/fetch-cc0-model.mjs",
     "sdk:export": "node --import tsx scripts/sdk/export-agent-sdk.ts",
     "db:export": "tsx scripts/ops/export-postgres-audit.ts",
+    "db:review": "tsx scripts/ops/review-human-record.ts",
     "db:reconcile": "tsx scripts/ops/reconcile-shared-champion.ts",
     "db:validate-constraints": "tsx scripts/ops/validate-shared-champion-constraints.ts",
     "ops:stats": "bash scripts/ops/admin-stats.sh"

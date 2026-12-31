@@ -5,7 +5,7 @@ import { Pool } from "pg";
 import { GAMEPLAY_PROFILE_IDENTITIES } from "../apps/shared/gameplayProfile.js";
 import { deriveSharedChampionBoardKey, parseSharedChampionGetResponse, SHARED_CHAMPION_SCORE_RULESET } from "../apps/shared/highScore.js";
 import { handleCloudflareApi } from "./cloudflareApi.js";
-import { MAX_RUN_BODY_BYTES } from "./highScoreRunApi.js";
+import { MAX_RUN_BODY_BYTES, MAX_START_BODY_BYTES } from "./highScoreRunApi.js";
 import { SELECT_CHAMPION_SQL } from "./store/sql.js";
 
 const origin = "https://preview.example.test";
@@ -59,6 +59,10 @@ test("Cloudflare rejects foreign origins, missing edge addresses and oversized b
     assert.equal((await post({ origin, "content-type": "application/json", "x-forwarded-for": "192.0.2.12" })).status, 400);
     assert.equal((await post({ ...runHeaders, "content-length": String(MAX_RUN_BODY_BYTES + 1) })).status, 413);
     assert.equal((await post(runHeaders, "x".repeat(MAX_RUN_BODY_BYTES + 1))).status, 413);
+    if (path.endsWith("/start")) {
+      assert.equal((await post(runHeaders, "x".repeat(MAX_START_BODY_BYTES + 1))).status, 413);
+      assert.equal((await post({ ...runHeaders, "content-length": "1" }, "x".repeat(MAX_START_BODY_BYTES + 1))).status, 413);
+    }
   }
 });
 

@@ -45,6 +45,79 @@ async function loadFall(t: TestContext) {
   return { animation, root, at, bone, start, joints };
 }
 
+test("strike height shifts the initial load from the belt to the shoulders", async t => {
+  const { animation, start, at } = await loadFall(t);
+  const reaction = (height: number) => {
+    start(height, 1);
+    const feet = [at("Foot_L"), at("Foot_R")];
+    animation.updateFall(.15);
+    assert.ok(Math.min(feet[0]!.distanceTo(at("Foot_L")), feet[1]!.distanceTo(at("Foot_R"))) < .025);
+    return { hips: at("Pelvis").y, head: at("Head").z, hand: at("Hand_R").y };
+  };
+  const low = reaction(.86), vest = reaction(1.22), high = reaction(1.48);
+  assert.ok(low.hips < vest.hips - .03, "waist impact did not buckle the knees");
+  assert.ok(low.head + .05 < vest.head && vest.head + .05 < high.head, "all torso hits used the same pitch");
+  assert.ok(low.hand < vest.hand && vest.hand < high.hand, "the grip ignored the shoulder turn");
+});
+
+test("the catching glove beats the hip to the floor, then the elbow folds and the hand rests", async t => {
+  const { animation, root, start, at, bone } = await loadFall(t);
+  const mesh = bone("Raider_High") as SkinnedMesh;
+  const indices = mesh.geometry.getAttribute("skinIndex"), weights = mesh.geometry.getAttribute("skinWeight");
+  const hand = mesh.skeleton.bones.findIndex(b => b.name === "Hand_R");
+  const glove = Array.from({ length: indices.count }, (_, i) => i)
+    .filter(i => indices.getX(i) === hand && weights.getX(i) > .5);
+  const point = new Vector3();
+  const gap = () => {
+    root.updateMatrixWorld(true);
+    mesh.skeleton.update();
+    let lowest = Infinity;
+    for (const i of glove) lowest = Math.min(lowest, mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld).y);
+    return lowest;
+  };
+  const elbow = bone("Forearm_R"), wrist = bone("Hand_R");
+  const flex = () => elbow.position.angleTo(point.copy(wrist.position).applyQuaternion(elbow.quaternion));
+  start(1.22, -1, 105, 0, undefined, .13);
+  animation.updateFall(.4);
+  assert.ok(at("Pelvis").y > .34 && Math.abs(gap()) < .02, "missed the catch");
+  const opening = flex();
+  animation.updateFall(.5);
+  assert.ok(flex() - opening > .4, "the arm stayed rigid under load");
+  for (const [degrees, height] of [[105, 1.22], [90, 1.68], [135, 1.22]] as const) {
+    start(height, 1, degrees);
+    animation.updateFall(1.14);
+    const last = at("Hand_R");
+    animation.updateFall(FALL_SETTLED_S);
+    assert.ok(Math.abs(gap()) < .035, `floating glove after ${degrees}° fall`);
+    assert.ok(at("Hand_R").distanceTo(last) < .015, `late hand slide after ${degrees}° fall`);
+  }
+});
+
+test("the hood settles over the struck shoulder and the recovering knee stays continuous", async t => {
+  const { animation, start, at, bone } = await loadFall(t);
+  start(1.68, 1, 120);
+  let lowest = Infinity;
+  for (let i = 52; i <= 84; i++) {
+    animation.updateFall(i * STEP);
+    const height = at("Head").y;
+    lowest = Math.min(lowest, height);
+    assert.ok(height - lowest < .025, "hood rebounded on tick " + i);
+  }
+  const shin = bone("Shin_L");
+  for (const [height, side, degrees] of [[1.22, 1, 135], [.57, -1, 0]] as const) {
+    start(height, side, degrees);
+    const last = at("Shin_R"), rotation = shin.quaternion.clone();
+    for (let i = 1; i <= end; i++) {
+      animation.updateFall(i * STEP);
+      const point = at("Shin_R");
+      if (height < .72) assert.ok(point.distanceTo(last) < .07, "folding knee jumped on tick " + i);
+      assert.ok(rotation.angleTo(shin.quaternion) < .22, "shin snapped at extension on tick " + i);
+      last.copy(point);
+      rotation.copy(shin.quaternion);
+    }
+  }
+});
+
 test("the trigger wrist checks the rifle at release and resting hands cannot kick it away", async t => {
   const { animation, start, at } = await loadFall(t);
   for (const [height, side, speed] of [[1.22, 1, 0], [1.68, -1, 0], [.52, -1, 0], [1.22, -1, -3]] as const) {

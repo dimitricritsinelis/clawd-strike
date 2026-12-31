@@ -150,13 +150,17 @@ export class LoadingAmbientAudio {
     }
   }
 
-  stop() {
+  pause() {
     this.clearPendingStartDelay();
     this.running = false;
+    this.audio?.pause();
+  }
+
+  stop() {
+    this.pause();
     const audio = this.audio;
     if (!audio) return;
 
-    audio.pause();
     try {
       audio.currentTime = Math.max(0, this.options.playFromSec);
     } catch {

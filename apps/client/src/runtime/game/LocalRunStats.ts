@@ -37,7 +37,7 @@ export class LocalRunStats {
     this.wave.shotsHit++;
   }
 
-  recordKill(isHeadshot: boolean): void {
+  recordKill(isHeadshot: boolean, managedAgent = false): void {
     this.kills++;
     this.wave.kills++;
     if (isHeadshot) {
@@ -45,7 +45,9 @@ export class LocalRunStats {
       this.wave.headshots++;
     }
     const waveNumber = getWavesCleared(this.kills - 1, SHARED_CHAMPION_SCORE_RULESET, this.identity) + 1;
-    const points = getWaveKillValue(waveNumber) * (isHeadshot ? 2 : 1);
+    const base = getWaveKillValue(waveNumber);
+    const premium = managedAgent && this.identity.profileId === "desktop-agent" ? 5 : base;
+    const points = isHeadshot ? base + premium : base;
     this.score += points;
     this.wave.score += points;
   }

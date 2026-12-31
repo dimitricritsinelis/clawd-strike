@@ -93,6 +93,7 @@ export class RaiderSupport {
   fit(pelvis: Bone, origin: Vector3, recheck: boolean, wall?: WorldColliderEntry, compression = 0): number {
     const { delta, point, ground } = this;
     delta.setScalar(0);
+    const heightOnly = !ground.solids.length && ground.level;
     pelvis.updateWorldMatrix(true, true);
     for (const { mesh, samples } of this.skins) {
       // Reuse the palette for the whole support cloud. The wrist weights
@@ -103,6 +104,16 @@ export class RaiderSupport {
       for (const { index, influences, leg, bind } of samples) {
         if (recheck && !leg) continue;
         const { x, y, z } = bind ?? Mesh.prototype.getVertexPosition.call(mesh, index, this.bind).applyMatrix4(mesh.bindMatrix);
+        if (heightOnly) {
+          // Open flat ground needs only the vertical component of the
+          // same skinned samples. Keep the full solve near cover or steps.
+          let height = 0;
+          for (const { offset: i, weight } of influences) {
+            height += weight * (m[i+1]! * x + m[i+5]! * y + m[i+9]! * z + m[i+13]!);
+          }
+          delta.y = Math.max(delta.y, origin.y - height);
+          continue;
+        }
         point.setScalar(0);
         for (const { offset: i, weight } of influences) {
           point.x += weight * (m[i]! * x + m[i+4]! * y + m[i+8]! * z + m[i+12]!);

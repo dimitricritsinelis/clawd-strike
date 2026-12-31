@@ -1,12 +1,12 @@
 import type { PilotStyle } from "./pilot";
 
 export type Strategy = { tactic: string; style: PilotStyle };
-export type Best = Strategy & { score: number; day?: string };
+export type Best = Strategy & { score: number; day?: string; seed?: number; pace?: readonly number[] };
 
 const traits = [
   ["loot", "Hunt pickups", "Stay on targets"],
   ["evasion", "Strafe under fire", "Settle before firing"],
-  ["precision", "Line up headshots", "Take the first shot"],
+  ["precision", "Steady fire", "Fire on the move"],
   ["aggression", "Push into contact", "Hold a longer angle"],
   ["turnRate", "Sweep wider", "Track smoothly"],
 ] as const;
@@ -34,8 +34,21 @@ export function signature(style: PilotStyle) {
   return traits.map(([key]) => Math.round((style[key] ?? .5) * 1000)).join("/");
 }
 
-// Keep interventions attributable. Test one adjustment about the best
-// verified run, never repeat an already tried setting just to fill a budget.
+/** The external agent owns every experiment. No preference from a previous
+ * attempt or an automatic browser trial may contaminate its next comparison. */
+export function driverPlan(policy?: { custom: boolean; tactic?: string; style?: PilotStyle }): Strategy {
+  const style = policy?.style ?? {};
+  let tactic = policy?.tactic;
+  if (!tactic || tactic === "Custom strategy") {
+    const priority = traits.find(([key]) => style[key] !== undefined && style[key] !== .5);
+    tactic = priority ? (style[priority[0]]! > .5 ? priority[1] : priority[2])
+      : policy?.custom ? "Agent controls" : "Patrol the market";
+  }
+  return { tactic, style };
+}
+
+// Keep interventions attributable. Vary a single setting around today's
+// local best. Neither the plan nor its training score is proof of a rank.
 export function experiment(
   parent: Best | undefined, priority: keyof PilotStyle, tried: ReadonlySet<string>, losses = 0,
 ): Strategy {
@@ -54,6 +67,15 @@ export function experiment(
       }
     }
   }
+  // A long unattended session can exhaust every nearby setting. Sweep
+  // the wider range at the same precision used by the launch link.
+  for (let i = 0; i < 1000; i++) {
+    const value = ((tried.size + i) * 137 % 1000) / 1000;
+    for (const [key, up, down] of traits) {
+      const style = { ...parent.style, [key]: value };
+      if (!tried.has(signature(style))) return { tactic: value > (parent.style[key] ?? .5) ? up : down, style };
+    }
+  }
   return { tactic: "Repeat best settings", style: parent.style };
 }
 
@@ -64,8 +86,8 @@ export function personalResult(score: number, previous: number | null): string {
   return (previous - score).toLocaleString("en-US") + " below your best of " + previous.toLocaleString("en-US");
 }
 
-// An explicit selection always wins. On a short unattended demo, give the
-// best-performing settings a confirmation run after a losing experiment.
-export function closingPlan(best: Best | undefined, losses: number): Strategy | undefined {
-  return best && losses > 0 ? { tactic: "Retry today’s best", style: best.style } : undefined;
+// An explicit selection always wins. A ranked start can use the best
+// settings learned locally but always has to play the run from scratch.
+export function rankedPlan(best: Best | undefined): Strategy | undefined {
+  return best ? { tactic: "Retry today’s best", style: best.style } : undefined;
 }

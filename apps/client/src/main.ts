@@ -29,8 +29,9 @@ let launchState: LaunchState = "idle";
 const autoStartResolution = parseAutoStartSelection(window.location.search);
 const { runtimeLaunchSelection } = autoStartResolution;
 const search = new URLSearchParams(location.search);
-const performanceReport = import.meta.env.PROD && canReportPlay(location.origin, search, navigator) && !isMobileDevice()
-  ? new PlayPerformance() : undefined;
+// Sample once per eligible page. No per-life traffic, storage or sampling ID.
+const performanceReport = import.meta.env.PROD && canReportPlay(location.origin, search, navigator) && Math.random() < 0.05
+  ? new PlayPerformance(isMobileDevice() ? "mobile" : "desktop") : undefined;
 const autoMode = runtimeLaunchSelection?.mode ?? autoStartResolution.initialNameEntry?.mode;
 let menuMode = autoMode ?? (search.get("mode") === "agent" ? "agent" : "human");
 let speculationFailed = false;
@@ -191,6 +192,10 @@ async function transitionToGame(selection: RuntimeLaunchSelection, fromLobby: bo
     if (runtimeHandle) report?.revealed(performance.now() - submittedAt);
   } catch (error) {
     if (!controller.signal.aborted || error instanceof LaunchError) report?.failure(error);
+    if (selection.mode === "agent" && search.get("driver") === "1") {
+      const sdk = window as Window & { agentStop?(reason: string): Promise<void> };
+      void sdk.agentStop?.("Game startup failed. Check the game and try a new session.").catch(() => {});
+    }
     console.error("[runtime] launch failed", error);
     const message = error instanceof LaunchError ? error.banner : "Could not start game. Submit your name to retry.";
     if (runtimeHandle) returnToLobby(selection, message);

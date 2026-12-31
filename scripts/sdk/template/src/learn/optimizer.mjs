@@ -138,7 +138,7 @@ function clampParameterValue(spec, value) {
 
 function chooseMutationSpecs(focus) {
   const preferredKeys = focus === "bootstrap"
-    ? new Set(["strafeWidth", "sweepAmplitudeDeg", "burstCooldownTicks", "reloadThreshold", "panicTurnDeg", "reverseStrafeAfterDamage"])
+    ? new Set(["strafeWidth", "reloadThreshold"])
     : new Set();
   const prioritized = [];
   const remaining = [];

@@ -750,8 +750,11 @@ test("admin stats endpoints require auth and expose filtered run history", async
     score: leaderRun.score,
     championUpdated: true,
   });
-  expect(typeof leaderRuns.body.items[0].clientIpFingerprint).toBe("string");
-  expect(typeof leaderRuns.body.items[0].userAgentFingerprint).toBe("string");
+  // Address and browser fingerprints belong to the expiring audit only.
+  expect(leaderRuns.body.items[0].clientIpFingerprint).toBeNull();
+  expect(leaderRuns.body.items[0].userAgentFingerprint).toBeNull();
+  expect(leaderRuns.body.items[0].headshotsPerWave).toEqual(leader.summary.headshotsPerWave);
+  expect(leaderRuns.body.items[0].scoreEvidence).toEqual({ splits: [] });
 
   const names = await readAdminStats(request, baseUrl, "/api/admin/stats/names", {
     params: {
@@ -907,9 +910,13 @@ test("shows the current champion in the lobby and keeps the record off the comba
     await pageA.getByTestId("agent-mode").click();
     await pageB.getByTestId("agent-mode").click();
     for (const page of [pageA, pageB]) {
-      await expect(page.locator("#lobby-record")).toContainText("Daily Agent leader");
+      await expect(page.locator("#agent-board h2")).toHaveText("Daily Top 10");
+      await expect(page.locator("#agent-board")).not.toContainText(holderName);
+      await expect(page.locator("#lobby-record")).toBeHidden();
       await expect(page.locator("#lobby-record")).not.toContainText(holderName);
+      await page.locator("#info-btn").click();
       await page.getByTestId("play").click();
+      await expect(page.locator("#agent-board")).toBeHidden();
       await expect(page.locator("#lobby-record")).toContainText("Practice archive");
     }
 
@@ -1031,7 +1038,7 @@ async function humanResults(page: Page, baseUrl: string) {
   });
   await page.goto(buildRuntimeUrl(baseUrl, {
     autostart: "human", agentName: "ResultProbe",
-    extraSearchParams: { qa: 1, floors: "blockout", walls: "blockout", ao: 0, audio: 0, seed: 2 },
+    extraSearchParams: { qa: 1, practice: 0, floors: "blockout", walls: "blockout", ao: 0, audio: 0, seed: 2 },
   }), { waitUntil: "domcontentloaded" });
   await waitForRuntimeReady(page);
   const result = page.getByTestId("game-over");
@@ -1088,24 +1095,95 @@ test("Human retry never waits for a score or displays a previous run's late reco
   await expect(status).toHaveText("Score submitted");
 });
 
-test("a late Human start reports only counted points and an offline retry sends no finish", async ({ page, baseURL }) => {
-  const { result, status, start, die, retry, starts, finishes } = await humanResults(page, baseURL!);
+test("Human combat waits briefly for admission and submits every point, even on a late receipt", async ({ page, baseURL }) => {
+  const { result, status, start, die, finishes } = await humanResults(page, baseURL!);
+  await advanceRuntime(page, 1100);
+  await expect(page.getByTestId("score-connection")).toHaveText("Connecting to leaderboard…");
+  await expect(page.locator(".hud-timer")).toHaveText("00:00");
+  await start(0);
   await forcePositiveScoreViaDebug(page);
   await die();
   await expect(result.locator(".arena-final b")).toHaveText("100");
+  await expect.poll(() => finishes.length).toBe(1);
+  expect(finishes[0]!.request().postDataJSON().summary.finalScore).toBe(100);
   await result.getByRole("button", { name: "Return to lobby" }).click();
   await expect(status).toHaveText("Score unconfirmed");
   await expect(result.getByRole("button", { name: "Leave anyway" })).toBeEnabled();
+  await finishes[0]!.fulfill({ json: { accepted: true, updated: false, reason: "record-review", champion: null } });
+  await expect(status).toHaveText("Score saved · Record under review");
+});
+
+test("expired admission stays local for the whole life, including late starts and offline retries", async ({ page, baseURL }) => {
+  const { status, start, die, retry, starts, finishes } = await humanResults(page, baseURL!);
+  await advanceRuntime(page, 2400);
+  await expect(page.getByTestId("score-connection")).toHaveText("Local play · Scores unavailable");
   await start(0);
-  await expect.poll(() => finishes.length).toBe(1);
-  await finishes[0]!.fulfill({ json: { accepted: true, updated: false, reason: null, champion: null } });
-  await expect(status).toHaveText("Submitted 0 pts");
+  await forcePositiveScoreViaDebug(page);
+  await die();
+  await expect(status).toHaveText("Local play · Score not submitted");
+  expect(finishes).toHaveLength(0);
   await retry();
   await expect.poll(() => starts.length).toBe(2);
-  await starts[1]!.abort();
+  await Promise.all([page.waitForEvent("requestfailed", request => request.url().endsWith("/api/run/start")), starts[1]!.abort()]);
   await die();
-  await expect(status).toHaveText("Score not submitted · Offline");
-  expect(finishes).toHaveLength(1);
+  await expect(status).toHaveText("Local play · Score not submitted");
+  expect(finishes).toHaveLength(0);
+});
+
+test("expiration reports the reason and a new life always gets its own ticket", async ({ page, baseURL }) => {
+  const { status, start, die, retry, finishes } = await humanResults(page, baseURL!);
+  await start(0);
+  await die();
+  await expect.poll(() => finishes.length).toBe(1);
+  await finishes[0]!.fulfill({ status: 410, json: { accepted: false, updated: false, reason: "expired", champion: null } });
+  await expect(status).toHaveText("Score not submitted · Session expired");
+  await retry();
+  await start(1);
+  await die();
+  await expect.poll(() => finishes.length).toBe(2);
+  expect(finishes[0]!.request().postDataJSON().runToken).not.toBe(finishes[1]!.request().postDataJSON().runToken);
+  await finishes[1]!.fulfill({ json: { accepted: true, updated: false, reason: null, champion: null } });
+  await expect(status).toHaveText("Score submitted");
+});
+
+test("a lost Human confirmation retries exactly the same finish once", async ({ page, baseURL }) => {
+  const { status, start, die, finishes } = await humanResults(page, baseURL!);
+  await start(0);
+  await die();
+  await expect.poll(() => finishes.length).toBe(1);
+  await finishes[0]!.abort();
+  await expect.poll(() => finishes.length).toBe(2);
+  expect(finishes[1]!.request().postData()).toBe(finishes[0]!.request().postData());
+  expect(finishes[1]!.request().postDataJSON().summary.finalScore).toBe(0);
+  const champion = createChampion("ResultProbe", 0, "human");
+  await finishes[1]!.fulfill({ json: { accepted: true, updated: true, reason: null, champion } });
+  await expect(status).toHaveText("Score submitted");
+  expect(finishes).toHaveLength(2);
+});
+
+test("a short network outage preserves the same Human finish until reconnection", async ({ page, baseURL, context }) => {
+  const { status, start, die, starts, finishes } = await humanResults(page, baseURL!);
+  await start(0);
+  await die();
+  await expect.poll(() => finishes.length).toBe(1);
+  const payload = finishes[0]!.request().postData();
+  await context.setOffline(true);
+  try {
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+    await finishes[0]!.abort();
+    // The original retry delay is at most 600 ms. Keep the browser offline
+    // until the normal confirmation window has elapsed.
+    await expect(status).toHaveText("Score unconfirmed", { timeout: 8000 });
+    expect(finishes).toHaveLength(1);
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect.poll(() => finishes.length).toBe(2);
+  expect(finishes[1]!.request().postData()).toBe(payload);
+  await finishes[1]!.fulfill({ json: { accepted: true, updated: false, reason: null, champion: null } });
+  await expect(status).toHaveText("Score submitted");
+  expect(starts).toHaveLength(1);
+  expect(finishes).toHaveLength(2);
 });
 
 test("keeps the game bootable when the shared champion API is unavailable", async ({ page }, testInfo) => {

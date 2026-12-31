@@ -4,6 +4,7 @@ import {
   parseSharedChampionGetResponse,
   parseSharedChampionRunFinishResponse,
   parseSharedChampionRunStartResponse,
+  SHARED_CHAMPION_RUN_CHECKPOINT_ENDPOINT,
   SHARED_CHAMPION_RUN_FINISH_ENDPOINT,
   SHARED_CHAMPION_RUN_START_ENDPOINT,
   SHARED_CHAMPION_SCORE_RULESET,
@@ -16,7 +17,9 @@ import {
   type SharedChampionSnapshotStatus,
 } from "../../../shared/highScore";
 import type { GameplayProfileIdentity } from "../../../shared/gameplayProfile";
+import { parseCheckpoint, type HumanCheckpoint, type HumanRunSplit } from "../../../shared/humanRunEvidence";
 import { isLocalhostHostname } from "./hostEnvironment";
+import { waitForScoreRetry } from "./scoreRetry";
 
 const SHARED_CHAMPION_ENDPOINT = SHARED_CHAMPION_SCORE_WRITE_ENDPOINT;
 export type SharedChampionRunSession = GameplayProfileIdentity & {
@@ -103,6 +106,8 @@ function setChampionForBoard(
   if (nextChampion && nextChampion.boardKey !== expectedBoardKey) {
     return false;
   }
+  // A late or replayed receipt can predate another confirmed record.
+  if (state.champion && (!nextChampion || state.champion.score > nextChampion.score)) return true;
   state.champion = nextChampion;
   return true;
 }
@@ -133,6 +138,8 @@ export async function loadSharedChampionWithMeta(
   state.pendingLoad = fetch(buildSharedChampionGetEndpoint(options.profileIdentity), {
     method: "GET",
     cache: "no-store",
+    credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+    signal: AbortSignal.timeout(6_000),
   })
     .then(async (response) => {
       if (!response.ok) {
@@ -189,6 +196,8 @@ export async function startSharedChampionRunSession(
         "content-type": "application/json; charset=utf-8",
       },
       body: JSON.stringify(input),
+      credentials: "omit", referrerPolicy: "origin", redirect: "error",
+      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
       throw new Error(`POST ${SHARED_CHAMPION_RUN_START_ENDPOINT} failed: ${response.status}`);
@@ -218,6 +227,48 @@ export async function startSharedChampionRunSession(
   }
 }
 
+const checkpoints = new WeakMap<SharedChampionRunSession, Promise<HumanCheckpoint | null>>();
+
+export function requestSharedChampionCheckpoint(session: SharedChampionRunSession, split: HumanRunSplit): void {
+  if (session.profileId === "desktop-agent" || !session.runToken.startsWith("h1.") ||
+      !canUseSharedChampionNetwork() || checkpoints.has(session)) return;
+  const proof = fetch(SHARED_CHAMPION_RUN_CHECKPOINT_ENDPOINT, {
+    method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "origin", redirect: "error",
+    headers: { "content-type": "application/json; charset=utf-8" },
+    body: JSON.stringify({ runToken: session.runToken, split }),
+    signal: AbortSignal.timeout(2500),
+  }).then(async r => r.ok ? parseCheckpoint(await r.json()) : null).catch(() => null);
+  checkpoints.set(session, proof);
+}
+
+async function submitWithRetry(payload: string, human: boolean) {
+  // Only a Human finish is idempotent. Never restart the clock or mint
+  // another ticket on an ambiguous failure. Send the exact same bytes.
+  const send = async () => {
+    const response = await fetch(SHARED_CHAMPION_RUN_FINISH_ENDPOINT, {
+      method: "POST", cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "origin",
+      keepalive: payload.length < 60 * 1024,
+      headers: { "content-type": "application/json; charset=utf-8" },
+      body: payload, signal: AbortSignal.timeout(8_000),
+    });
+    const parsed = parseSharedChampionRunFinishResponse(await response.json().catch(() => null));
+    return { response, parsed };
+  };
+  if (!human) return send();
+  let retryAfter = 0;
+  try {
+    const first = await send();
+    const { response, parsed } = first;
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("retry-after"));
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) return first;
+      retryAfter = seconds * 1000;
+    } else if (response.status < 500 && response.status !== 408 && (!response.ok || parsed)) return first;
+  } catch { /* The server may already have committed the run. */ }
+  await waitForScoreRetry(retryAfter + 300 + Math.random() * 300);
+  return send();
+}
+
 export async function submitSharedChampionRunSession(
   session: SharedChampionRunSession,
   summary: SharedChampionRunSummary,
@@ -234,30 +285,19 @@ export async function submitSharedChampionRunSession(
     };
   }
   try {
-    const response = await fetch(SHARED_CHAMPION_RUN_FINISH_ENDPOINT, {
-      method: "POST",
-      // A completed run can still be in flight when the player leaves.
-      keepalive: true,
-      cache: "no-store",
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-      },
-      body: JSON.stringify({
-        runToken: session.runToken,
-        summary,
-        profileId: session.profileId,
-        tuningRevision: session.tuningRevision,
-        balanceSeason: session.balanceSeason,
-      }),
-    });
-
-    const payload = await response.json().catch(() => null);
-    const parsed = parseSharedChampionRunFinishResponse(payload);
+    const checkpoint = await checkpoints.get(session);
+    const { response, parsed } = await submitWithRetry(JSON.stringify({
+      runToken: session.runToken,
+      summary,
+      ...(checkpoint && { checkpoint }),
+      profileId: session.profileId,
+      tuningRevision: session.tuningRevision,
+      balanceSeason: session.balanceSeason,
+    }), session.profileId !== "desktop-agent");
 
     if (!response.ok) {
       if (parsed) {
-        setChampionForBoard(state, session.boardKey, parsed.champion);
-        state.status = "ready";
+        if (parsed.champion && setChampionForBoard(state, session.boardKey, parsed.champion)) state.status = "ready";
         return {
           accepted: parsed.accepted,
           updated: parsed.updated,

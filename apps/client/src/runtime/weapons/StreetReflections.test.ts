@@ -1,11 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  DirectionalLight, Matrix4, MeshStandardMaterial, Quaternion, ShaderLib, Vector2, Vector3, Vector4, WebGLRenderTarget,
+  DirectionalLight, Matrix4, MeshStandardMaterial, Quaternion, ShaderChunk, ShaderLib, Texture, Vector2, Vector3, Vector4, WebGLRenderTarget,
   type WebGLRenderer,
 } from "three";
 import { StreetReflections } from "./StreetReflections";
 import field from "./bazaarRadiance.json";
+
+test("a packed glove reuses its filtered ORM sample without aliasing separate texture channels", () => {
+  const rig = new StreetReflections();
+  const combined = new Texture(), separate = new Texture();
+  function program(ao: Texture, metal: Texture) {
+    const material = new MeshStandardMaterial({ aoMap: ao, roughnessMap: combined, metalnessMap: metal });
+    rig.install(material, false);
+    const shader = { ...ShaderLib.standard, uniforms: {} } as Parameters<typeof material.onBeforeCompile>[0];
+    material.onBeforeCompile(shader, {} as WebGLRenderer);
+    const source = shader.fragmentShader
+      .replace("#include <roughnessmap_fragment>", ShaderChunk.roughnessmap_fragment)
+      .replace("#include <aomap_fragment>", ShaderChunk.aomap_fragment)
+      .replace("#include <metalnessmap_fragment>", ShaderChunk.metalnessmap_fragment);
+    material.dispose();
+    return source;
+  }
+  const packed = program(combined, combined);
+  assert.match(packed, /vec4 texelRoughness = texture2D/);
+  assert.match(packed, /ambientOcclusion = \( texelRoughness\.r/);
+  assert.match(packed, /texelMetalness = texelRoughness/);
+  assert.doesNotMatch(packed, /texture2D\( (metalnessMap|aoMap)/);
+  assert.match(program(separate, combined), /texture2D\( aoMap/);
+  assert.match(program(combined, separate), /texture2D\( metalnessMap/);
+  assert.match(packed, /if \(directLight.visible\) RE_Direct/);
+  combined.dispose();
+  separate.dispose();
+  rig.dispose();
+});
 
 function setup(reflective: boolean) {
   const rig = new StreetReflections();

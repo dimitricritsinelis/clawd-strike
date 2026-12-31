@@ -10,11 +10,20 @@ import {
 } from "@cloudflare/build-output-utils";
 import { playConfig } from "./config.js";
 import { assetHeaders } from "./headers.js";
+import { verifyAgentPackage } from "./verifyAgentPackage.js";
 
-// Keep Vite's client build byte-for-byte intact. Only the API uses the Worker runtime.
+// Keep both 1440p movies available in Vite. Only their content-addressed
+// R2 keys ship with the Worker, so a rollback also restores its video cut.
 const root = process.cwd();
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const config = WorkerConfigSchema.parse(playConfig(process.env.HYPERDRIVE_ID ?? "", revision));
+const demoFiles = ["agent-demo.1440.mp4", "agent-demo.1440.av1.mp4"];
+const demos: Record<string, { key: string; size: number }> | undefined = process.env.DEMO_R2 === "1" ? {} : undefined;
+if (demos) for (const file of demoFiles) {
+  const data = await readFile(join("apps/client/public", file));
+  const key = createHash("sha256").update(data).digest("hex") + ".mp4";
+  demos["/" + file] = { key, size: data.length };
+}
+const config = WorkerConfigSchema.parse(playConfig(process.env.HYPERDRIVE_ID ?? "", revision, demos));
 await cleanBuildOutputDir(root);
 await writeRootConfig({ root, buildContext: { isPreview: false, mode: undefined } });
 const sourceDirectory = join(root, "apps/client/dist");
@@ -22,7 +31,7 @@ const sourceDirectory = join(root, "apps/client/dist");
 // from a local checkout or accidentally uploading local configuration.
 await writeAssets({
   root, sourceDirectory,
-  filter: path => !path.split("/").some(name => name.startsWith(".") || / \d+(\.|$)/.test(name)),
+  filter: path => !demoFiles.includes(path) && !path.split("/").some(name => name.startsWith(".") || / \d+(\.|$)/.test(name)),
 });
 const guide = await readFile(join(getWorkerAssetsDir(root), "skills.md"));
 if (!guide.equals(await readFile("apps/client/public/skills.md"))) throw new Error("Stale agent guide");
@@ -37,7 +46,7 @@ let pinned = false;
 for (const file of await readdir(join(publicRoot, "build"))) {
   if (!file.endsWith(".js")) continue;
   const source = await readFile(join(publicRoot, "build", file), "utf8");
-  if (/PRIVACY_HASH_SECRET|agent_fps_runs|agent_fps_bests|agent_fps_starts/.test(source)) {
+  if (/PRIVACY_HASH_SECRET|agent_fps_/.test(source)) {
     throw new Error("Server internals found in client JavaScript");
   }
   if (source.includes(expectedHash)) pinned = true;
@@ -68,4 +77,5 @@ await writeWorkerConfig({
   manifest: { type: "complete", mainModule, modules: { [mainModule]: { type: "esm" } } },
 });
 await readBuildOutput(root);
+await verifyAgentPackage(join(getWorkerBundleDir(root), mainModule), config);
 console.log("Packaged %s at %s", config.name, revision);

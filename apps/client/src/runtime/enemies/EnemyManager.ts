@@ -4,6 +4,7 @@ import { ENEMY_HEAD_CENTER_M, isEnemyHeadHeight } from "../combat/enemyHitZone";
 import { raycastFirstHit } from "../sim/collision/raycastAabb";
 import type { Ak47ShotEvent } from "../weapons/Ak47FireController";
 import { ASSAULT_CALL_S, getAssaultStage } from "../../../../shared/agentAssault";
+import { OVERTIME_SECONDS, SPRINT_SECONDS } from "../../../../shared/agentRanked";
 import { getWaveEnemyCount, SHARED_CHAMPION_WAVE_ENEMY_COUNT as MAX_LIVE_ENEMIES } from "../../../../shared/highScore";
 import { ENEMY_HEIGHT_M } from "./enemyDimensions";
 import { clamp01 } from "../utils/math";
@@ -13,6 +14,7 @@ import { computeListenerSpatial, createShotEnclosureSampler, type EnemyAk47ShotO
 import { closestPass, footingAt } from "../audio/worldSounds";
 import { RaiderCallsigns } from "./RaiderCallsigns";
 import { RaiderFormation } from "./RaiderFormation";
+import { assaultBurstSpacing } from "./AssaultTactics";
 import { EnemyCalls } from "./EnemyCalls";
 import type {
   RuntimeAnchorsSpec,
@@ -62,6 +64,8 @@ import {
 } from "./TacticalGraph";
 import { createLineOfSightScratch, hasLineOfSight } from "./enemyLineOfSight";
 import { PerceptionRaycaster } from "./perceptionHits";
+import type { SceneView } from "../../agent/sceneView";
+import { agentScreen, screenCell, type AgentScreen, type ScreenCell, type ScreenTarget } from "../../agent/sight";
 
 const PLAYER_HALF_WIDTH_M = PLAYER_WIDTH_M * 0.5;
 const FIXED_SPAWN_JITTER_M = 1.5;
@@ -74,6 +78,7 @@ const RESERVE_PAIR_KILLS = 3;
 const RESERVE_MIN_RANGE_M = 18;
 const RESERVE_TARGET_RANGE_M = 22;
 const RESERVE_MIN_SPACING_M = 4;
+const HUNT_PAIR_INTERVAL_S = 5;
 const VISIBLE_FALL_GRACE_S = 0.65;
 const CONTACT_LIFETIME_S = 8;
 const FOOTSTEP_LIFETIME_S = 3;
@@ -133,7 +138,6 @@ const STATE_COMMIT_S: Record<EnemyState, number> = {
 };
 
 export type VisibleTarget = {
-  size?: "small" | "medium" | "large";
   id: string;
   yawOffsetDeg: number;
   pitchOffsetDeg: number;
@@ -571,17 +575,17 @@ export class EnemyManager {
   private nextPublicTargetId = 1;
   private perceptionRaycaster?: PerceptionRaycaster;
 
-  getVisibleTargets(camera: PerspectiveCamera, enhanced = false): VisibleTarget[] {
+  getVisibleTargets(camera: PerspectiveCamera, view: true | AgentScreen, image?: SceneView): ScreenTarget[];
+  getVisibleTargets(camera: PerspectiveCamera): VisibleTarget[];
+  getVisibleTargets(camera: PerspectiveCamera, view?: true | AgentScreen, image?: SceneView): (ScreenTarget | VisibleTarget)[] {
+    const screen = view === true ? agentScreen(camera) : view;
     this.rankedSight.clear();
     const world = this.worldCollidersRef;
     if (!world || !this.visualsVisible) return [];
     camera.updateMatrixWorld(true);
-    this.scene.updateMatrixWorld(true);
-    const meshes: Mesh[] = [];
-    this.scene.traverseVisible((object) => {
-      if (object instanceof Mesh && object.layers.test(camera.layers)) meshes.push(object);
-    });
     const raycaster = this.perceptionRaycaster ??= new PerceptionRaycaster();
+    const observation = raycaster.beginObservation();
+    let meshes: Mesh[] | undefined;
     raycaster.camera = camera;
     raycaster.layers.mask = camera.layers.mask;
     const point = new Vector3();
@@ -594,15 +598,18 @@ export class EnemyManager {
     const blockers = this.controllers.filter((controller) => !controller.isDead()).map((controller) => controller.getAabb());
     // A falling corpse stays rendered for its death fall; it must not occlude.
     const deadVisuals = this.visuals.filter((_, index) => this.controllers[index]?.isDead());
-    const targets: VisibleTarget[] = [];
+    const targets: (ScreenTarget | VisibleTarget)[] = [];
+    const firstSurface = image && new Vector3();
     for (let index = 0; index < this.controllers.length; index += 1) {
       const controller = this.controllers[index]!;
       const visual = this.visuals[index];
       if (controller.isDead() || !visual) continue;
       const bounds = controller.getAabb();
-      // Sample torso then head; return only a point on this enemy's visible mesh
-      // which is also targetable by the existing combat hitboxes.
-      for (const heightFraction of [0.6, 0.9]) {
+      // A single exposed point at a corner isn't a readable silhouette.
+      // Managed controllers require two distinct samples of the visible mesh.
+      // Manual practice retains its existing one-ray angular interface.
+      let firstCell: ScreenCell | undefined;
+      for (const heightFraction of screen ? [.6, .72, .9, .83] : [.6, .9]) {
         point.set((bounds.minX + bounds.maxX) / 2, bounds.minY + (bounds.maxY - bounds.minY) * heightFraction, (bounds.minZ + bounds.maxZ) / 2);
         projected.copy(point).project(camera);
         if (Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || Math.abs(projected.z) > 1) continue;
@@ -611,40 +618,54 @@ export class EnemyManager {
         raycaster.set(camera.position, direction);
         raycaster.near = camera.near;
         raycaster.far = camera.position.distanceTo(point) + ENEMY_HALF_WIDTH_M;
-        const hit = raycaster.perceptionHits(meshes).find((entry) => {
+        // Empty corridors and fully covered opponents need no mesh walk.
+        // Build a fresh list only after a live shot can reach this sample.
+        const combatHit = this.checkRaycastHit(camera.position, direction, raycaster.far);
+        if (!combatHit.hit || combatHit.enemyId !== bounds.id) continue;
+        if (!meshes) {
+          this.scene.updateMatrixWorld(true);
+          const visible: Mesh[] = [];
+          this.scene.traverseVisible(object => {
+            if (object instanceof Mesh && object.layers.test(camera.layers)) visible.push(object);
+          });
+          meshes = visible;
+        }
+        const hit = raycaster.perceptionHits(meshes, observation).find((entry) => {
           const material = (entry.object as Mesh).material;
           const faceMaterial = Array.isArray(material) ? material[entry.face?.materialIndex ?? 0] : material;
           return faceMaterial?.visible && faceMaterial.opacity > 0
             && !deadVisuals.some((dead) => dead.ownsRenderedObject(entry.object));
         });
         if (!hit || !visual.ownsRenderedObject(hit.object)) continue;
-        const combatHit = this.checkRaycastHit(camera.position, direction, raycaster.far);
-        if (!combatHit.hit || combatHit.enemyId !== bounds.id) continue;
-        if (this.assault && this.agentSeed !== null) this.rankedSight.add(controller);
-        const targetYaw = Math.atan2(-direction.x, -direction.z);
-        const yawDelta = cameraYaw - targetYaw;
+        if (screen && !firstCell) {
+          firstCell = screenCell(screen, projected, camera.aspect) ?? undefined;
+          firstSurface?.copy(hit.point);
+          continue;
+        }
+        if (this.ranked) this.rankedSight.add(controller);
         let id = this.publicTargetIds.get(controller);
         if (!id) {
           id = `target-${this.nextPublicTargetId++}`;
           this.publicTargetIds.set(controller, id);
         }
-        const offset = (radians: number) => {
-          const deg = radians * 180 / Math.PI;
-          return enhanced ? Math.round(deg * 2) / 2 : deg;
-        };
-        const target: VisibleTarget = {
+        const target = {
           id,
-          yawOffsetDeg: offset(Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta))),
-          pitchOffsetDeg: offset(Math.atan2(direction.y, Math.hypot(direction.x, direction.z)) - cameraPitch),
           ...(this.assaultCall?.caller === controller ? { callingBackup: true as const } : {}),
         };
-        // Coarse apparent height only. The controller must infer its own
-        // lead and hit zones, including when only a partial silhouette shows.
-        if (enhanced) {
-          const angle = Math.atan2(bounds.maxY - bounds.minY, camera.position.distanceTo(point)) * 180 / Math.PI;
-          target.size = angle < 7 ? "small" : angle < 13 ? "medium" : "large";
+        if (firstCell) {
+          if (image && firstSurface) {
+            image.surface(firstSurface, .22, controller.isFiring() ? 2 : 1);
+            image.surface(hit.point, .18, target.callingBackup ? 7 : 2);
+          }
+          targets.push({ ...target, ...firstCell });
+        } else {
+          const yawDelta = cameraYaw - Math.atan2(-direction.x, -direction.z);
+          targets.push({
+            ...target,
+            yawOffsetDeg: Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta)) * 180 / Math.PI,
+            pitchOffsetDeg: (Math.atan2(direction.y, Math.hypot(direction.x, direction.z)) - cameraPitch) * 180 / Math.PI,
+          });
         }
-        targets.push(target);
         break;
       }
     }
@@ -661,7 +682,7 @@ export class EnemyManager {
     camera.updateMatrixWorld();
     const labels = this.labels;
     labels.length = 0;
-    const ranked = this.assault && this.agentSeed !== null;
+    const ranked = this.ranked;
     const world = this.worldCollidersRef;
     const blockers = this.labelBlockers;
     blockers.length = 0;
@@ -678,8 +699,8 @@ export class EnemyManager {
         // blocked name or radio V cannot linger until the next decision.
         const pos = enemy.getPosition();
         const exposed = world && (
-          hasLineOfSight(camera.position, 0, pos, ENEMY_HEIGHT_M * .9, world, blockers, this.labelSight, enemy.id)
-          || hasLineOfSight(camera.position, 0, pos, ENEMY_HEIGHT_M * .6, world, blockers, this.labelSight, enemy.id)
+          hasLineOfSight(camera.position, 0, pos, enemy.getHeightM() * .9, world, blockers, this.labelSight, enemy.id)
+          || hasLineOfSight(camera.position, 0, pos, enemy.getHeightM() * .6, world, blockers, this.labelSight, enemy.id)
         );
         if (ranked && !exposed) continue;
         label.setExposure(!!exposed, this.assaultCall?.caller === enemy);
@@ -697,7 +718,7 @@ export class EnemyManager {
   }
   private weaponAudio: WeaponAudio | null = null;
   private enemyCalls = new EnemyCalls();
-  private readonly callsigns = new RaiderCallsigns();
+  private callsigns = new RaiderCallsigns();
   private readonly formation = new RaiderFormation();
   private readonly audioLosScratch = createLineOfSightScratch();
   private shotEnclosure?: (x: number, z: number) => number;
@@ -710,6 +731,10 @@ export class EnemyManager {
   private readonly reserveIndexByEnemyId = new Map<string, number>();
   private reserves = 0;
   private readonly assault: boolean;
+  private huntZoneId: string | null = null;
+  private reportedPosition: BlackboardContact | null = null;
+  private nextHuntPairS = 0;
+  private pressureStep = 0;
   private assaultKills = 0;
   private assaultArrivals = 0;
   private assaultCall: { caller: EnemyController; endS: number; zoneId: string } | null = null;
@@ -783,7 +808,7 @@ export class EnemyManager {
   private readonly pendingSharedReports: SharedContactReport[] = [];
   private readonly zoneSearchStateByZoneId = new Map<string, ZoneSearchState>();
   private readonly squadTaskByEnemyId = new Map<string, SquadTask>();
-  private readonly openingOrders = new Map<string, { target: TacticalNode; startS: number; untilS?: number }>();
+  private readonly openingOrders = new Map<string, { target: TacticalNode; startS: number; untilS?: number; hunt?: boolean }>();
   private readonly respawnLosScratch = createLineOfSightScratch();
   private readonly tacticalPathCache = new Map<string, readonly string[]>();
   private readonly zoneDistanceCache = new Map<string, Map<string, number>>();
@@ -800,6 +825,7 @@ export class EnemyManager {
     scene: Scene,
     gameplayTuning: GameplayTuning = DESKTOP_HUMAN_GAMEPLAY_TUNING,
     simulationOnly = false,
+    private readonly headlessAgent = false,
   ) {
     this.scene = scene;
     this.gameplayTuning = gameplayTuning;
@@ -860,7 +886,70 @@ export class EnemyManager {
 
   setAgentSeed(seed: number): void {
     this.agentSeed = seed;
+    // The callsign drives posture and uniform fit. A different silhouette
+    // can hide a target behind it. Rewind this independent stream for each
+    // managed attempt, including retries that reuse the visual pool.
+    if (this.assault) this.callsigns = new RaiderCallsigns(deriveSubSeed(seed, "raider-appearance"));
     this.rankedSight.clear();
+  }
+
+  private get ranked(): boolean {
+    return this.assault && this.agentSeed !== null;
+  }
+
+  // A fast opening streak cannot skip the initial aiming window.
+  private get managedDuels(): boolean {
+    return this.ranked && this.waveElapsedS >= 20 && this.blackboard.currentTier >= 2;
+  }
+
+  private get assaultTempo(): number {
+    return 1 + .12 * this.pressureStep;
+  }
+
+  // A sighting or audible gunshot must reach a living squadmate first.
+  // Radio copies can arrive late or out of order. Count each source event
+  // once and forget an old position when the shooter relocates or goes quiet.
+  private noteReportedPosition(report: BlackboardContact): void {
+    const last = this.reportedPosition;
+    if (last && report.timeS <= last.timeS) return;
+    if (last && report.timeS - last.timeS <= CONTACT_LIFETIME_S && report.zoneId === last.zoneId
+        && last.x === report.x && last.z === report.z) {
+      last.timeS = report.timeS;
+    } else this.reportedPosition = { ...report, observedSinceS: report.timeS };
+  }
+
+  private get heldApproach(): boolean {
+    const contact = this.reportedPosition;
+    // Only change the approach after three reinforcement cycles at the same
+    // reported landmark. Leave the active fight over the public hunt alone.
+    return !!contact && contact.zoneId !== this.huntZoneId && this.waveElapsedS - contact.timeS <= CONTACT_LIFETIME_S
+      && contact.timeS - (contact.observedSinceS ?? contact.timeS) >= 3 * HUNT_PAIR_INTERVAL_S;
+  }
+
+  /** Raiders can contest the advertised room even without a player sighting. */
+  setHuntZone(zoneId: string | null): void {
+    if (zoneId === this.huntZoneId) return;
+    this.huntZoneId = zoneId;
+    this.nextHuntPairS = 0;
+    for (const [id, order] of this.openingOrders) {
+      if (order.hunt) this.openingOrders.delete(id);
+    }
+    // A quiet street produces no casualties and therefore no new reserves.
+    // When the destination rotates, send nearby idle patrols ahead on foot.
+    // Leave radio orders, active contacts and the opening rush intact.
+    if (!this.ranked || !zoneId || !this.tacticalGraph || this.waveElapsedS < 1) return;
+    const room = this.tacticalGraph.zoneById.get(zoneId);
+    if (!room) return;
+    const center = zoneCenter(room);
+    const idle: { slot: number; distance: number }[] = [];
+    for (const [slot, bot] of this.controllers.entries()) {
+      if (bot.isDead() || bot.hasDirectSight() || bot.isReloading() || this.assaultCall?.caller === bot) continue;
+      if ((this.openingOrders.get(bot.id)?.untilS ?? 0) > this.waveElapsedS) continue;
+      const pos = bot.getPosition();
+      idle.push({ slot, distance: distanceM(pos.x, pos.z, center.x, center.z) });
+    }
+    idle.sort((a, b) => a.distance - b.distance);
+    if (idle.length >= 2) this.dispatchAssaultPair(idle[0]!.slot, idle[1]!.slot, zoneId, true);
   }
 
   setKillCallback(cb: EnemyKillCallback): void {
@@ -985,6 +1074,9 @@ export class EnemyManager {
     this.assaultCall = null;
     this.nextPairS = 0;
     this.nextCallS = 0;
+    this.nextHuntPairS = 0;
+    this.pressureStep = 0;
+    this.reportedPosition = null;
     this.backupZone = null;
     this.backupDue = false;
     this.waveNumber = this.assault ? 1 : this.waveNumber + 1;
@@ -1068,8 +1160,14 @@ export class EnemyManager {
           placement.spawnY,
           this.gameplayTuning,
         );
-        if (this.sharedLoader) {
-          const visual = new EnemyVisual(name, this.scene, this.sharedLoader);
+        const pooled = this.visuals[i];
+        if (pooled) {
+          pooled.nameSprite.rename(name);
+          pooled.reset();
+          pooled.update(placement.spawnX, placement.spawnY, placement.spawnZ,
+            controller.getYaw(), true, 0, true, worldColliders.traversalSurfaces);
+        } else if (this.sharedLoader) {
+          const visual = new EnemyVisual(name, this.scene, this.sharedLoader, this.headlessAgent);
           visual.setSquad(this.squad);
           visual.setRenderVisible(this.visualsVisible);
           this.visuals.push(visual);
@@ -2238,7 +2336,7 @@ export class EnemyManager {
         target.team = controller.getTeam();
         target.position = controller.getPosition();
         target.health = controller.getHealth();
-        target.aimHeightM = ENEMY_EYE_HEIGHT_M;
+        target.aimHeightM = controller.getEyeHeightM();
         this.targetsScratch[targetCount] = target;
         targetCount += 1;
       }
@@ -2258,6 +2356,19 @@ export class EnemyManager {
     this.closingWave = closing;
     this.loneSurvivor = survivors === 1;
     const tierProfile = resolveEnemyTierProfile(this.blackboard.currentTier, this.gameplayTuning);
+    // Pressure continues after the final weapon tier. Scale the squad's
+    // response to a real sighting, never its sight range or knowledge.
+    if (this.ranked && this.blackboard.currentTier === 5) {
+      // Charge the new difficulty on the first tick after the boundary.
+      const elapsed = this.waveElapsedS - deltaSeconds + 1e-8;
+      this.pressureStep = elapsed >= SPRINT_SECONDS
+        ? 3 + Math.floor((elapsed - SPRINT_SECONDS) / OVERTIME_SECONDS)
+        : elapsed >= 90 ? 2 : elapsed >= 60 ? 1 : 0;
+      const speed = this.assaultTempo;
+      tierProfile.reactionTimeS /= speed;
+      tierProfile.maxTurnDegPerS *= 2 - 1 / speed;
+      tierProfile.spreadDeg /= Math.sqrt(speed);
+    }
     const pressureTiming = resolveEnemyPressureTiming(this.waveNumber, this.gameplayTuning);
     const pressureDurationS = Math.max(0.001, pressureTiming.fullPressureS - pressureTiming.searchStartS);
     const huntPressure = Math.min(
@@ -2287,7 +2398,7 @@ export class EnemyManager {
       if (controller.isDead()) {
         if (this.lastDirectiveByEnemyId.delete(controller.id)) {
           fallen.push({ id: controller.id, position: controller.getPosition(),
-            aimHeightM: ENEMY_EYE_HEIGHT_M, team: "enemy", health: 0 });
+            aimHeightM: controller.getEyeHeightM(), team: "enemy", health: 0 });
         }
         this.squadTaskByEnemyId.delete(controller.id);
         this.nextPlanAtSByEnemyId.delete(controller.id);
@@ -2380,6 +2491,7 @@ export class EnemyManager {
         bulletTime ? null : this.handleEnemyShot,
         this.handlePerception,
         this.formation.get(controller.id),
+        this.managedDuels && this.assaultCall?.caller !== controller,
       );
       if (bulletTime) {
         const ray = controller.firedShot();
@@ -2424,13 +2536,12 @@ export class EnemyManager {
       // The first-person near fade only applies at the same elevation.
       const eyeY = playerPos.y + playerEyeHeightM - pos.y;
       const viewerDistanceM = distanceToPlayerM < 1
-        ? Math.hypot(distanceToPlayerM, Math.max(0, -eyeY, eyeY - ENEMY_HEIGHT_M))
+        ? Math.hypot(distanceToPlayerM, Math.max(0, -eyeY, eyeY - controller.getHeightM()))
         : distanceToPlayerM;
 
       if (hitReaction) visual.triggerHitReaction(hitReaction);
 
-      // Only track a visible target. Sight, firing and damage still use the
-      // simulation's own ray and the unchanged controller bounds.
+      // Keep the rifle aligned to the same stance and aim ray as the simulation.
       const yaw = controller.getYaw();
       const engaged = controller.hasDirectSight();
       const yawDelta = engaged ? Math.atan2(pos.x - playerPos.x, pos.z - playerPos.z) - yaw : 0;
@@ -2440,11 +2551,17 @@ export class EnemyManager {
         enemyDt, controller.isGrounded(), worldColliders.traversalSurfaces,
         viewerDistanceM, {
           engaged, distance: distanceToPlayerM,
+          crouch: this.managedDuels ? controller.getCrouchProgress() : undefined,
+          jump: controller.getJumpProgress(),
+          // Follow the same enemy-time clock and tier as the actual transfer.
+          // A RELOAD order can include moving to cover before the hand leaves.
+          reloadPhase: directive && controller.isReloading()
+            ? Math.min(1, controller.getReloadElapsedS() / directive.tierProfile.reloadTimeS) : undefined,
           dashTarget: directive?.hesitating && !this.gameplayTuning.touch.enabled ? directive.movePoint : null,
           radioPhase: this.assaultCall?.caller === controller
             ? 1 - (this.assaultCall.endS - this.waveElapsedS) / ASSAULT_CALL_S : 0,
           aimYaw: Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta)),
-          aimPitch: engaged ? Math.atan2(targetY - pos.y - ENEMY_EYE_HEIGHT_M, distanceToPlayerM) : 0,
+          aimPitch: engaged ? Math.atan2(targetY - pos.y - controller.getEyeHeightM(), distanceToPlayerM) : 0,
         });
 
       // Consume contacts even during cooldown. A rig arriving mid-stride must
@@ -2456,15 +2573,16 @@ export class EnemyManager {
       // Emit a transient bearing only for a real sound. The local mute
       // switch, display refresh and number of observation reads have no say.
       if (this.onEnemySound && playerHealth > 0) {
-        if (firing && this.waveElapsedS >= this.nextHeardShotS) {
-          this.nextHeardShotS = this.waveElapsedS + .25;
-          this.nextHeardStepS = this.waveElapsedS + .25;
-          this.onEnemySound("gunshot", Math.atan2(pos.x - playerPos.x, playerPos.z - pos.z));
-        } else if (step && distanceToPlayerM < 18 && this.waveElapsedS >= this.nextHeardStepS
-          && (distanceToPlayerM < 6 || hasLineOfSight(pos, ENEMY_EYE_HEIGHT_M, playerTarget.position,
-            playerTarget.aimHeightM, worldColliders, [], this.audioLosScratch))) {
-          this.nextHeardStepS = this.waveElapsedS + .4;
-          this.onEnemySound("footstep", Math.atan2(pos.x - playerPos.x, playerPos.z - pos.z));
+        // Managed controllers get no bearing for muffled sounds. Use the
+        // rifle audio's 60 m far range and trace only when a hint is due.
+        const shotDue = firing && this.waveElapsedS >= this.nextHeardShotS && (!this.ranked || distanceToPlayerM < 60);
+        const stepDue = step && distanceToPlayerM < 18 && this.waveElapsedS >= this.nextHeardStepS;
+        const legacyCue = !this.ranked && (shotDue || distanceToPlayerM < 6);
+        if ((shotDue || stepDue) && (legacyCue || hasLineOfSight(pos, controller.getEyeHeightM(),
+          playerTarget.position, playerTarget.aimHeightM, worldColliders, [], this.audioLosScratch))) {
+          if (shotDue) this.nextHeardShotS = this.waveElapsedS + .25;
+          this.nextHeardStepS = this.waveElapsedS + (shotDue ? .25 : .4);
+          this.onEnemySound(shotDue ? "gunshot" : "footstep", Math.atan2(pos.x - playerPos.x, playerPos.z - pos.z));
         }
       }
       if (audio) {
@@ -2573,7 +2691,16 @@ export class EnemyManager {
 
     const player = this.lastPlayerPosition;
     const playerZone = findZoneForPoint(this.tacticalGraph, player.x, player.z, player.y);
-    const steps = playerZone ? this.buildZoneDistanceMap(playerZone.id) : null;
+    // A completed radio call takes precedence. Otherwise occasionally send
+    // one pair to guard the public hunt, leaving the rest of the map active.
+    // Stop sending pairs down the same defended sightline. Cover the
+    // advertised district instead, until the squad loses that report.
+    const hunt = this.ranked && this.huntZoneId && !this.backupZone
+      && (this.waveElapsedS >= this.nextHuntPairS || this.heldApproach)
+      ? this.tacticalGraph?.zoneById.get(this.huntZoneId) : null;
+    const center = hunt ? zoneCenter(hunt) : null;
+    const room = hunt ?? playerZone;
+    const steps = room ? this.buildZoneDistanceMap(room.id) : null;
     const choices: { point: PreparedSpawn; score: number }[] = [];
     for (const point of this.preparedSpawns ?? []) {
       const { node, spawnX, spawnZ } = point;
@@ -2582,7 +2709,10 @@ export class EnemyManager {
       if (distance < RESERVE_MIN_RANGE_M || (steps && !steps.has(node.zoneId))) continue;
       // Prefer nearby lanes with a short route. Never relax concealment,
       // room, or body clearance to meet the preferred distance.
-      const score = Math.abs(distance - RESERVE_TARGET_RANGE_M) + (steps?.get(node.zoneId) ?? 0) * 0.5;
+      const zonesAway = steps?.get(node.zoneId) ?? 0;
+      const score = center
+        ? distanceM(spawnX, spawnZ, center.x, center.z) + zonesAway * 4
+        : Math.abs(distance - RESERVE_TARGET_RANGE_M) + zonesAway * .5;
       choices.push({ point, score });
     }
     choices.sort((a, b) => a.score - b.score);
@@ -2612,6 +2742,10 @@ export class EnemyManager {
       this.activateReserve(second, debug, world);
       if (this.assault) {
         if (this.backupZone) this.dispatchAssaultPair(first, second, this.backupZone);
+        else if (hunt) {
+          this.dispatchAssaultPair(first, second, hunt.id, true);
+          this.nextHuntPairS = this.waveElapsedS + HUNT_PAIR_INTERVAL_S;
+        }
         this.backupZone = null;
         this.backupDue = false;
         this.nextPairS = this.waveElapsedS + .5;
@@ -2623,8 +2757,9 @@ export class EnemyManager {
   }
 
   // Split the next pair across distinct approaches to the last reported
-  // room. These one-time orders yield immediately to direct contact.
-  private dispatchAssaultPair(first: number, second: number, room: string): void {
+  // room or public hunt. Guards already inside can take up firing positions
+  // directly. These one-time orders yield immediately to direct contact.
+  private dispatchAssaultPair(first: number, second: number, room: string, hunt = false): void {
     const graph = this.tacticalGraph;
     if (!graph) return;
     const entries = graph.zoneNodes.get(room)?.filter(node => node.tags.includes("entry-node")) ?? [];
@@ -2633,14 +2768,15 @@ export class EnemyManager {
       const pos = controller.getPosition();
       const from = findNearestTacticalNode(graph, pos.x, pos.z);
       if (!from) continue;
-      const target = entries.map(node => ({ node, path: this.findTacticalPathCached(from.id, node.id, true) }))
+      const outside = !hunt || from.zoneId !== room;
+      const target = entries.map(node => ({ node, path: this.findTacticalPathCached(from.id, node.id, outside) }))
         .filter(({ path, node }) => path.at(-1) === node.id)
         .sort((a, b) => this.routeLength(a.path) - this.routeLength(b.path))[0]?.node
         ?? graph.nodeById.get(graph.zoneCenterNodeIds.get(room)!);
       if (!target) continue;
       const index = entries.indexOf(target);
       if (index >= 0) entries.splice(index, 1);
-      this.openingOrders.set(controller.id, { target, startS: 0, untilS: this.waveElapsedS + 8 });
+      this.openingOrders.set(controller.id, { target, startS: 0, untilS: this.waveElapsedS + 8, hunt });
     }
   }
 
@@ -2712,15 +2848,17 @@ export class EnemyManager {
   }
 
   private enemySoundPosition(
-    source: Pick<EnemyController, "id" | "getPosition">, player: EnemyTarget, rangeM: number, world: WorldColliders,
+    source: Pick<EnemyController, "id" | "getPosition"> & Partial<Pick<EnemyController, "getEyeHeightM">>,
+    player: EnemyTarget, rangeM: number, world: WorldColliders,
   ): EnemyAk47ShotOptions {
     const pos = source.getPosition();
+    const eyeHeight = source.getEyeHeightM?.() ?? ENEMY_EYE_HEIGHT_M;
     const spatial = this.audioListener
-      ? computeListenerSpatial(this.audioListener.matrixWorld.elements, pos.x, pos.y + ENEMY_EYE_HEIGHT_M, pos.z)
+      ? computeListenerSpatial(this.audioListener.matrixWorld.elements, pos.x, pos.y + eyeHeight, pos.z)
       : { pan: 0, behind: 0 };
     // Query geometry only when a cue actually plays. Bodies and the
     // shooter's facing direction do not block sound.
-    const occluded = !hasLineOfSight(pos, ENEMY_EYE_HEIGHT_M, player.position, player.aimHeightM,
+    const occluded = !hasLineOfSight(pos, eyeHeight, player.position, player.aimHeightM,
       world, [], this.audioLosScratch);
     const solid = occluded && this.audioLosScratch.hit.colliderKind !== "prop";
     return { sourceId: source.id, distanceM: rangeM, ...spatial, occluded, solid };
@@ -2728,7 +2866,7 @@ export class EnemyManager {
 
   private reportWitnessedDeath(fallen: EnemyController, player: EnemyTarget, world: WorldColliders): void {
     const position = fallen.getPosition();
-    const target: EnemyTarget = { id: fallen.id, position, aimHeightM: ENEMY_EYE_HEIGHT_M, team: "enemy", health: 0 };
+    const target: EnemyTarget = { id: fallen.id, position, aimHeightM: fallen.getEyeHeightM(), team: "enemy", health: 0 };
     for (const witness of this.controllers) {
       if (witness.isDead()) continue;
       const pos = witness.getPosition();
@@ -2749,8 +2887,10 @@ export class EnemyManager {
     tier: number,
   ): void {
     const clampedTier = clampEnemyTier(tier);
-    const attackerLimit = this.gameplayTuning.waves.simultaneousAttackerLimitByTier[clampedTier]!;
-    const staggerS = this.gameplayTuning.waves.burstStartStaggerMsByTier[clampedTier]! / 1_000;
+    const attackerLimit = Math.min(MAX_LIVE_ENEMIES,
+      this.gameplayTuning.waves.simultaneousAttackerLimitByTier[clampedTier]! + Math.floor(this.pressureStep / 2));
+    const spacing = this.managedDuels ? assaultBurstSpacing(this.waveElapsedS) : 1;
+    const staggerS = this.gameplayTuning.waves.burstStartStaggerMsByTier[clampedTier]! / 1_000 / this.assaultTempo * spacing;
     const usesCoordination = attackerLimit < MAX_LIVE_ENEMIES || staggerS > 0;
 
     if (!usesCoordination) {
@@ -2769,6 +2909,10 @@ export class EnemyManager {
         this.assaultCall?.caller !== controller
         && (directive.tacticalAllowFire ?? directive.allowFire)
         && directive.hasDirectSight
+        // A bot still rounding a corner cannot start a burst. Granting it a
+        // token would stall the entire squad until it reached its waypoint.
+        && (!this.ranked
+          || (directive.state !== "ROTATE" && directive.state !== "RELOAD" && directive.state !== "FALLBACK" && !controller.isReloading()))
       ))
       .map(({ controller }) => controller.id);
     const candidateIdSet = new Set(candidateIds);
@@ -2885,7 +3029,7 @@ export class EnemyManager {
           const second = liveControllers[j]!;
           const firstPos = first.getPosition();
           const secondPos = second.getPosition();
-          if (firstPos.y >= secondPos.y + ENEMY_HEIGHT_M || secondPos.y >= firstPos.y + ENEMY_HEIGHT_M) continue;
+          if (firstPos.y >= secondPos.y + second.getHeightM() || secondPos.y >= firstPos.y + first.getHeightM()) continue;
           let dx = secondPos.x - firstPos.x;
           let dz = secondPos.z - firstPos.z;
           let distance = Math.hypot(dx, dz);
@@ -3060,10 +3204,9 @@ export class EnemyManager {
     const report = this.sharedKnowledgeByEnemyId.get(controller.id);
     const supported = knowledge && report?.zoneId === knowledge.zoneId && this.isHeldPosition(report);
     const flank = !fallingBack && !previousTask?.advancing && knowledge && currentNode && (supported || previousTask?.entryId)
-      ? this.pickFlankEntry(controller.id, activeRole, currentNode, knowledge, previousTask, report?.sourceEnemyId)
+      ? this.pickFlankEntry(controller.id, activeRole, currentNode, knowledge, previousTask, report)
       : null;
-    // Reserve one direct approach and one flank. The other shooters
-    // can hold their angles without crowding the same point.
+    // Reserve one direct approach. Flankers take separate entrances.
     const advance = !fallingBack && !flank && supported && !this.closingWave
       && distanceM(controllerPos.x, controllerPos.z, report.x, report.z) > 7
       && this.leadsApproach(controller.id, report);
@@ -3278,7 +3421,8 @@ export class EnemyManager {
     const atPreviousMoveNode = previousMoveNode
       && distanceM(controllerPos.x, controllerPos.z, previousMoveNode.x, previousMoveNode.z) <= ENEMY_MIN_NODE_RADIUS_M;
     const pathStart = previousMoveNode ?? currentNode;
-    const viaGate = Boolean(flank || patrol?.tags.includes("entry-node"));
+    const viaGate = Boolean(flank || (patrol?.tags.includes("entry-node")
+      && !(order?.hunt && pathStart?.zoneId === patrol.zoneId)));
     const path = this.findTacticalPathCached(pathStart?.id ?? null, targetNode?.id ?? null, viaGate);
     // Distinct portal and zone nodes can occupy the same position. Skip those
     // zero-length steps instead of pointing at an already-reached waypoint.
@@ -3300,6 +3444,15 @@ export class EnemyManager {
     if (moveNode && (moveNode !== targetNode || ((advance || flank || (this.loneSurvivor && !hasDirectSight)) && !atTargetNode))
       && state !== "RELOAD" && state !== "FALLBACK") {
       state = "ROTATE";
+    }
+    // A close, exposed patrol can fight along its next leg. A doorway or
+    // committed flank still takes priority over any lateral maneuver.
+    const pressLane = this.managedDuels && hasDirectSight && state === "ROTATE" && !flank
+      && !moveNode?.tags.includes("entry-node") && playerDistance <= 5 + this.blackboard.currentTier * 1.5;
+    if (pressLane) {
+      state = "PRESSURE";
+      allowFire = true;
+      debugReason = "close lane pressure";
     }
     if (flank) debugReason = "alternate entrance";
     const focusPoint = !knowledge && (searchBelief || patrol) && moveNode && state === "ROTATE"
@@ -3364,12 +3517,13 @@ export class EnemyManager {
       movePoint: cover?.point ?? movePoint,
       approachingDoor: !cover && !!moveNode?.tags.includes("entry-node"),
       hesitating: !!cover && this.waveElapsedS + 1e-9 < cover.dashAtS,
-      holdPoint: cover?.point ?? holdPoint,
+      holdPoint: cover?.point ?? (pressLane ? movePoint : holdPoint),
       focusPoint,
       peekOffsetM: activeRole === "anchor" ? 0.7 : activeRole === "flanker" ? 1.1 : 0.9,
       tacticalAllowFire: allowFire,
       allowFire,
-      aggressive: state === "PRESSURE" || (state === "ROTATE" && (!!patrol || (this.closingWave && !hasDirectSight))),
+      aggressive: state === "PRESSURE" || (state === "ROTATE" && (!!patrol || (this.closingWave && !hasDirectSight)
+        || (this.pressureStep > 0 && !!(flank || advance)))),
       hasDirectSight,
       directiveAgeS: this.waveElapsedS - startedAtS,
       debugReason,
@@ -3535,11 +3689,11 @@ export class EnemyManager {
       && report.timeS - (report.observedSinceS ?? report.timeS) >= HELD_POSITION_S;
   }
 
-  // A sustained contact can draw one supporting bot around a different
-  // entrance. Reserve that door and route to it from OUTSIDE the room.
+  // A sustained contact can draw support around a different entrance.
+  // Reserve that door and route to it from OUTSIDE the room.
   private pickFlankEntry(
     enemyId: string, role: EnemyRole, current: TacticalNode,
-    lead: BlackboardContact, previous: SquadTask | undefined, witnessId: string | undefined,
+    lead: BlackboardContact, previous: SquadTask | undefined, report: BlackboardContact | undefined,
   ): TacticalNode | null {
     const graph = this.tacticalGraph;
     const room = lead.zoneId;
@@ -3548,13 +3702,23 @@ export class EnemyManager {
       this.squadTaskByEnemyId.set(enemyId, previous);
       return graph.nodeById.get(previous.entryId) ?? null;
     }
-    if (role !== "flanker" && role !== "roamer" && !this.closingWave) return null;
+    // Only repeated, delivered reports of the same room justify a second
+    // flank. Relocating or going quiet breaks the chain of confirmations.
+    const pincer = this.managedDuels && this.blackboard.currentTier >= 3;
+    const confirmS = Math.max(HELD_POSITION_S, 8 - this.blackboard.currentTier - Math.max(0, this.pressureStep - 1));
+    const surround = pincer && report?.zoneId === room && this.isHeldPosition(report)
+      && report.timeS - (report.observedSinceS ?? report.timeS) >= confirmS;
+    if (role !== "flanker" && role !== "roamer" && !this.closingWave && !(surround && role === "rifler")) return null;
     // Split from the actual point man when one is advancing. The radio
     // witness may be holding a third angle, or may already be down.
-    let partnerId = witnessId;
+    let partnerId = report?.sourceEnemyId;
+    let claimed: string | undefined;
     for (const task of this.squadTaskByEnemyId.values()) {
       if (task.zoneId !== room) continue;
-      if (task.entryId) return null;
+      if (task.entryId) {
+        if (!surround || claimed) return null;
+        claimed = task.entryId;
+      }
       if (task.advancing) partnerId = task.enemyId;
     }
     const partner = this.controllers.find(bot => bot.id === partnerId && !bot.isDead() && bot.id !== enemyId);
@@ -3569,7 +3733,7 @@ export class EnemyManager {
     let best: TacticalNode | null = null;
     let limit = distanceM(current.x, current.z, lead.x, lead.z) + 28;
     for (const entry of entries) {
-      if (entry.id === main.id) continue;
+      if (entry.id === main.id || entry.id === claimed) continue;
       const route = this.findTacticalPathCached(current.id, entry.id, true);
       if (route.at(-1) !== entry.id) continue;
       const length = this.routeLength(route);
@@ -3689,7 +3853,7 @@ export class EnemyManager {
       sharedTrust: 0.24 + huntPressure * 0.68,
       collapseWeight: huntPressure,
       commitScale: 1 - huntPressure * 0.58,
-      radioDelayScale: 1 - huntPressure * 0.45,
+      radioDelayScale: (1 - huntPressure * 0.45) / this.assaultTempo,
       overdueCollapseS: 3.25 - huntPressure * 1.85,
       searchRadiusBonusM: 2 + huntPressure * 12,
       fullHunt: huntPressure >= 1.0,
@@ -3766,6 +3930,7 @@ export class EnemyManager {
         continue;
       }
       this.storeKnowledge(this.sharedKnowledgeByEnemyId, report.targetEnemyId, report.contact);
+      if (this.ranked) this.noteReportedPosition(report.contact);
     }
     this.pendingSharedReports.length = 0;
     this.pendingSharedReports.push(...pending);
@@ -4131,6 +4296,7 @@ export class EnemyManager {
   }
 
   resetKnowledgeForDebug(): void {
+    this.reportedPosition = null;
     for (const plan of this.directiveMemoryByEnemyId.values()) plan.finishSearch = undefined;
     this.blackboard.lastSeenPlayer = null;
     this.blackboard.lastHeardPlayer = null;
@@ -4170,7 +4336,7 @@ export class EnemyManager {
   /** Choose by screen distance. Both idle tracking and each due round read live combat bounds. */
   findAimbotTarget(camera: PerspectiveCamera, out: Vector3): boolean {
     const world = this.worldCollidersRef;
-    if (!world || !this.visualsVisible) return false;
+    if (this.ranked || !world || !this.visualsVisible) return false;
     camera.updateMatrixWorld();
     const eye = camera.position;
     const projected = this.aimSight.origin;
@@ -4263,11 +4429,15 @@ export class EnemyManager {
   }
 
   dispose(scene: Scene): void {
-    this.projectiles.clear();
     for (const visual of this.visuals) {
       visual.dispose(scene);
     }
     this.visuals = [];
+    this.clearRunState();
+  }
+
+  private clearRunState(): void {
+    this.projectiles.clear();
     this.labels.length = 0;
     this.controllers = [];
     this.waveNames = [];
@@ -4304,8 +4474,15 @@ export class EnemyManager {
     this.debugPlayerIntelSuppressedUntilS = 0;
   }
 
-  fullDispose(scene: Scene): void {
-    this.dispose(scene);
+  resetForRun(scene: Scene): void {
+    // Managed Agent lives always use the same squad. Reuse its rigs and
+    // compiled materials across retries just as we do for reinforcements.
+    // Recreate the controllers so each replay starts from pristine AI state.
+    if (this.ranked && this.visuals.length === MAX_LIVE_ENEMIES) this.clearRunState();
+    else this.dispose(scene);
+    this.currentPlayerHeightM = PLAYER_HEIGHT_M;
+    this.currentPlayerEyeHeightM = PLAYER_EYE_HEIGHT_M;
+    this.huntZoneId = null;
     this.waveNumber = 0;
     this.worldCollidersRef = null;
     this.tacticalGraph = null;

@@ -80,6 +80,7 @@ async function captureDesktopState(browser, outputDir) {
 
   await gotoReadyLoadingScreen(page);
   await page.getByTestId("agent-mode").click();
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
   await page.waitForSelector("#start[data-name-entry-visible=\"true\"]");
   await page.waitForTimeout(500);
@@ -120,6 +121,7 @@ async function captureMobileState(browser, outputDir) {
 
   await gotoReadyLoadingScreen(page);
   await page.getByTestId("agent-mode").click();
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
   await page.waitForSelector("#start[data-name-entry-visible=\"true\"]");
   await page.waitForTimeout(500);

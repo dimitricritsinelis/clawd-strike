@@ -1,6 +1,7 @@
 import type { PublicAgentObserveState } from "../runtime/bootstrap/runtimeState";
 import type { AgentAction } from "../runtime/input/AgentAction";
 import type { AgentTurnBudget } from "../../../shared/agentRanked";
+import type { AgentScreen, ScreenCell } from "./sight";
 
 /** All adjustments are in [0, 1]. The starter plays at the midpoint. */
 export type PilotStyle = {
@@ -11,30 +12,45 @@ export type PilotStyle = {
   turnRate?: number;
 };
 
-type Sight = { yawOffsetDeg: number; pitchOffsetDeg: number };
-type Target = PublicAgentObserveState["perception"]["visibleTargets"][number];
-// These are aiming estimates, not hidden damage-zone samples or distances.
-const sizeEstimate = { small: 5, medium: 10, large: 18 };
-function scale(target: Target) {
-  return target.size ? sizeEstimate[target.size] : 0;
-}
-const RAD = Math.PI / 180;
-
-const sectors = ["front", "front-right", "right", "back-right", "back", "back-left", "left", "front-left"];
+const directions = ["front", "front-right", "right", "back-right", "back", "back-left", "left", "front-left"];
 const release = {
   moveX: 0, moveZ: 0, lookYawDelta: 0, lookPitchDelta: 0,
   crouch: false, jump: false, fire: false, reload: false,
 };
 const clamp = (n: number, max: number) => Math.min(max, Math.max(-max, n));
 const dial = (n = .5) => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : .5;
-const angle = (s: Sight) => Math.hypot(s.yawOffsetDeg, s.pitchOffsetDeg);
 const wrap = (degrees: number) => degrees - Math.round(degrees / 360) * 360;
+const RAD = Math.PI / 180;
 
-/**
- * A 12 Hz pilot using only public observations. Aim is relative to the player's
- * view. No map script, game objects, hidden contacts or wall-clock timers.
- */
+// Only the standalone starter uses this rough point-and-shoot behavior.
+// The external policy sees neither the estimate nor the starter's trigger.
+function demoAim(screen: AgentScreen, sights: readonly ScreenCell[]) {
+  let pick: ScreenCell | undefined;
+  const middle = (screen.width - 1) / 2;
+  for (const item of sights) {
+    if (!pick || Math.abs(item.x - middle) < Math.abs(pick.x - middle)) pick = item;
+  }
+  if (!pick) return;
+  const scale = 2 * Math.tan(screen.verticalFovDeg * RAD / 2) / screen.height;
+  return {
+    yaw: Math.atan((pick.x - middle) * scale) / RAD,
+    pitch: Math.atan(((screen.height - 1) / 2 - pick.y) * scale) / RAD,
+  };
+}
+
+/** A serviceable first life using only player-visible controls. Track the
+ * visible point and take a local exit. Leave prediction, head height, target
+ * ordering, buff combinations and planning a route to the player’s policy. */
 export function createPilot(style: PilotStyle = {}) {
+  return createDriver(style, true);
+}
+
+/** Safe default for a live policy, including missed or invalid replies. */
+export function createNavigator(style: PilotStyle = {}) {
+  return createDriver(style, false);
+}
+
+function createDriver(style: PilotStyle, demo: boolean) {
   const aggression = dial(style.aggression);
   const evasion = dial(style.evasion);
   const loot = dial(style.loot);
@@ -44,190 +60,157 @@ export function createPilot(style: PilotStyle = {}) {
   let run = createRun();
 
   function createRun() {
-    let previous: Target | undefined;
-    let lastYaw = 0, dip = 0;
-    let lastEvent = 0, lookToward = 0, bearingAge = 15;
-    let soundAge = 15, heard = 0;
-    let stride = 1, strafeTicks = 0, blockedTicks = 0, retreat = 0, wallTurn = 0;
-    let walkingAngle = 0, search = 1;
-    let scanTicks = 0, shotAge = 60, firing = false;
-    let orbTicks = 0, orbRetry = 0;
-    return (obs: PublicAgentObserveState, turns?: AgentTurnBudget): AgentAction => {
-      const { health, ammo, activeBuffs } = obs;
-      if (!obs.runtimeReady || !obs.gameplay.alive || !ammo) return { ...release };
-      const { movementBlocked, visibleTargets, visibleOrbs, nearWall } = obs.perception;
-      const active = (name: string) => activeBuffs?.some(b => b.name === name);
-      const steady = active("Bottomless Mag");
-      const protectedNow = active("God Mode");
-      const rush = active("Adrenaline Rush");
-      const accurateMove = rush || steady;
-      const locked = active("Aimbot");
-      const critical = !protectedNow && (health ?? 100) <= 35;
-      shotAge++;
-      bearingAge++;
-      soundAge++;
-      for (const event of obs.feedback?.recentEvents ?? []) {
+    let lastEvent = 0, heard = 0, soundAge = 0, step = 0;
+    let heading: number | undefined, incoming = false;
+    let lastRoom: string | null = null, room: string | null = null, exit = "", hunt = "";
+    const centers = new Map<string, { x: number; z: number }>();
+    let held = false;
+    let searching = 0;
+    let stride = 1, blocked = 0, backstep = 0, escape = 0, orbTicks = 0, skipOrb = 0;
+    let lastBlock = -30, detour = 0;
+    return (o: PublicAgentObserveState, budget?: AgentTurnBudget): AgentAction => {
+      if (!o.runtimeReady || !o.gameplay.alive || !o.ammo) return { ...release };
+      const { ammo, navigation } = o;
+      for (const zone of navigation?.map ?? []) centers.set(zone.id, zone);
+      const sight = o.perception;
+      const { nearWall, movementBlocked } = sight;
+      const bottomless = o.activeBuffs?.some(b => b.name === "Bottomless Mag");
+      // The SDK may have changed the last turn. Read the real view rather
+      // than accumulating what the pilot happened to request.
+      if (heading != null && navigation && heard) heard = wrap(heard + heading - navigation.headingDeg);
+      heading = navigation?.headingDeg;
+      if (++soundAge > 11) heard = 0;
+      if (demo) for (const event of o.feedback?.recentEvents ?? []) {
         if (event.id <= lastEvent) continue;
         lastEvent = event.id;
         if ((event.type === "damage-taken" || event.type === "footstep" || event.type === "gunshot") && event.direction) {
-          const sector = sectors.indexOf(event.direction);
-          if (sector < 0) continue;
-          const bearing = sector === 4 ? (lastYaw < 0 ? -180 : 180) : wrap(45 * sector);
-          if (event.type === "damage-taken") {
-            lookToward = bearing;
-            bearingAge = 0;
-          } else if (event.type === "gunshot" || soundAge >= 6 || Math.abs(heard) < 1) {
-            // One coarse hint to investigate. A footstep can be behind
-            // cover, and only a visible sighting permits a shot.
-            heard = bearing;
+          if (event.type === "footstep" && Math.abs(heard) > 1 && soundAge < 6) continue;
+          const sector = directions.indexOf(event.direction);
+          if (sector >= 0) {
+            heard = sector === 4 ? stride * 180 : wrap(sector * 45);
+            incoming = event.type === "damage-taken";
             soundAge = 0;
           }
         }
       }
-      if (bearingAge > 14) lookToward = 0;
-      if (soundAge > 10) heard = 0;
-      if (movementBlocked) blockedTicks++;
-      else blockedTicks = 0;
-      if (retreat > 0) retreat--;
-      if (blockedTicks >= 2) {
-        // Reverse the last movement, not the current view. A failed backstep
-        // means a corner. Try a perpendicular direction instead of oscillating.
-        walkingAngle += retreat ? 90 : 180;
-        if (!retreat) {
+
+      // A controller gets a moving start and collision recovery. It owns
+      // the route, responses to sound, target choice and every shot.
+      const objective = demo ? o.assault?.hunt : undefined;
+      const destination = objective?.next ?? objective;
+      if (destination && destination.zone !== hunt) {
+        hunt = destination.zone;
+        exit = "";
+      }
+      if (navigation?.zone && navigation.zone !== room) {
+        lastRoom = room;
+        room = navigation.zone;
+        exit = "";
+      }
+      if (++step % Math.round(18 - 9 * evasion) === 0) stride *= -1;
+      if (movementBlocked) {
+        if (++blocked >= 2 && backstep === 0) {
+          detour = step - lastBlock <= 18 ? (detour + 1) % 4 : 0;
+          lastBlock = step;
+          backstep = detour ? 8 : 5;
           stride *= -1;
-          wallTurn = stride * 62;
+          exit = "";
         }
-        retreat = 5;
-        strafeTicks = 8;
-        blockedTicks = 0;
-      }
-      if (--strafeTicks <= 0) {
-        stride *= -1;
-        strafeTicks = Math.round(17 - evasion * 9);
-      }
+      } else blocked = 0;
 
-      // Hold the current duel. A nearby caller is worth a short detour,
-      // but avoid chasing the far corner while another raider closes in.
-      let target: Target | undefined;
-      let priority = -Infinity;
-      for (const contact of visibleTargets) {
-        const value = (contact.id === previous?.id ? 14 : 0) + (contact.callingBackup ? 21 : 0)
-          + scale(contact) * .7 - angle(contact);
-        if (value > priority) {
-          target = contact;
-          priority = value;
-        }
-      }
-      // Orbs have no type, identity or range hint. Collect the nearest to
-      // the sight between fights, or take a quick shot during a safe trade.
-      let pickup: Sight | undefined;
-      if (orbRetry > 0) orbRetry--;
-      if (!orbRetry && ammo.mag > 0 && !ammo.reloading) {
-        const trade = loot * 14 - 5 + (critical ? 3 : 0);
-        let limit = target ? (target.callingBackup ? 0 : trade) : Infinity;
-        for (const orb of visibleOrbs ?? []) {
-          const gap = angle(orb);
-          if (gap < limit) { limit = gap; pickup = orb; }
-        }
-      }
+      const target = demo && sight.screen ? demoAim(sight.screen, sight.visibleTargets) : undefined;
+      if (skipOrb > 0) skipOrb--;
+      const orb = demo && sight.screen && !target && !skipOrb && !ammo.reloading && (bottomless || ammo.mag)
+        ? demoAim(sight.screen, sight.visibleOrbs) : undefined;
+      const pickup = orb && Math.abs(orb.yaw) <= 10 + loot * 60 ? orb : undefined;
+      const focus = target ?? pickup;
+      let fire = false, moveZ = .42 + .48 * aggression, moveX = 0;
+      let yaw = 0, tilt = 0;
+      const ready = !ammo.reloading && (bottomless || ammo.mag > 0);
 
-      const focus = pickup ?? target;
-      let yaw = 0, tilt = 0, forward = 0, side = 0;
-      let fire = false, reload = false;
+      const contact = demo && sight.visibleTargets.length > 0;
       if (focus) {
-        scanTicks = 0;
-        wallTurn = 0;
-        heard = 0;
-        const same = !!previous && target?.id === previous.id && !pickup;
-        const size = target && !pickup ? scale(target) : 0;
-        let lead = 0;
-        if (same && previous) {
-          // Subtract our own turn from apparent drift. Lead by a fraction of
-          // a decision to cover the next shot's cooldown, not a full frame.
-          const drift = wrap(focus.yawOffsetDeg + lastYaw - previous.yawOffsetDeg);
-          lead = clamp(drift * (firing ? .32 : .1), Math.min(2, size * .12));
-        }
-        const desired = focus.yawOffsetDeg + lead;
-        const aimStep = same ? turn : Math.max(2, turn - (lastYaw * desired < 0 ? Math.abs(lastYaw) * .85 : 0));
-        yaw = clamp(desired, aimStep);
-        // Aim above the visible torso by a fraction of its apparent size.
-        // Stronger precision prioritizes the head over a safer chest hit.
-        const desiredTilt = focus.pitchOffsetDeg + size * (.255 + .11 * precision);
-        tilt = clamp(desiredTilt, Math.min(11, aimStep));
-        const aligned = Math.hypot(desired - yaw, desiredTilt - tilt) <= .16;
-        const settle = !accurateMove && size < 6 + 6 * precision;
-        const underFire = bearingAge < 8 && !protectedNow;
-        if (!settle || !aligned || ammo.reloading) {
-          side = stride * (ammo.reloading ? .84 : .14 + evasion * .46 + (underFire ? .22 : 0));
-          forward = size >= 18 ? -.36 : (aggression - .25) * .56;
-        }
-        if (pickup) {
-          side = 0;
-          forward = 0;
-          // A pickup may be leaving view or just beyond an obstruction.
-          // Never keep dumping a magazine into it.
-          if (++orbTicks >= 6) { orbTicks = 0; orbRetry = 12; }
-        } else orbTicks = 0;
-        const precisionTap = settle && !underFire && !pickup && !!target && size < 4 + 5 * precision;
-        fire = aligned && (ammo.mag > 0 || !!steady) && !(locked && firing)
-          && (!precisionTap || shotAge >= 4);
+        searching = 0;
+        heard = escape = 0;
+        yaw = clamp(focus.yaw, turn);
+        tilt = clamp(focus.pitch, 11);
+        const aligned = Math.hypot(focus.yaw - yaw, focus.pitch - tilt) <= .2;
+        fire = !!ready && aligned && !(held && o.activeBuffs?.some(b => b.name === "Aimbot"));
+        moveX = stride * (.15 + .5 * evasion);
+        moveZ = .38 * aggression;
+        if (pickup || (aligned && !ammo.reloading && precision >= .5)) moveX = moveZ = 0;
+        if (pickup && ++orbTicks >= 6) { skipOrb = 12; orbTicks = 0; }
+        if (!pickup) orbTicks = 0;
       } else {
+        searching++;
         orbTicks = 0;
-        // Sweep around the direction of travel between fights. A blocked
-        // advance earns a backstep and a committed turn to find another lane.
-        scanTicks++;
-        if (scanTicks === 1) search = Math.abs(lastYaw) >= 1 ? Math.sign(lastYaw) : -stride;
-        if (scanTicks % 48 === 24 && !wallTurn) wallTurn = search * 112;
-        if (nearWall?.front && !wallTurn) {
-          search = Number(nearWall.left) - Number(nearWall.right) || search;
-          wallTurn = search * 62;
+        const exits = navigation?.exits ?? [];
+        let gate = exits.find(e => e.to === exit);
+        if (!gate && exits.length) {
+          // Locally favor a fresh opening. No shortest path or hidden waypoints.
+          const cost = (e: typeof exits[number]) => {
+            const toward = destination && (objective?.next || !objective?.inside)
+              ? Math.abs(wrap(destination.bearingDeg - e.bearingDeg)) : 0;
+            return (e.to === lastRoom ? 240 : 0) + Math.abs(e.bearingDeg) * .45 + toward + e.distance;
+          };
+          gate = exits.reduce((a, b) => cost(a) <= cost(b) ? a : b);
+          exit = gate.to;
         }
-        if (!nearWall?.front && wallTurn && scanTicks < 24) wallTurn = clamp(wallTurn, 20);
-        if (Math.abs(lookToward) >= 1) yaw = clamp(lookToward, turn * 1.1);
-        else if (Math.abs(heard) >= 1) yaw = clamp(heard, turn * 1.8);
-        else if (Math.abs(wallTurn) > .5) {
-          yaw = clamp(wallTurn, 7.5);
-          wallTurn -= yaw;
-        } else if (scanTicks > 4) {
-          const phase = (scanTicks - 4) % 44;
-          yaw = search * 4.2 * Math.sin(phase * Math.PI / 11);
+        if (nearWall?.front && !escape) {
+          escape = (Number(nearWall.left) - Number(nearWall.right) || stride) * 70;
         }
-        tilt = clamp(-dip, 7);
-        forward = .20 + aggression * .37;
-        side = stride * (.12 + evasion * .3);
-        if (nearWall?.front) {
-          forward = -.08;
-          side = (Number(nearWall.left) - Number(nearWall.right)) * .45;
+        if (Math.abs(escape) > 1) {
+          yaw = clamp(escape, turn);
+          moveZ = nearWall?.front ? -.15 : .5;
+          moveX = Math.sign(escape) * .6;
+          escape -= yaw;
+        } else if (Math.abs(heard) >= 1) {
+          yaw = clamp(heard, turn * (!incoming && soundAge < 4 ? 1.8 : 1.1));
+        } else if (gate) {
+          yaw = clamp(gate.bearingDeg, turn);
+        } else if (demo) {
+          yaw = Math.sin(step * Math.PI / 15) * 4;
         }
-        reload = !ammo.reloading && ammo.reserve > 0 && !steady && ammo.mag <= 11 + precision * 6;
+        if (gate && !escape && !nearWall?.front) {
+          const relative = (gate.bearingDeg - yaw) * RAD;
+          const listen = Math.abs(heard) > 1;
+          const checking = searching < 24 && objective?.inside && objective.kills < objective.goal;
+          const pace = moveZ * (checking || listen ? .45 : 1);
+          moveX = Math.sin(relative) * pace;
+          moveZ = Math.cos(relative) * pace;
+        }
+        if (demo) tilt = clamp(-(navigation?.pitchDeg ?? 0), 7);
       }
-      // Break off a search before spending the last aiming correction.
-      // A partial turn never counts as a lined-up shot.
-      if (turns && yaw) {
-        const available = yaw < 0 ? -turns.minYawDelta : turns.maxYawDelta;
+      if (budget && yaw) {
+        const available = yaw < 0 ? -budget.minYawDelta : budget.maxYawDelta;
         if (!focus && available < 42) yaw = 0;
         if (Math.abs(yaw) > available) {
           yaw = available < 5 ? 0 : clamp(yaw, available);
           fire = false;
         }
       }
-      if (rush) { side *= .68; forward *= .68; }
-      if (retreat) {
-        walkingAngle = wrap(walkingAngle - yaw);
-        forward = .8 * Math.cos(walkingAngle * RAD);
-        side = .8 * Math.sin(walkingAngle * RAD);
-      } else if (forward || side) walkingAngle = Math.atan2(side, forward) / RAD;
-      if (ammo.mag === 0 && ammo.reserve > 0 && !ammo.reloading && !steady) reload = true;
-      if (fire) shotAge = 0;
-      firing = fire;
-      previous = pickup ? undefined : target;
-      lastYaw = yaw;
-      dip = target && !pickup ? 0 : clamp(dip + tilt, 89);
-      lookToward = Math.abs(lookToward) < 1 ? 0 : wrap(lookToward - yaw);
-      heard = Math.abs(heard) < 1 ? 0 : wrap(heard - yaw);
+      if (backstep) {
+        // Backing up can keep pushing into the very same corner while
+        // looking at a fight. Re-enter the room even when facing its exit.
+        const center = navigation?.zone && centers.get(navigation.zone);
+        if (center && Math.hypot(center.x - navigation.x, center.z - navigation.z) > 1) {
+          const angle = Math.atan2(center.x - navigation.x, navigation.z - center.z)
+            - (navigation.headingDeg + yaw) * RAD + detour * Math.PI / 2;
+          moveX = Math.sin(angle);
+          moveZ = Math.cos(angle);
+        } else {
+          moveZ = -.75;
+          moveX = stride * .5;
+        }
+        backstep--;
+      }
+      if (!navigation) heard = Math.abs(heard) < 1 ? 0 : wrap(heard - yaw);
+      else if (Math.abs(heard - yaw) < 1) heard = 0;
+      held = fire;
       return {
-        moveX: side, moveZ: forward, lookYawDelta: yaw, lookPitchDelta: tilt,
-        fire, reload, crouch: false, jump: false,
+        moveX, moveZ, lookYawDelta: yaw, lookPitchDelta: tilt, fire,
+        reload: !ammo.reloading && ammo.reserve > 0 && !bottomless && (ammo.mag === 0 || (demo && !contact && !pickup && ammo.mag <= 5)),
+        crouch: false, jump: false,
       };
     };
   }

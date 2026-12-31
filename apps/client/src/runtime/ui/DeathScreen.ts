@@ -7,8 +7,11 @@ const outcomeText = {
   submitted: "Score submitted",
   record: "New world record",
   unconfirmed: "Score unconfirmed",
-  offline: "Score not submitted · Offline",
+  offline: "Local play · Score not submitted",
+  expired: "Score not submitted · Session expired",
   test: "Practice run · Unranked",
+  training: "Local training · Unranked",
+  "record-review": "Score saved · Record under review",
 };
 
 export type ScoreOutcome = keyof typeof outcomeText | { submittedScore: number; record: boolean };
@@ -21,7 +24,7 @@ export type DeathScreenSummary = {
   headshots: number;
   accuracy: number;
   activeTimeS: number;
-} & ({ stage: number; survived: boolean } | { waveReached: number; wavesCleared: number });
+} & ({ stage: number; survived: boolean; overtime?: number } | { waveReached: number; wavesCleared: number });
 
 export type DeathScreenOptions = {
   /** Null keeps the review open until the player explicitly restarts. */
@@ -90,7 +93,7 @@ export class DeathScreen {
     this.player.textContent = summary.playerName;
     this.title.textContent = "survived" in summary && summary.survived ? "TIME'S UP" : "YOU DIED";
     this.progress.textContent = "stage" in summary
-      ? `Stage ${summary.stage}`
+      ? summary.overtime ? `Overtime ${summary.overtime} · ${summary.survived ? "Quota missed" : "Eliminated"}` : `Stage ${summary.stage}`
       : `Wave ${summary.waveReached} · ${summary.wavesCleared} cleared`;
     this.score.textContent = summary.finalScore.toLocaleString("en-US");
     this.stats.replaceChildren(
@@ -105,11 +108,11 @@ export class DeathScreen {
     this.root.hidden = false;
     this.panel.scrollTop = 0;
     this.panel.focus({ preventScroll: true });
-    this.watchSubmission(summary.submission);
+    this.watchSubmission(summary.submission, "stage" in summary, summary.finalScore);
     this.update(0);
   }
 
-  private watchSubmission(submission: Promise<ScoreOutcome>): void {
+  private watchSubmission(submission: Promise<ScoreOutcome>, assault: boolean, finalScore: number): void {
     this.submission = submission;
     this.status.textContent = "Submitting score…";
     this.status.dataset.outcome = "pending";
@@ -117,13 +120,22 @@ export class DeathScreen {
       // Restart does not wait for the previous run's request.
       if (this.submission !== submission) return;
       window.clearTimeout(this.confirmationTimer);
+      // The last managed attempt stops its clock as soon as the receipt
+      // arrives. A fast verification must not leave a transparent recap.
+      if (assault && this.autoRespawnS === null && !this.isSettled()) {
+        this.fadeTimerS = FADE_IN_S;
+        this.update(0);
+      }
       if (typeof outcome === "string") {
-        this.status.textContent = outcomeText[outcome];
-        this.status.dataset.outcome = outcome;
+        // Initializing an empty board at zero is still a saved run.
+        const label = outcome === "record" && finalScore === 0 ? "submitted" : outcome;
+        this.status.textContent = outcomeText[label];
+        this.status.dataset.outcome = label;
       } else {
         const score = outcome.submittedScore.toLocaleString("en-US");
-        this.status.textContent = outcome.record ? `New record · ${score} pts submitted` : `Submitted ${score} pts`;
-        this.status.dataset.outcome = outcome.record ? "record" : "submitted";
+        const record = outcome.record && outcome.submittedScore > 0;
+        this.status.textContent = record ? `New record · ${score} pts submitted` : `Submitted ${score} pts`;
+        this.status.dataset.outcome = record ? "record" : "submitted";
       }
       if (this.lobby.disabled) {
         this.lobby.disabled = false;
@@ -132,7 +144,10 @@ export class DeathScreen {
       } else if (outcome !== "unconfirmed") this.lobby.textContent = "Return to lobby";
     };
     // A delayed reply can still confirm the score after we allow leaving.
-    this.confirmationTimer = window.setTimeout(() => report("unconfirmed"), CONFIRMATION_WAIT_MS);
+    this.confirmationTimer = window.setTimeout(() => {
+      if (assault) this.status.textContent = "Still verifying…";
+      else report("unconfirmed");
+    }, CONFIRMATION_WAIT_MS);
     void submission.then(report, () => report("unconfirmed"));
   }
 

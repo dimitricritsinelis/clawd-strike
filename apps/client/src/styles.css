@@ -269,8 +269,8 @@ body {
   --pad-t: .19; --pad-r: .065; --pad-b: .196; --pad-l: .09;
 }
 #start[data-agent-mode-available="false"] .option-art:has(#multi-player-btn),
-#start[data-agent-submenu="true"] .actions-buttons,
-#start:not([data-agent-submenu="true"]) :is(.agent-handoff, #skills-md-btn, #enter-agent-mode-btn),
+#start[data-agent-submenu="true"] :is(.actions-buttons, #lobby-record),
+#start:not([data-agent-submenu="true"]) :is(.agent-handoff, #agent-guide-btn, #agent-board),
 #start[data-name-entry-visible="true"] .actions-buttons,
 #start[data-name-entry-visible="false"] .actions-nameplate { display: none; }
 .option-art .hit {
@@ -322,7 +322,7 @@ body {
 #start .name-input::placeholder { color: rgba(47, 26, 11, .8); }
 #start .name-input[aria-invalid="true"] { color: #9c332b; }
 #start .name-input::selection { background: #542e17; color: #fff2d6; }
-.midnight-button, #lobby-back, #info-close, #skills-md-btn, #enter-agent-mode-btn {
+.midnight-button, #lobby-back, #info-close, #demo-back, #agent-guide-btn, #enter-agent-mode-btn {
   border: 0;
   background: transparent;
   color: var(--gold);
@@ -336,7 +336,7 @@ body {
   text-shadow: 0 1px 4px #190c08;
   padding: 0 12px;
 }
-#start :is(#lobby-back, #info-close) svg {
+#start :is(#lobby-back, #info-close, #demo-back) svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -408,7 +408,7 @@ body {
 }
 .lobby-details p { margin: 0; font-size: clamp(14px, 2dvh, 16px); font-weight: 560; color: #ffeac6; }
 #start #name-error { color: #ffccac; }
-#lobby-back:hover, #info-close:hover { color: white; }
+#lobby-back:hover, #info-close:hover, #demo-back:hover { color: white; }
 #start[data-name-entry-visible="false"]:not([data-transitioning="true"]) #record-target,
 #start[data-agent-submenu="false"][data-name-entry-visible="false"] .lobby-actions,
 #start[data-transitioning="true"] #name-error,
@@ -442,7 +442,7 @@ body {
 }
 @keyframes lobby-loading { from { transform: translateX(-20%); } to { transform: translateX(120%); } }
 
-/* Agent Mode keeps the primary action in the same slot as the two mode buttons. */
+/* Agent handoff and guide */
 .agent-handoff {
   width: min(94%, 540px);
   display: grid;
@@ -458,6 +458,9 @@ body {
 #agent-help {
   margin: 0;
   text-wrap: balance;
+  min-height: 2.7em;
+  display: grid;
+  align-items: center;
   font-size: clamp(14px, 1.95dvh, 17px);
   line-height: 1.35;
   font-weight: 560;
@@ -467,7 +470,8 @@ body {
   display: flex;
   justify-content: center;
   width: 100%;
-  gap: 0;
+  align-items: center;
+  gap: 3px;
 }
 #start[data-agent-submenu="true"] .lobby-actions :is(button, a) {
   font-size: clamp(13px, 1.8dvh, 16px);
@@ -475,17 +479,51 @@ body {
   min-width: 0;
   text-decoration: none;
 }
-#skills-md-btn:hover, #enter-agent-mode-btn:hover { color: white; }
-#enter-agent-mode-btn { position: relative; }
-#enter-agent-mode-btn::before, #enter-agent-mode-btn::after {
+#agent-guide-btn:hover, #enter-agent-mode-btn:hover { color: white; }
+#start[data-agent-submenu="true"] #lobby-back { order: -1; }
+#start[data-agent-submenu="true"] .lobby-actions::before {
   content: "";
-  position: absolute;
   width: 1px;
   height: 16px;
-  left: 0;
   background: #edd29d80;
 }
-#enter-agent-mode-btn::after { left: auto; right: 0; }
+#start[data-agent-submenu="false"] #enter-agent-mode-btn { display: none; }
+
+/* Keep the live-training action outside the picture, even during playback. */
+#agent-demo {
+  padding: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100dvh;
+  background: #000;
+  color: var(--gold);
+  font-family: var(--control-font);
+}
+#agent-demo[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+#agent-demo::backdrop { background: #000; }
+.demo-toolbar {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  padding: 8px max(12px, 2vw);
+  border-bottom: 1px solid #d7ac6566;
+  background: linear-gradient(#201710, #110d09);
+}
+#demo-back { justify-self: start; gap: 4px; padding: 0 6px; }
+#start-live-training { justify-self: end; width: clamp(204px, 19vw, 244px); height: auto; aspect-ratio: 5; }
+#agent-demo video, #agent-demo p { grid-area: 2 / 1; }
+#agent-demo video { width: 100%; height: 100%; object-fit: contain; }
+#agent-demo video:focus-visible { outline: 2px solid var(--gold); outline-offset: -3px; }
+#agent-demo p {
+  place-self: center;
+  pointer-events: none;
+  z-index: 1;
+  margin: 0 16px;
+  font-weight: 600;
+  text-align: center;
+}
 
 #agent-prompt-dialog {
   box-sizing: border-box;
@@ -722,8 +760,123 @@ body {
 #watch-starter span { font-size: clamp(14px, 6.1cqw, 20px); }
 #watch-starter { filter: sepia(.72) drop-shadow(0 5px 4px #0a0602c7); }
 #watch-starter:hover { filter: brightness(1.2); }
-@media (max-width: 590px), (orientation: landscape) and (max-height: 540px) {
+@media (max-width: 490px) {
   .agent-choices { display: grid; justify-items: center; gap: 4px; }
   .agent-choices :is(#copy-agent-prompt, #watch-starter) { width: min(74vw, 240px); height: 46px; }
   #start[data-agent-submenu="true"] .lobby-actions :is(button, a) { padding: 0 7px; }
+}
+
+/* The daily board replaces the single record only in the Agent menu. */
+#start[data-agent-submenu="true"][data-info-visible="false"] {
+  --base: min(72vw, 49dvh, 550px);
+  --gap: 1.8dvh;
+}
+#start[data-agent-submenu="true"][data-info-visible="false"] .panel {
+  padding-bottom: calc(3dvh + 50px);
+  background: radial-gradient(ellipse 46% 41% at 50% 59%, #120b06f7 12%, #170e09c9 47%, transparent);
+}
+#agent-board {
+  --row: clamp(26px, 4.67dvh, 42px);
+  width: min(94vw, clamp(475px, 60dvh, 600px));
+  color: #fff4de;
+  font-size: clamp(16px, 2.25dvh, 22px);
+  text-shadow: 0 2px 4px #100801;
+}
+#agent-board-title, .rank-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#agent-board-title {
+  margin: 0;
+  gap: 1.15em;
+  font-size: 1em;
+  font-weight: 800;
+  color: #ffdc98;
+  text-transform: uppercase;
+  letter-spacing: .15em;
+}
+#agent-board-title i, .rank-controls::before, .rank-controls::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #e9b86b99);
+}
+#agent-board-title i:first-child { margin-right: .15em; }
+#agent-board-title i { position: relative; background: linear-gradient(90deg, transparent, #e7b867); }
+#agent-board-title i::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: -3px;
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: #fcd798;
+  box-shadow: 0 0 0 2px #281709, 0 0 0 3px #ab7836;
+}
+#agent-board-title i:last-child, .rank-controls::after { transform: scaleX(-1); }
+#agent-board-status { margin: 0; text-align: center; line-height: calc(4 * var(--row)); }
+#agent-board-status:empty { display: none; }
+#agent-board table, #agent-range { font-variant-numeric: tabular-nums; }
+#agent-board :is(table, thead, tbody) { display: block; width: 100%; }
+#agent-board tr {
+  display: grid;
+  grid-template-columns: 12% 32% 34% 22%;
+  align-items: center;
+  height: var(--row);
+  text-align: left;
+}
+#agent-board :is(th, td) { padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#agent-board th { font-size: .65em; color: #ecc993; letter-spacing: .13em; text-transform: uppercase; font-weight: 750; }
+#agent-board td { font-weight: 700; }
+#agent-board tr > :first-child { text-align: center; padding: 0; font-weight: 650; color: #e2c096; }
+#agent-board td:first-child { font-size: .79em; }
+#agent-board td:nth-child(3) { font-size: .86em; font-weight: 500; color: #efdfc9; }
+#agent-board tr > :last-child { text-align: right; padding-right: min(4vw, 23px); }
+#agent-board td:last-child { color: #ffda90; font-weight: 780; }
+#agent-board .record-crown { vertical-align: middle; width: 1.55em; height: 1.55em; margin: 0; }
+#agent-leader tr {
+  border-top: 1px solid #f4c17577;
+  background: linear-gradient(90deg, transparent, #d094394a 14%, #98581755 70%, transparent);
+  color: #ffdf95;
+}
+#agent-standings {
+  max-height: calc(4 * var(--row));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: thin;
+  scrollbar-color: #e8b465 #f0bd7230;
+  box-shadow: inset 0 1px #f4c17577;
+}
+#agent-standings tr { scroll-snap-align: start; border-top: 1px solid #fdd49435; }
+#agent-standings:focus-visible { outline: 1px solid var(--gold); outline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) {
+  #agent-standings { scroll-behavior: smooth; }
+}
+.rank-controls { height: 44px; gap: 8px; color: var(--gold); font-size: 15px; font-weight: 660; letter-spacing: .01em; }
+.rank-controls button { background: none; border: none; width: 44px; height: 44px; padding: 0; color: inherit; }
+.rank-controls svg { width: 16px; height: 16px; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.rank-controls button:hover:enabled { color: #fff6db; filter: drop-shadow(0 0 6px #ffc47688); }
+#start .rank-controls button:disabled { opacity: .33; cursor: default; }
+#agent-range { min-width: 76px; text-align: center; }
+
+@media (max-height: 710px), (max-width: 490px) {
+  #start[data-agent-submenu="true"][data-info-visible="false"] { --base: min(65vw, 34dvh); --gap: 8px; }
+  #start[data-agent-submenu="true"] .lobby-controls { min-height: 0; }
+  #agent-board { font-size: clamp(13px, 3.3vw, 16px); }
+  #start[data-agent-submenu="true"][data-info-visible="false"] .panel { background: radial-gradient(ellipse 76% 60% at 50% 53%, #120b06ed, #170e09b8 56%, transparent); }
+  #agent-board tr > :last-child { padding-right: 5px; }
+}
+@media (max-height: 580px), (max-width: 490px) and (max-height: 670px) {
+  #start[data-agent-submenu="true"][data-info-visible="false"] .panel {
+    display: flex;
+    padding-bottom: 50px;
+    background: linear-gradient(#100703b8, #170e0980 62%, transparent);
+  }
+  #start[data-agent-submenu="true"][data-info-visible="false"] .logo-wrap { display: none; }
+  #start[data-agent-submenu="true"] .lobby-menu { transform: none; max-width: none; }
+  #start[data-agent-submenu="true"] .lobby-details { margin-top: 2px; }
+  #start[data-agent-submenu="true"] .agent-choices button { height: 44px; }
 }

@@ -1,3 +1,4 @@
+import type { HumanEvidence, ReviewReason } from "./highScoreEvidence.js";
 import type { BuffUsageSummary } from "../apps/shared/buffUsage.js";
 import {
   HIGH_SCORE_MAP_ID_MAX_LENGTH,
@@ -71,6 +72,11 @@ export type SharedChampionRunRecord = {
   kills: number;
   extraKills: number | null;
   headshots: number;
+  headshotsPerWave: number[] | null;
+  scoreEvidence: HumanEvidence | null;
+  reviewReason: ReviewReason | null;
+  reviewStatus: "pending" | "approved" | "declined" | "superseded" | null;
+  reviewedAt: string | null;
   shotsFired: number;
   shotsHit: number;
   /** Missing telemetry on older clients and score-only audit recoveries is distinct from zero pickups. */

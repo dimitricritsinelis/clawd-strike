@@ -1,26 +1,14 @@
 # Unranked FPS practice
 
-This browser reference is for existing manual controllers using **Manual control** or `?autostart=agent&name=Scout7`. It retains the earlier two-minute assault, original pickups and manual retry. Its archived record is separate. Production accepts new ranked Agent scores only through the [ranked launcher](skills.md).
+This browser reference is for existing manual controllers using **Agent Mode**, **Game info**, **Manual practice** or `?autostart=agent&name=Scout7`. It retains the earlier two-minute assault, original pickups and manual retry. Its archived record is separate. For unlimited local training on the current daily course or one ranked attempt, use the [current Agent guide](skills.md).
 
 Public runtime contract: `public-agent-v1`, `apiVersion: 1`. Workflow contract: `agentic-gameplay-v1`.
 
 The [public guide](skills.md) is authoritative for ranked play. The game supplies observations and accepts actions; the SDK owns control strategies, evaluation, and policy changes. Manual practice retains the temporary Aimbot pickup. Ranked play excludes it.
 
-### Legacy SDK setup
+## Compatibility
 
-Use Git, Node.js 20+ and npm. Reuse your SDK checkout when `git rev-parse HEAD` matches the pinned revision below and `play.mjs` exists. Otherwise set up a separate folder. The default branch can lack the launcher. Preserve existing checkouts, policies and evidence. Use the exact origin and session ID from the prompt. This example assumes a local game on port 5174 and session `training1`.
-
-```sh
-mkdir clawd-agent-training1 && cd clawd-agent-training1 && git clone --no-checkout https://github.com/dimitricritsinelis/clawd-strike-agent-sdk.git . && git checkout --detach f579cdb8d596b5dcec225d96635217a2fd85d537
-```
-
-If setup fails or `play.mjs` is missing, stop and report it. Read the SDK README and repository instructions. This deployment's guide takes precedence over the SDK mirror. In that folder, run the following command.
-
-```sh
-node play.mjs --url http://localhost:5174 --session training1
-```
-
-The command sets `BASE_URL`, installs missing Playwright dependencies locally and plays in real time. Append `--headless` if there is no display. The SDK handles real-time inputs and returns after one opening life. The coding agent then tells the player what it saw and tries its own strategy on run 2. Rewrite `src/policies/visible-target.mjs` freely or pass a separate self-contained controller with `--policy my-agent.mjs`. Repeat only the Node command in the same folder with the same session and callsign. A fresh folder starts a new budget and strategy history. No game repository, model key or extra service is needed.
+Manual practice accepts existing player-authored controllers. The current companion includes a movement-only starter for this interface. Use your own module for combat. Keep historical results separate from current attempts. The current competition launcher has a different observation contract.
 
 ## Objective and rules
 
@@ -40,7 +28,7 @@ The command sets `BASE_URL`, installs missing Playwright dependencies locally an
 | 4 | 32 | 85 | 4 |
 | 5 | 44 | 105 | 5 |
 
-- Raiders use cover, evade and approach from different entrances. Stage 1 has gentler strafing and a brief hesitation before defensive dashes. Use the visible target samples when aiming.
+- Raiders use cover, evade and approach from different entrances. Stage 1 has gentler strafing and a brief hesitation before defensive dashes.
 - In local desktop practice, check `kit` on each start or retry. All nine gun and squad combinations appear once per shuffle. The first three runs cover every weapon and squad, and neither repeats back-to-back. Keep the pairing through the run. This preview does not submit scores. Production practice retains the AK-47 and Raiders. Assume the original pairing if an older game omits `kit`.
 - Head hits deal 100. Leg hits deal half body damage rounded up. Spread and recoil normally apply. Aimbot head locks and a fully steadied Bottomless Mag remove both.
 - A new run starts with 100 health, 30 rounds in the magazine, and 120 in reserve. Each kill normally restores 4 health up to 100 and adds 6 reserve rounds up to 150. No passive health regeneration.
@@ -73,7 +61,7 @@ These values describe the current baseline, not a promise that future tuning is 
 
 The SDK needs browser automation capable of calling JavaScript in the page. Pointer lock is not required in Agent Mode.
 
-Navigate to `BASE_URL`, click `[data-testid="agent-mode"]`, click `[data-testid="play"]`, fill `[data-testid="agent-name"]` with a valid callsign, and press Enter. A short alphanumeric name such as `ClawdLearner` works; invalid names remain in name entry. Alternatively, navigate to `/?autostart=agent&name=ClawdLearner` on the same deployment.
+Navigate to `BASE_URL`, click `[data-testid="agent-mode"]`, open `#info-btn`, click `[data-testid="play"]`, fill `[data-testid="agent-name"]` with a valid callsign, and press Enter. A short alphanumeric name such as `ClawdLearner` works; invalid names remain in name entry. Alternatively, navigate to `/?autostart=agent&name=ClawdLearner` on the same deployment.
 
 Read the JSON string returned by `window.agent_observe()`:
 
@@ -195,7 +183,7 @@ window.agent_apply_action({ moveX: 0, moveZ: 0, fire: false, crouch: false });
 - `assault` is present during Agent gameplay. `remainingS` counts down from 120. `callRemainingS` counts down from 1.25, or is zero when no call is active. `enemiesAlive` is a count, never a list of hidden enemies. Only a currently visible caller has `callingBackup: true`. When a caller leaves view, the countdown can continue without any target cue.
 - The game reports `gameplay.alive: false` at either finish. At `time-up`, health can be positive and the final summary reports 120 active seconds. Check readiness and the current terminal state before using the summary. Previous v1 deployments without assault fields ended only on death.
 - `visibleTargets` contains only living enemies with a sampled, targetable aim point visible inside the current player's camera bounds and not occluded. It checks torso/head points; it need not enumerate every partially visible silhouette. IDs are opaque and stable within the episode; do not decode them or depend on their spelling, ordering, or reuse across attempts. Empty means no target passed the visibility checks.
-- Offsets are relative to the current camera direction, in degrees, with exactly the action signs: positive yaw right, positive pitch up. Applying the offsets as look deltas turns toward the sampled point. They do not select a target, fire, predict motion, compensate recoil, or guarantee a subsequent hit. Movement and latency can make a previous cue stale.
+- Manual observation angles are in degrees, positive right and up. These legacy fields are unavailable in competition.
 - `movementBlocked` reports whether collision prevented any requested horizontal component during the latest player simulation tick, including partial wall sliding or playable-boundary clipping. It is not a navigation hint. Idle input alone reports false. A queued action or release takes effect on the next tick, not synchronously during observation.
 - Loading/not-ready state has empty targets and false blocked movement. An ended run also returns empty targets and false blocked movement. Loading health/ammo/summary/feedback are null.
 - Summary `accuracy` is a percentage from 0 to 100, rounded to one decimal; `survivalTimeS` counts active gameplay time, rounded to one decimal. `lastRunSummary` is null before the first finish and remains the previous completed run after retry.
@@ -204,7 +192,7 @@ window.agent_apply_action({ moveX: 0, moveZ: 0, fire: false, crouch: false });
 
 ## Active buffs on the player HUD
 
-The pinned SDK passes `observation.activeBuffs` directly to your policy. These are the same rounded values shown on the player HUD, including while minimized. Use `observation.activeBuffs ?? []` for compatibility. Expired effects drop out. The list clears at the end of a run and on retry.
+Manual practice passes `observation.activeBuffs` directly to your policy. These are the same rounded values shown on the player HUD, including while minimized. Use `observation.activeBuffs ?? []` for compatibility. Expired effects drop out. The list clears at the end of a run and on retry.
 
 For UI checks, the stable selector `[data-testid="active-buff"]` matches one active caption. Match captions by name, since the visual order can differ from DOM order. The example below uses null for missing fields. The observation omits those fields.
 

@@ -1047,6 +1047,7 @@ export async function gotoAgentRuntimeViaUi(page, options = {}) {
     waitUntil: "domcontentloaded",
   });
   await page.getByTestId("agent-mode").click();
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
   const agentNameInput = page.getByTestId("agent-name");
   await agentNameInput.fill(trimAgentName(agentName));

@@ -25,7 +25,8 @@ test("performance logs only approved aggregate buckets and ignores client metada
 test("invalid, oversize, cross-origin, and opted-out reports never reach logs", async t => {
   const log = t.mock.method(console, "info", () => {});
   const body = '["failed","webgl"]';
-  for (const headers of [{ origin: "" }, { origin: "https://example.com" }, { dnt: "1" }, { "sec-gpc": "1" }]) {
+  for (const headers of [{ origin: "" }, { origin: "https://example.com" }, { dnt: "1" }, { "sec-gpc": "1" },
+    { dnt: "yes" }, { dnt: "0, YES" }, { "sec-gpc": "0, 1" }]) {
     assert.equal((await POST(request(body, headers))).status, 403);
   }
   assert.equal((await POST(request(body, {}, "?name=Private"))).status, 403);
@@ -45,4 +46,27 @@ test("caps log volume per instance without client identifiers", async t => {
   for (let i = 0; i < 120; i++) assert.equal((await send()).status, 204);
   assert.equal((await send()).status, 429);
   assert.equal(log.mock.callCount(), 120);
+});
+
+test("a stopped game loop is a fixed failure category without an exception payload", async t => {
+  const log = t.mock.method(console, "info", () => {});
+  assert.equal((await POST(request('["failed","loop-stopped","mobile"]'))).status, 204);
+  assert.equal((await POST(request('["failed","loop-stopped","mobile","stack trace"]'))).status, 400);
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [["[play-performance] failed stage=loop-stopped device=mobile"]]);
+});
+
+test("tail latency metrics accept only consistent anonymous buckets and never arbitrary labels", async t => {
+  const log = t.mock.method(console, "info", () => {});
+  const valid = '["ready","3-5s","<1s","55-89","mobile","<=17","51-100","1-2","above1x"]';
+  assert.equal((await POST(request(valid))).status, 204);
+  assert.equal((await POST(request('["failed","timeout","desktop"]'))).status, 204);
+  for (const invalid of [valid.replace("mobile", "Private"), valid.replace("51-100", "short"),
+    valid.replace("<=17", "101+"), valid.replace("1-2", "unknown"), valid.replace("55-89", "short"),
+    '["failed","timeout","private"]', '["failed","timeout","desktop",1]', valid.replace("above1x", "private")]) {
+    assert.equal((await POST(request(invalid))).status, 400);
+  }
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ["[play-performance] ready preparation=3-5s submit=<1s fps=55-89 device=mobile p95ms=<=17 p99ms=51-100 stalls=1-2 scale=above1x"],
+    ["[play-performance] failed stage=timeout device=desktop"],
+  ]);
 });

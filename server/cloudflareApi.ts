@@ -1,12 +1,13 @@
-import { handleAgentRequest, AGENT_MAX_BYTES } from "./agent/api.js";
-import { createPostgresAgentStore } from "./agent/postgres.js";
+import { AGENT_MAX_BYTES, handleAgentCourse } from "./agent/api.js";
+import { AGENT_COURSE_ENDPOINT, AGENT_ENDPOINT } from "../apps/shared/agentRanked.js";
 import { Pool } from "pg";
 import { POST as postPerformance } from "../api/performance.js";
 import { handleSharedChampionRequest } from "./highScoreApi.js";
 import {
+  handleSharedChampionRunCheckpointRequest, MAX_CHECKPOINT_BODY_BYTES,
   handleSharedChampionRunFinishRequest,
   handleSharedChampionRunStartRequest,
-  MAX_RUN_BODY_BYTES,
+  MAX_RUN_BODY_BYTES, MAX_START_BODY_BYTES,
 } from "./highScoreRunApi.js";
 import { databaseErrorCode, errorResponse } from "./http.js";
 import { createPostgresStore } from "./store/postgres.js";
@@ -27,14 +28,21 @@ async function prepareRunRequest(request: Request, maxBytes: number): Promise<Re
   }
   const reader = request.body?.getReader();
   if (!reader) return errorResponse(400, "Missing JSON body.");
-  const bytes = new Uint8Array(maxBytes);
+  // A start or a short finish usually fits into one transport chunk. Grow
+  // only on demand. Never trust the declared length as the actual bound.
+  let bytes = new Uint8Array(Math.min(maxBytes, 2048));
   let size = 0;
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
-    if (size + value.byteLength > bytes.byteLength) {
+    if (size + value.byteLength > maxBytes) {
       void reader.cancel().catch(() => {});
       return errorResponse(413, "Payload too large.");
+    }
+    if (size + value.byteLength > bytes.byteLength) {
+      const next = new Uint8Array(Math.min(maxBytes, Math.max(size + value.byteLength, bytes.byteLength * 2)));
+      next.set(bytes);
+      bytes = next;
     }
     bytes.set(value, size);
     size += value.byteLength;
@@ -50,6 +58,7 @@ export async function handleCloudflareApi(
   request: Request,
   connectionString: string,
   waitUntil: (promise: Promise<unknown>) => void,
+  agent?: (request: Request) => Promise<Response>,
 ): Promise<Response> {
   const path = new URL(request.url).pathname;
   if (path === "/api/performance") {
@@ -58,10 +67,12 @@ export async function handleCloudflareApi(
     response.headers.set("cache-control", "no-store");
     return response;
   }
-  const ranked = path === "/api/agent";
-  if (ranked && new URL(request.url).protocol !== "https:") return errorResponse(403, "HTTPS required.");
-  const read = path === "/api/high-score" || (ranked && request.method === "GET");
-  if (!read && !ranked && path !== "/api/run/start" && path !== "/api/run/finish") {
+  const ranked = path === AGENT_ENDPOINT;
+  const course = path === AGENT_COURSE_ENDPOINT;
+  const checkpoint = path === "/api/run/checkpoint";
+  if ((ranked || course || checkpoint) && new URL(request.url).protocol !== "https:") return errorResponse(403, "HTTPS required.");
+  const read = course || path === "/api/high-score" || (ranked && request.method === "GET");
+  if (!read && !ranked && !checkpoint && path !== "/api/run/start" && path !== "/api/run/finish") {
     return errorResponse(404, "Not found.");
   }
   if (read ? request.method !== "GET" : request.method !== "POST") {
@@ -69,20 +80,23 @@ export async function handleCloudflareApi(
   }
   // Never allow pg to fall back to the host's defaults, or the development
   // fingerprint key to be used on a public Worker.
-  if (!connectionString?.trim() || (process.env.PRIVACY_HASH_SECRET?.trim().length ?? 0) < 32) {
+  if ((!ranked && !course && !checkpoint && !connectionString?.trim()) || (process.env.PRIVACY_HASH_SECRET?.trim().length ?? 0) < 32) {
     return errorResponse(503, "Scores are unavailable.");
   }
   try {
-    const prepared = read ? request : await prepareRunRequest(request, ranked ? AGENT_MAX_BYTES : MAX_RUN_BODY_BYTES);
+    if (course) return handleAgentCourse(request);
+    const maxBytes = ranked ? AGENT_MAX_BYTES : checkpoint ? MAX_CHECKPOINT_BODY_BYTES
+      : path === "/api/run/start" ? MAX_START_BODY_BYTES : MAX_RUN_BODY_BYTES;
+    const prepared = read ? request : await prepareRunRequest(request, maxBytes);
     if (prepared instanceof Response) return prepared;
+    if (checkpoint) return await handleSharedChampionRunCheckpointRequest(prepared);
+    // Never fall back to a second quota or to HTTP Worker replay on failure.
+    if (ranked) return agent ? await agent(prepared) : errorResponse(503, "Ranked play is unavailable.");
     // Hyperdrive pools at the origin. Worker sockets belong to one request only.
     // The database is migrated before the Worker is published.
     const pool = new Pool({ connectionString, max: 1, connectionTimeoutMillis: 5_000 });
     pool.on("error", () => console.warn("[cloudflare] discarded an idle database connection."));
     try {
-      if (ranked) {
-        return await handleAgentRequest(prepared, createPostgresAgentStore(pool));
-      }
       const store = createPostgresStore(() => pool, async () => {});
       if (read) return await handleSharedChampionRequest(prepared, store);
       if (path === "/api/run/start") return await handleSharedChampionRunStartRequest(prepared, store);

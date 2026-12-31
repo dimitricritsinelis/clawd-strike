@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { Pool } from "pg";
+import { Pool, type QueryResult } from "pg";
+import { stampCheckpoint } from "./highScoreEvidence.js";
 import type { GameplayProfileIdentity } from "../apps/shared/gameplayProfile.js";
 
 const explicitTestUrl = process.env.TEST_POSTGRES_URL;
@@ -124,13 +125,15 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       const responses = await Promise.all(Array.from({ length: 10 }, () => handleSharedChampionRunStartRequest(request("/api/run/start", body, ip), store)));
       assert.equal(responses.filter((response) => response.status === 200).length, 1);
       assert.equal(responses.filter((response) => response.status === 429).length, 9);
-      await control.query("UPDATE champion_submissions_log SET submitted_at=NOW()-INTERVAL '2 minutes' WHERE client_ip_fingerprint=$1", [key]);
+      const reserved = await control.query("SELECT cardinality(attempts) AS used FROM shared_champion_rate_limits WHERE bucket=$1", [key]);
+      assert.equal(reserved.rows[0].used, 30);
+      await control.query("UPDATE shared_champion_rate_limits SET attempts=array_fill(now()-interval '2 minutes', ARRAY[30]) WHERE bucket=$1", [key]);
       assert.equal(await store.consumeRateLimit(key, { windowMs: 60_000, maxRequests: 30 }), true);
     });
     await t.test("different rate-limit keys are not globally serialized", async () => {
       const blocker = await control.connect();
       await blocker.query("BEGIN");
-      await blocker.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0));", ["blocked-key"]);
+      await blocker.query("INSERT INTO shared_champion_rate_limits(bucket, attempts) VALUES ('blocked-key', ARRAY[now()-interval '2 minutes'])");
       const blocked = store.consumeRateLimit("blocked-key", { windowMs: 60_000, maxRequests: 1 });
       try {
         assert.equal(await store.consumeRateLimit("independent-key", { windowMs: 60_000, maxRequests: 1 }), true);
@@ -231,16 +234,23 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       assert.equal(await store.getChampion({ ...human, balanceSeason: "next" }), null);
 
       const finish = async (playerName: string, kills: number, headshotsPerWave: number[], finalScore: number) => {
+        const issued = Date.now() - 300_000;
+        const clock = t.mock.method(Date, "now", () => issued);
         const start = await handleSharedChampionRunStartRequest(request("/api/run/start", {
           ...human, playerName, controlMode: "human", mapId: "bazaar-map",
-        }), store);
+        }), store).finally(() => clock.mock.restore());
         assert.equal(start.status, 200);
         const { runToken } = await start.json() as { runToken: string };
         await control.query("UPDATE shared_champion_run_tokens SET issued_at=NOW()-INTERVAL '5 minutes' WHERE token_hash=$1", [sha256Hex(runToken)]);
         const end = await handleSharedChampionRunFinishRequest(request("/api/run/finish", {
           ...human, runToken,
+          ...(kills === 58 && { checkpoint: stampCheckpoint(runToken, [50000, 10, 0, 10, 10, 0], issued + 51_000) }),
           summary: { ...summary(kills), survivalTimeS: 290, headshotsPerWave, finalScore,
-            headshots: headshotsPerWave.reduce((n, h) => n + h, 0) },
+            headshots: headshotsPerWave.reduce((n, h) => n + h, 0),
+            ...(kills === 58 && { splits: Array.from({ length: 29 }, (_, i) => {
+              const k = 2 * (i + 1);
+              return [k * 5000, k, Number(k >= 30) + Number(k >= 50), k, k, 0];
+            }) }) },
         }), store);
         assert.equal(end.status, 200);
         const result = parseSharedChampionRunFinishResponse(await end.json());
@@ -307,11 +317,17 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
         UPDATE shared_champion_run_tokens SET issued_at=NOW()-INTERVAL '20 seconds'
         WHERE token_hash=$1 RETURNING created_ip_fingerprint`, [sha256Hex(runToken)]);
       assert.equal(token.rows[0].created_ip_fingerprint, fingerprintClientIp(request("/", {}, ip)));
-      const finish = () => invoke(request("/api/run/finish", { ...mobile, runToken, summary: summary(2) }));
+      const finish = () => invoke(request("/api/run/finish", {
+        ...mobile, runToken,
+        summary: { ...summary(2), play: { damageTaken: 100, attempt: 1, returning: false, improved: true } },
+      }));
       const result = parseSharedChampionRunFinishResponse(await (await finish()).json());
       assert.equal(result?.accepted, true);
       assert.equal(result.updated, true);
-      assert.equal((await finish()).status, 409);
+      const same = await finish();
+      assert.equal(same.status, 200);
+      assert.deepEqual(await same.json(), result);
+      assert.equal((await invoke(request("/api/run/finish", { ...mobile, runToken, summary: summary(3) }))).status, 409);
       const endpoint = "http://integration.test/api/high-score?" + new URLSearchParams({ ...mobile });
       const champion = parseSharedChampionGetResponse(await (await invoke(new Request(endpoint))).json())?.champion;
       assert.equal(champion?.score, 10);
@@ -328,6 +344,7 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
         UPDATE shared_champion_run_tokens
         SET issued_at=issued_at-INTERVAL '1833 seconds', expires_at=expires_at-INTERVAL '1833 seconds'
         WHERE token_hash=$1`, [sha256Hex(runToken)]);
+      const play = { damageTaken: 322, attempt: 3, returning: true, improved: false };
       const buffUsage = {
         maxStack: 2, fivePlusMs: 0, longestFivePlusMs: 0, fivePlusKills: 0, fivePlusBerserkerMs: 0, bonusOrbs: 1,
         byType: {
@@ -338,7 +355,7 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       const finish = await handleSharedChampionRunFinishRequest(request("/api/run/finish", {
         ...human, runToken, summary: {
           survivalTimeS: 1677, kills: 790, extraKills: 4, headshots: 0, headshotsPerWave: Array(51).fill(0),
-          shotsFired: 1580, shotsHit: 790, accuracy: 50, finalScore: 44638, buffUsage,
+          shotsFired: 1580, shotsHit: 790, accuracy: 50, finalScore: 44638, buffUsage, play,
         },
       }), store);
       assert.equal(finish.status, 200);
@@ -350,11 +367,239 @@ test("real PostgreSQL store concurrency, constraints, and connection recovery", 
       assert.equal(run.waveReached, 52);
       assert.equal(run.extraKills, 4);
       assert.deepEqual(run.buffUsage, buffUsage);
+      assert.deepEqual(run.scoreEvidence?.play, play);
       const audit = await control.query(`
         SELECT payload->'summary' AS summary FROM shared_champion_run_audit
         WHERE run_id=$1 AND event_type='run-finish' AND outcome='accepted'`, [run.runId]);
       assert.equal(audit.rows[0].summary.extraKills, 4);
       assert.equal("buffUsage" in audit.rows[0].summary, false);
+      assert.equal("play" in audit.rows[0].summary, false);
+    });
+    const humanRound = async (name: string, kills: number) => {
+      const identity = GAMEPLAY_PROFILE_IDENTITIES["mobile-human"];
+      const started = await handleSharedChampionRunStartRequest(request("/api/run/start", {
+        ...identity, playerName: name, controlMode: "human", mapId: "bazaar-map",
+      }), store);
+      assert.equal(started.status, 200);
+      const { runToken } = await started.json() as { runToken: string };
+      const { rows } = await control.query(`
+        UPDATE shared_champion_run_tokens SET issued_at=NOW()-INTERVAL '20 seconds'
+        WHERE token_hash=$1 RETURNING run_id`, [sha256Hex(runToken)]);
+      const runId: string = rows[0].run_id;
+      const finish = (n = kills) => handleSharedChampionRunFinishRequest(request("/api/run/finish", {
+        ...identity, runToken, summary: summary(n),
+      }, "192.0.2.118"), store);
+      return { runId, finish, identity };
+    };
+
+    await t.test("an audit failure rolls back the Human claim, promotion, receipt and history", async () => {
+      const { runId, finish, identity } = await humanRound("Rollback", 4);
+      assert.match(runId, /^[a-f0-9-]{36}$/);
+      const before = await store.getChampion(identity);
+      assert.equal(before?.score, 10);
+      await control.query(`ALTER TABLE shared_champion_run_audit ADD CONSTRAINT test_finish_failure
+        CHECK (run_id <> '${runId}' OR event_type <> 'run-finish') NOT VALID`);
+      try {
+        assert.equal((await finish()).status, 500);
+        const probe = await control.query(`
+          SELECT claimed_at, finish_receipt, finish_digest,
+            (SELECT count(*) FROM shared_champion_runs WHERE run_id=$1)::integer AS histories
+          FROM shared_champion_run_tokens WHERE run_id=$1`, [runId]);
+        assert.deepEqual(probe.rows[0], { claimed_at: null, finish_receipt: null, finish_digest: null, histories: 0 });
+        assert.deepEqual(await store.getChampion(identity), before);
+      } finally {
+        await control.query("ALTER TABLE shared_champion_run_audit DROP CONSTRAINT test_finish_failure");
+      }
+      const replies = await Promise.all(Array.from({ length: 8 }, async () => {
+        const response = await finish();
+        assert.equal(response.status, 200);
+        return await response.json() as { updated: boolean; champion: { score: number } };
+      }));
+      assert.ok(replies.every(r => r.updated && r.champion.score === 20));
+      for (const reply of replies.slice(1)) assert.deepEqual(reply, replies[0]);
+      assert.equal((await finish(5)).status, 409);
+      const result = await control.query(`
+        SELECT headshots_per_wave, score_evidence, review_status, client_ip_fingerprint, user_agent_fingerprint,
+          (SELECT count(*) FROM shared_champion_run_audit WHERE run_id=$1 AND outcome='accepted')::integer AS audits
+        FROM shared_champion_runs WHERE run_id=$1`, [runId]);
+      assert.deepEqual(result.rows, [{ headshots_per_wave: [0], score_evidence: { splits: [] },
+        review_status: null, client_ip_fingerprint: null, user_agent_fingerprint: null, audits: 2 }]);
+      const aggregate = await control.query("SELECT total FROM shared_champion_rejections WHERE reason='used'");
+      assert.ok(Number(aggregate.rows[0].total) > 0);
+      const recent = await control.query("SELECT ip_fingerprint FROM shared_champion_run_audit WHERE run_id=$1", [runId]);
+      for (const r of recent.rows) assert.match(r.ip_fingerprint, /^[0-9a-f]{64}$/);
+      // Once another player takes the lead an exact retry still has the first receipt.
+      const newer = await humanRound("New Record", 5);
+      assert.equal((await newer.finish()).status, 200);
+      assert.deepEqual(await (await finish()).json(), replies[0]);
+      assert.equal((await store.getChampion(identity))?.score, 25);
+    });
+
+    await t.test("competing Human summaries for one ticket can never settle two scores", async () => {
+      const { runId, finish } = await humanRound("RaceFinish", 6);
+      const responses = await Promise.all([finish(6), finish(7)]);
+      assert.deepEqual(responses.map(r => r.status).sort(), [200,409]);
+      const winning = responses[0]!.status === 200 ? 6 : 7;
+      assert.equal((await finish(winning)).status, 200);
+      assert.equal((await finish(winning === 6 ? 7 : 6)).status, 409);
+      const chosen = await control.query("SELECT score FROM shared_champion_runs WHERE run_id=$1", [runId]);
+      assert.deepEqual(chosen.rows, [{ score: winning * 5 }]);
+    });
+
+    await t.test("Human reviews require current evidence, explicit decisions and a strict improvement", async () => {
+      const { reviewHumanRecord } = await import("./store/review.js");
+      const candidate = async (name: string) => {
+        const { runId, finish, identity } = await humanRound(name, 10);
+        const before = await store.getChampion(identity);
+        const response = await finish();
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { accepted: true, updated: false, reason: "record-review", champion: before });
+        assert.deepEqual(await store.getChampion(identity), before);
+        return runId;
+      };
+      const held = await candidate("Under Review");
+      const inspect = await reviewHumanRecord(control, held, "inspect");
+      assert.equal(inspect.status, "pending");
+      assert.equal(inspect.reason, "missing-checkpoint");
+      assert.equal(inspect.score, 50);
+      assert.deepEqual(inspect.dryRun, { consistent: true, wouldPromote: true });
+      assert.deepEqual(inspect.headshotsPerWave, [0]);
+      const later = await candidate("Other Record");
+      await control.query("UPDATE shared_champion_runs SET score=100 WHERE run_id=$1", [later]);
+      await assert.rejects(reviewHumanRecord(control, later, "approve"), /evidence/);
+      const corrupted = await reviewHumanRecord(control, later, "inspect");
+      assert.equal(corrupted.status, "pending");
+      assert.deepEqual(corrupted.dryRun, { consistent: false, wouldPromote: false });
+      assert.equal((await reviewHumanRecord(control, later, "decline")).status, "declined");
+      await assert.rejects(reviewHumanRecord(control, later, "approve"), /pending/);
+      const tie = await candidate("Equal Review");
+      const approvals = await Promise.allSettled([
+        reviewHumanRecord(control, held, "approve"), reviewHumanRecord(control, held, "approve"),
+      ]);
+      assert.equal(approvals.filter(r => r.status === "fulfilled" && r.value.status === "approved").length, 1);
+      assert.equal(approvals.filter(r => r.status === "rejected").length, 1);
+      assert.deepEqual((await reviewHumanRecord(control, tie, "inspect")).dryRun, { consistent: true, wouldPromote: false });
+      assert.equal((await reviewHumanRecord(control, tie, "approve")).status, "superseded");
+      const champion = await store.getChampion(GAMEPLAY_PROFILE_IDENTITIES["mobile-human"]);
+      assert.equal(champion?.score, 50);
+      assert.equal(champion?.holderName, "Under Review");
+      const decision = await control.query(`
+        SELECT review_status,champion_updated,reviewed_at IS NOT NULL AS reviewed
+          FROM shared_champion_runs WHERE run_id=$1`, [held]);
+      assert.deepEqual(decision.rows, [{ review_status: "approved", champion_updated: true, reviewed: true }]);
+      const audits = await control.query(`
+        SELECT reason FROM shared_champion_run_audit WHERE run_id=$1 AND event_type='record-review'`, [held]);
+      assert.deepEqual(audits.rows, [{ reason: "approved" }]);
+    });
+    await t.test("the additive migration carries live limits and cleanup bounds each batch while retaining history", async () => {
+      const { readFile } = await import("node:fs/promises");
+      const upgrade = await readFile(new URL("./store/human-run-upgrade.sql", import.meta.url), "utf8");
+      const { RETENTION_SWEEP_SQL } = await import("./store/sql.js");
+      const board = await store.getChampion(human);
+      const before = (await control.query("SELECT count(*) FROM shared_champion_runs")).rows[0].count;
+      await control.query(`
+        INSERT INTO champion_submissions_log(client_ip_fingerprint,submitted_at)
+          SELECT 'run-start:live',now()-interval '10 seconds' FROM generate_series(1,30);
+        INSERT INTO champion_submissions_log(client_ip_fingerprint,submitted_at)
+          SELECT 'run-start:old',now()-interval '25 hours' FROM generate_series(1,2049);
+      `);
+      await control.query(upgrade);
+      await control.query(upgrade);
+      assert.equal(await store.consumeRateLimit("run-start:live", { windowMs: 60_000, maxRequests: 30 }), false);
+      assert.equal((await control.query("SELECT count(*)::int AS n FROM shared_champion_rate_limits WHERE bucket='run-start:old'")).rows[0].n, 0);
+
+      await control.query(`
+        INSERT INTO shared_champion_rate_limits(bucket,attempts,updated_at)
+          VALUES ('idle',ARRAY[now()-interval '25 hours'],now()-interval '25 hours');
+        INSERT INTO shared_champion_rejections(day,event_type,reason) VALUES
+          ((now() AT TIME ZONE 'UTC')::date-91,'run-finish','old-reason'),
+          ((now() AT TIME ZONE 'UTC')::date-90,'run-finish','recent-reason');
+        INSERT INTO shared_champion_run_audit(event_type,outcome,created_at) VALUES
+          ('expired-test','accepted',now()-interval '31 days'),('recent-test','accepted',now()-interval '29 days');
+        INSERT INTO shared_champion_run_tokens(run_id,token_hash,player_name,control_mode,map_id,expires_at)
+          VALUES (gen_random_uuid(),'old-token','Old Test','human','bazaar-map',now()-interval '8 days'),
+                 (gen_random_uuid(),'recent-token','Recent Test','human','bazaar-map',now()-interval '6 days');
+      `);
+      await control.query(RETENTION_SWEEP_SQL);
+      const retained = await control.query(`
+        SELECT
+          (SELECT count(*)::int FROM champion_submissions_log WHERE client_ip_fingerprint='run-start:old') AS legacy,
+          (SELECT count(*)::int FROM shared_champion_rate_limits WHERE bucket='idle') AS expired,
+          (SELECT cardinality(attempts) FROM shared_champion_rate_limits WHERE bucket='run-start:live') AS reservations,
+          (SELECT array_agg(reason) FROM shared_champion_rejections WHERE reason LIKE '%-reason') AS reasons,
+          (SELECT array_agg(event_type) FROM shared_champion_run_audit WHERE event_type LIKE '%-test') AS audits,
+          (SELECT array_agg(token_hash) FROM shared_champion_run_tokens WHERE token_hash LIKE '%-token') AS tokens
+      `);
+      assert.deepEqual(retained.rows[0], { legacy: 1, expired: 0, reservations: 30,
+        reasons: ["recent-reason"], audits: ["recent-test"], tokens: ["recent-token"] });
+      await control.query(RETENTION_SWEEP_SQL);
+      assert.equal((await control.query("SELECT count(*)::int AS n FROM champion_submissions_log WHERE client_ip_fingerprint='run-start:old'")).rows[0].n, 0);
+      assert.equal((await control.query("SELECT count(*) FROM shared_champion_runs")).rows[0].count, before);
+      assert.deepEqual(await store.getChampion(human), board);
+    });
+
+    await t.test("the read-only Human report counts first attempts and repeats without treating older rows as zero", async () => {
+      const { readFile } = await import("node:fs/promises");
+      const sql = await readFile(new URL("../scripts/ops/human-play-report.sql", import.meta.url), "utf8");
+      const results: unknown = await control.query(sql);
+      assert.ok(Array.isArray(results));
+      const statements: QueryResult<Record<string, unknown>>[] = results;
+      const [finishes, starts, denials, sizes] = statements.filter(r => r.command === "SELECT");
+      assert.ok(finishes && starts && denials && sizes);
+      const history = sizes.rows.find(r => r.relation === "shared_champion_runs");
+      assert.ok(history && Number(history.data_bytes) > 0 && Number(history.index_bytes) > 0);
+      assert.equal(Number(history.total_bytes), Number(history.data_bytes) + Number(history.index_bytes));
+      assert.ok(sizes.rows.some(r => r.relation === "shared_champion_run_tokens"));
+      const byProfile = (id: string) => finishes.rows.find(row =>
+        row.profile_id === id && Number(row.reporting_finishes) > 0);
+      const desktop = byProfile("desktop-human");
+      assert.ok(desktop?.day);
+      assert.equal(Number(desktop.reporting_finishes), 1);
+      assert.equal(Number(desktop.retry_finishes), 1);
+      assert.equal(Number(desktop.first_attempt_finishes), 0);
+      assert.equal(Number(desktop.avg_health_lost), 322);
+      assert.equal(Number(desktop.prior_tab_best), 1);
+      assert.equal(Number(desktop.improved_best), 0);
+      const mobile = byProfile("mobile-human");
+      assert.ok(mobile?.day);
+      assert.equal(Number(mobile.first_attempt_finishes), 1);
+      assert.equal(Number(mobile.retry_finishes), 0);
+      assert.equal(Number(mobile.improved_best), 1);
+      assert.ok(finishes.rows.some(r => Number(r.finishes) > Number(r.reporting_finishes)));
+      assert.ok(starts.rows.some(r => r.day && Number(r.receipts) > 0 && Number(r.starts) >= Number(r.receipts)));
+      assert.ok(denials.rows.some(r => r.day && r.reason === "used" && Number(r.total) > 0));
+    });
+
+    await t.test("a private audit workbook includes Human evidence, decisions and both limiter relations", async () => {
+      const { exportPostgresAudit } = await import("../scripts/ops/lib/postgresAuditExport.js");
+      const { read, utils } = await import("xlsx");
+      const { mkdir, mkdtemp, readFile, rm, stat } = await import("node:fs/promises");
+      await mkdir("artifacts", { recursive: true });
+      const dir = await mkdtemp("artifacts/test-audit-");
+      try {
+        const file = await exportPostgresAudit({
+          env: { POSTGRES_READ_URL: url.toString() }, outPath: dir + "/audit.xlsx",
+        });
+        assert.equal((await stat(file.outputPath)).mode & 0o077, 0);
+        const workbook = read(await readFile(file.outputPath), { type: "buffer" });
+        for (const table of ["shared_champion_rate_limits", "shared_champion_rejections", "shared_champion_runs"]) {
+          assert.ok(workbook.Sheets[table]);
+        }
+        const histories = utils.sheet_to_json<Record<string,string>>(workbook.Sheets.shared_champion_runs!);
+        const held = histories.find(r => r.player_name === "Under Review");
+        assert.equal(held?.review_reason, "missing-checkpoint");
+        assert.equal(held?.review_status, "approved");
+        assert.equal(held?.headshots_per_wave, "[0]");
+        assert.deepEqual(JSON.parse(held!.score_evidence!), { splits: [] });
+        assert.equal(held?.client_ip_fingerprint, "");
+        assert.equal(held?.user_agent_fingerprint, "");
+        const long = histories.find(r => r.player_name === "Long Run");
+        assert.deepEqual(JSON.parse(long!.headshots_per_wave!), Array(51).fill(0));
+        assert.equal(JSON.parse(long!.buff_usage!).byType.berserker.kills, 6);
+        assert.deepEqual(JSON.parse(long!.score_evidence!).play, { damageTaken: 322, attempt: 3, returning: true, improved: false });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     });
     t.diagnostic(`Retained disposable database: ${database}`);
   } finally { await Promise.all([getPool("read").end(), getPool("write").end(), control.end()]); }

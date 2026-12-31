@@ -40,8 +40,7 @@ def right_glove_contacts():
     deps = bpy.context.evaluated_depsgraph_get()
     shell = 'R_GloveAndForearm'
     lining = 'R_Palm heel suede overlay'
-    names = (shell, lining, 'R_Palm overlay rolled seam',
-             'R_Palm overlay stitching', 'R_Palm overlay stitching.001')
+    names = (shell, lining, 'R_Palm overlay rolled seam', 'R_Palm overlay stitching')
     def posed(name):
         return bpy.data.objects[name].evaluated_get(deps)
     vertices, polygons = [], []
@@ -164,6 +163,22 @@ def apply_relief(name, relief):
     pack(normal, texels)
 
 
+def pad_islands(covered, *fields):
+    """Continue the bake past each cut before taking height derivatives.
+
+    The three thumb ribs straddle two glove islands. A step from a raised
+    pad to an empty texel otherwise embosses a false seam across the ribs.
+    """
+    for _ in range(5):
+        added = np.zeros_like(covered)
+        for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
+            rows, cols = np.nonzero(~covered & ~added & np.roll(covered,(dy,dx),(0,1)))
+            added[rows,cols] = True
+            for field in fields:
+                field[rows,cols] = field[rows-dy,cols-dx]
+        covered |= added
+
+
 def fore_end_shadow(shell):
     """Local occlusion that fades with the left hand's release in the runtime."""
     bpy.context.scene.frame_set(1)
@@ -180,6 +195,36 @@ def fore_end_shadow(shell):
             facing = max(0., (hit-p).normalized().dot(transform.to_3x3() @ v.normal))
             values[v.index] -= (.28 + .63*facing) * (1.-distance/.031)**2
     return values
+
+
+def gathers(d, w):
+    """A compressed stitch pulls a shallow ridge up beside the narrow ditch."""
+    return np.exp(-((d-1.45*w)/(1.55*w))**2) - 1.22*np.exp(-(d/(.84*w))**2)
+
+
+def finger_folds(arm, mesh, uv, light, roughness, relief):
+    # The flex zone lies between the guard and the tip cap, directly on
+    # the fabric. Follow each joint rather than drawing straight UV stripes.
+    for digit in ['index','middle','ring','pinky']:
+        joint = arm.data.bones['L_f_'+digit+'.02']
+        frame = joint.matrix_local.inverted()
+        pos = np.array([tuple(frame @ v.co) for v in mesh.vertices])*1000
+        span = joint.length*1000
+        for tri in mesh.loop_triangles:
+            coords = pos[list(tri.vertices)]
+            if not (-13 < coords[0,1] < span+18 and abs(coords[0,0]) < 15):
+                continue
+            sample = triangle_samples(tri, uv, coords, light.shape[0])
+            if sample is None:
+                continue
+            pixels, (x,y,z) = sample
+            weight = np.clip((13.-np.hypot(x,z))/4.,0.,1.) * np.clip((6.-z)/5.,0.,1.)
+            arc = y - .31*z - .039*x*x
+            folds = (.23*gathers(arc-5.1,.93) + .13*gathers(arc-9.+.29*x,.68)
+                     + .19*gathers(arc-span-1.,.82))
+            relief[pixels] += weight*folds
+            light[pixels] *= 1. + weight*(1.33*folds-.16*np.exp(-((arc-7.)/5.)**2))
+            roughness[pixels] -= .27*weight*folds
 
 
 def thumb_gusset(light, roughness, contact):
@@ -200,14 +245,17 @@ def thumb_gusset(light, roughness, contact):
     contact.fill(1.)
     uv = np.array([tuple(loop.uv) for loop in mesh.uv_layers['UVMap'].data])*light.shape[0]-.5
     relief = np.zeros_like(light)
+    covered = np.zeros_like(light, dtype=bool)
+    finger_folds(arm, mesh, uv, light, roughness, relief)
     for tri in mesh.loop_triangles:
         coords = values[list(tri.vertices)]
-        if coords[:,1].max() < -26:
-            continue
         sample = triangle_samples(tri, uv, coords, light.shape[0])
         if sample is None:
             continue
         pixels, (x,y,z,a,b,c,shadow) = sample
+        covered[pixels] = True
+        if coords[:,1].max() < -26:
+            continue
         contact[pixels] = shadow
         if coords[:,1].min() > 95 or coords[:,0].min() > 36:
             continue
@@ -228,9 +276,20 @@ def thumb_gusset(light, roughness, contact):
             q = (u-centre+bias*v+.04*z)/width
             fold += np.exp(-q*q) - .64*np.exp(-((q+1.3)/.93)**2)
         fold *= np.exp(-((v+2)/13)**2)
-        relief[pixels] = weight*(.21*inside+.21*bead-.15*ditch+.075*stitch+.17*fold)
+        relief[pixels] += weight*(.21*inside+.21*bead-.15*ditch+.075*stitch+.17*fold)
         light[pixels] *= 1.+weight*(-.44*inside+.16*bead-.49*ditch+.87*stitch+.19*fold)
         roughness[pixels] -= weight*(.095*inside+.035*bead)
+        # Tension runs out from the base of the thumb into the cinch.
+        # The pull tab covers the middle of the band when the wrist bends.
+        wrist = y + .28*x - .009*x*x
+        front = np.clip((z-7)/12.,0.,1.)*np.exp(-((x+7.)/24.)**2)
+        back = np.clip((3.-z)/14.,0.,1.)*np.exp(-((x-4.)/25.)**2)
+        wrinkles = front*(.21*gathers(wrist-.7,1.25) + .15*gathers(wrist-5.+.19*x,.8)
+                           + .13*gathers(wrist+6.+.28*x+.008*x*x,.94))
+        wrinkles += back*(.16*gathers(y-14+.22*x,1.4) + .12*gathers(y-22-.01*x*x,.9))
+        shadow = np.clip((z-10)/9.,0.,1.) * np.exp(-((y+17.)/10.)**4-((x-9.)/23.)**4)
+        relief[pixels] += wrinkles
+        light[pixels] *= 1. + 1.28*wrinkles - .29*shadow
         # Three separate rubber ribs wrap the thumb on the outer knit.
         # Keeping them on the fabric lets the hinges bend during reload.
         if coords[:,0].min() < -34:
@@ -244,13 +303,49 @@ def thumb_gusset(light, roughness, contact):
                 face = np.clip(.5-d,0.,1.)
                 rim = np.exp(-((d+.72)/.46)**2)
                 shadow = np.exp(-((d-.44)/.68)**2)
-                relief[pixels] += pad*(.58*face + .14*rim - .14*shadow)
-                light[pixels] *= 1. + pad*(.78*face + .53*rim - .71*shadow)
-                roughness[pixels] -= .17*pad*face
+                crown = np.exp(-((along-centre)/2.7)**2)
+                groove = np.exp(-((along-centre-.64+.013*across**2)/.46)**2)
+                groove *= np.clip((-d-1.4),0.,1.)
+                relief[pixels] += pad*(.38*face + .32*crown*face + .11*rim - .25*groove - .17*shadow)
+                light[pixels] *= 1. + pad*((.14+.68*crown)*face + .61*rim - .79*groove - .74*shadow)
+                roughness[pixels] -= pad*(.20*face-.13*groove)
+    pad_islands(covered,relief,light,roughness,contact)
     apply_relief('v3-glove-normal', relief)
 
 
-def suede_pleats(light, roughness):
+def trim_detail(light, occlusion, roughness, relief):
+    # The retained bake caught the original cuff underneath both rolled hems.
+    # It no longer sits there. Lift only those two islands, keeping the softer
+    # cavity along the piping and the shadow at each stitch.
+    for name in ('Rolled cuff edge','Rolled cuff edge.001','Moulded knuckle guard'):
+        mesh = bpy.data.objects[name].data
+        mesh.calc_loop_triangles()
+        uv = np.array([tuple(loop.uv) for loop in mesh.uv_layers['BakeUV'].data])*light.shape[0]-.5
+        pos = np.array([tuple(v.co) for v in mesh.vertices])*1000
+        for tri in mesh.loop_triangles:
+            sample = triangle_samples(tri, uv, pos[list(tri.vertices)], light.shape[0])
+            if sample is None:
+                continue
+            pixels, (x,y,z) = sample
+            if name.startswith('Rolled'):
+                occlusion[pixels] = .48+.52*occlusion[pixels]
+                light[pixels] *= 1.14
+                continue
+            # Recess two small vents into each rubber knuckle pad.
+            centre = pos[list(tri.vertices),0].mean()
+            cx, cy = min(((-35,102),(-11,104),(11,100),(34,93)),key=lambda p:abs(p[0]-centre))
+            u = x-cx
+            v = y-cy+.16*u+.034*u*u
+            d = np.hypot(np.maximum(abs(u)-4.1,0.),abs(abs(v)-1.95))-.62
+            outer = np.clip((-z+6.+.22*x)/7.,0.,1.)
+            cut = np.clip(.5-d,0.,1.)*outer
+            lip = np.exp(-((d-.58)/.47)**2)*outer
+            light[pixels] *= 1.-.62*cut+.38*lip
+            relief[pixels] += .10*lip-.25*cut
+            roughness[pixels] += .08*cut
+
+
+def suede_pleats(light, roughness, occlusion):
     """Press folds into the suede around the distal joints, across UV seams.
 
     Locate each texel in millimetres along each digit in the open glove.
@@ -263,6 +358,7 @@ def suede_pleats(light, roughness):
     mesh.calc_loop_triangles()
     uv = np.array([tuple(loop.uv) for loop in mesh.uv_layers['BakeUV'].data]) * light.shape[0] - .5
     relief = np.zeros_like(light)
+    trim_detail(light, occlusion, roughness, relief)
     # Curve the compression folds around the base of the thumb. Without
     # this change of plane the broad patch of suede reads as a flat plate.
     wrist = rig.data.bones['SupportHand'].matrix_local.inverted() @ local
@@ -280,8 +376,19 @@ def suede_pleats(light, roughness):
         turn = np.exp(-((arch-2.)/7.)**2)
         ridge = np.exp(-((arch+1.6)/2.4)**2)
         crease = np.exp(-(arch/.86)**2) + .56*np.exp(-((arch-5.+.09*y)/.77)**2)
-        light[pixels] *= 1. - weight*(.18*turn + .17*np.clip(.5+arch/10.,0.,1.))
-        relief[pixels] += weight*(.09*ridge - .19*crease)
+        # The nap is burnished over the two bulges. The crease and the
+        # narrow, folded gusset at the thumb stay dark and more diffuse.
+        thumb = np.exp(-((x+23.)/14.)**2-((y-35.)/22.)**2)
+        heel = np.exp(-((x-21.)/12.)**2-((y-23.)/15.)**2)
+        wear = thumb + .78*heel
+        u = y-35. + .54*(x+24.) + .009*(x+24.)**2
+        fan = (.21*gathers(u,1.16) + .15*gathers(u-6.+.19*(x+25.),.93)
+               + .11*gathers(u-11.+.32*(x+24.),.65))
+        fan *= np.exp(-((x+24.)/15.)**2)
+        leather = .14*gathers(y-18.+.32*(x-20.),.9)*heel
+        light[pixels] *= 1. + weight*(.37*wear-.31*turn-.21*np.clip(.5+arch/10.,0.,1.))
+        roughness[pixels] += weight*(.15*turn-.036*wear)
+        relief[pixels] += weight*(.13*ridge-.21*crease+.73*fan+leather)
     for name in ('L_thumb.03', 'L_f_index.03', 'L_f_middle.03', 'L_f_ring.03', 'L_f_pinky.03'):
         frame = rig.data.bones[name].matrix_local.inverted() @ local
         pos = np.array([tuple(frame @ v.co) for v in mesh.vertices]) * 1000.
@@ -313,9 +420,10 @@ def suede_pleats(light, roughness):
                 hem = np.exp(-((join-.8)/.48)**2)
                 dots = np.cos(2.8*x+.65*y)*np.cos(3.2*y-.53*x)
                 print_mask = np.clip((dots-.42)*3.,0.,1.)*np.clip((join-2.)/2.,0.,1.)
-                light[pixels] *= 1. + cover*(-.46 + .19*hem - .24*print_mask)
-                roughness[pixels] -= cover*(.095+.11*print_mask)
-                crease += .11*hem - .16*np.exp(-(join/.36)**2) + .085*print_mask
+                roll = np.exp(-((join-4.)/2.1)**2)
+                light[pixels] *= 1. + cover*(-.34 + .31*hem + .16*roll - .31*print_mask)
+                roughness[pixels] -= cover*(.113+.13*print_mask)
+                crease += .19*hem - .21*np.exp(-(join/.42)**2) + .11*print_mask+.07*roll
             relief[pixels] += edge*crease
     light *= 1. + 1.4*relief
     roughness -= .22*relief
@@ -349,6 +457,19 @@ def slate_ripstop(light, x, y, rng):
     dye[splinters(11,16,-.57) > .27] = .37
     dye[splinters(15,13,.12) > .58] = .89
     light[:,:1024] *= dye
+    # Bake both rows along the same two face columns as arm_tailoring.py.
+    # Their puckering now deforms with the sleeve through every roll joint.
+    along = math.tau*(s-73.)/3.55
+    distance = (abs(56*turn-22.5)-.5)*(math.tau*r/56.)
+    seam = np.clip((s-73.)/2.,0.,1.)*np.clip((410.-s)/15.,0.,1.)
+    thread = seam*np.exp(-(distance/.32)**2)*np.clip(.82-1.9*np.cos(along),0.,1.)
+    holes = seam*np.exp(-(distance/.48)**2)*np.clip(1.4*np.cos(along),0.,1.)
+    edge = seam*gathers(distance-.82,.67)
+    light[:,:1024] *= 1. + .32*edge - .40*holes
+    light[:,:1024] += .205*thread
+    relief = np.zeros_like(light)
+    relief[:,:1024] = .16*thread-.09*holes+.10*edge
+    apply_relief('v3-sleeve-normal', relief)
 
 
 def wrist_band(name, rgb, fleck):
@@ -361,7 +482,7 @@ def wrist_band(name, rgb, fleck):
     # an integer number of ribs and stitches so both ends meet.
     v = ((x+.5)/2048-(.8 if elastic else .605))*200
     u = (.96-(y+.5)/2048)*200
-    warp = np.cos(math.tau*u/(1.15 if elastic else .8))
+    warp = np.cos(math.tau*u/(184./96 if elastic else .8))
     weft = np.sin(math.tau*v/.60)
     weave = .14*warp + .08*weft + .085*weft*warp
     b = np.abs(v)
@@ -369,7 +490,13 @@ def wrist_band(name, rgb, fleck):
     rows = np.exp(-((b-6.8)/.23)**2)*np.clip(.48+1.7*np.sin(u*math.tau/2.3),0.,1.)
     if elastic:
         tab = seam = 0.
-        base, thread = .116, .10*rows
+        # Broader knitted ribs, tucked into two narrow welts under the
+        # rolled binding. The forearm side is under greater compression.
+        channel = np.exp(-((b-5.25)/.52)**2)
+        shoulder = np.exp(-((b-6.05)/.77)**2)
+        warp = np.maximum(0.,warp+.21)**1.6
+        weave += .13*warp - .37*channel + .19*shoulder - .18*np.clip(b-7.6,0.,1.)
+        base, thread = .152, .57*rows
     else:
         # Sew a box and crossed diagonals through the raised tab, column 51.
         a = np.abs(u-184*51/56)
@@ -381,10 +508,11 @@ def wrist_band(name, rgb, fleck):
         stitches = np.exp(-(line/.28)**2) + np.exp(-(cross/.29)**2)*(line < 0.)
         stitches *= np.clip(.5+1.5*np.cos((a+b)*math.tau/2.7),0.,1.)
         thread = rows*(1.-tab)+stitches*tab
-        base = .226-.107*tab
+        base = .226-.093*tab
+        weave += .095*np.cos(math.tau*u/2.) - .27*np.exp(-((b-6.)/.45)**2)
     tone = base*(.94+weave+.11*fleck[strip]) + .195*thread - .102*seam + .036*rim
     rgb[strip] = tone[...,None]*np.array([.91,.95,1.02])
-    height = (.135 if elastic else .091)*weave+.084*tab-.026*seam+.034*thread+.022*rim
+    height = (.18 if elastic else .115)*weave+.11*tab-.044*seam+.068*thread+.042*rim
     dy, dx = np.gradient(height)
     n = np.stack([-10*dx,-10*dy,np.ones_like(dx)],-1)
     normal, data = read('v3-'+name+'-normal')
@@ -392,7 +520,7 @@ def wrist_band(name, rgb, fleck):
     pack(normal,data)
     orm, data = read('v3-'+name+'-orm')
     data[strip][...,0] = .93-.28*seam-.27*np.clip(b-7.9,0.,1.)
-    data[strip][...,1] = .82-.10*tab-.1*weave
+    data[strip][...,1] = .85-.19*tab-.18*weave-.09*thread
     if elastic:
         data[strip][...,2] = 1.  # Glove's contact channel, always clear at the cuff.
     pack(orm,data)
@@ -415,7 +543,7 @@ def fabric(name, rng):
         orm, channels = read('v3-trim-orm')
         roughness = channels[..., 1]
         roughness[:] = .45 + .55 * roughness
-        suede_pleats(light, roughness)
+        suede_pleats(light, roughness, channels[...,0])
         pack(orm, channels)
         tint = (.76, .77, .81)
         detail = .095 * fleck
@@ -832,7 +960,7 @@ def finish_materials():
     right_glove_contacts()
     return {
         'contactOcclusionMin': contact_min,
-        'finish': 'Charcoal glove with segmented thumb ribs, slate camouflage ripstop, woven cinch and box stitching. Worn blued steel with tapered pressed ribs, smaller seated rivets, inset brass claw marks and lengthwise walnut grain.',
+        'finish': 'Charcoal glove with crowned thumb ribs, finger gathers, burnished suede and rolled elastic. Slate ripstop with a woven cinch, sewn tab and two baked topstitch rows. Worn blued steel with tapered pressed ribs, smaller seated rivets, inset brass claw marks and lengthwise walnut grain.',
         'resolution': '2048 cloth atlases, 1664 by 768 trim and fasteners, 2000 by 320 receiver panel with separate colour, roughness, metalness and normal maps. Glove ORM blue stores fore-end contact on the fitted idle pose.',
         'process': 'Deterministic in-memory export pass over the retained scene. Right glove ambient contact baked to mesh colours. No external textures.',
     }

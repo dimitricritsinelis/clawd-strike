@@ -60,6 +60,8 @@ export class RaiderFootContact {
   private readonly previousHinge = new Vector3();
   private readonly fixedAnkle: Quaternion | null;
   private span = 0;
+  private near = 0;
+  private far = 0;
   lift = 0;
 
   constructor(private readonly fall: RaiderFall, private readonly side: number, private readonly sole: Vector3[],
@@ -127,6 +129,8 @@ export class RaiderFootContact {
 
   reset(): void {
     this.swivel = this.span = 0;
+    this.near = this.compressed;
+    this.far = this.reach;
     this.lastHinge.setScalar(0);
     this.previousHinge.setScalar(0);
     this.currentKnee.copy(this.kneeStart);
@@ -293,9 +297,9 @@ export class RaiderFootContact {
     const { fall, side, upper, lower, axis, pole, knee, ankle } = this;
     ankle.copy(this.position);
     axis.subVectors(ankle, hip);
-    const length = MathUtils.clamp(axis.length(), this.compressed, this.reach);
+    const length = MathUtils.clamp(axis.length(), this.near, this.far);
     axis.normalize();
-    if (!this.fixedAnkle && length === this.compressed) ankle.copy(hip).addScaledVector(axis, length);
+    if (!this.fixedAnkle && (length === this.near || length === this.far)) ankle.copy(hip).addScaledVector(axis, length);
     const along = (upper * upper - lower * lower + length * length) / (2 * length);
     // Let the whole hip socket carry the knee around as the pelvis turns.
     // Only the unloaded leg opens out. The shin never swivels on its own.
@@ -483,7 +487,7 @@ export class RaiderFootContact {
     const tuck = !fall.running && lead && this.overToes && !fold && !fall.overCover && fall.motion !== "side";
     const kneel = fall.motion === "knees";
     const kneeDown = !tuck ? 0 : kneel
-      ? smoothstep(t, .06, .124) * (1 - smoothstep(t, .17, .217))
+      ? smoothstep(t, .039, .103) * (1 - smoothstep(t, .14, .188))
       : smoothstep(t, .22, .30) * (1 - smoothstep(t, .32, .45));
     let clearance = fall.lift(t, side);
     if (seated && !fall.running) {
@@ -521,7 +525,7 @@ export class RaiderFootContact {
       }
     }
     if (kneel && !lead && !seated && !fall.overCover) {
-      clearance = Math.max(clearance, .063 * smoothstep(t, .186, .245) * (1 - smoothstep(t, .31, .432)));
+      clearance = Math.max(clearance, .063 * smoothstep(t, .157, .234) * (1 - smoothstep(t, .31, .432)));
     }
     if (catchStep && lead) clearance = .049 * Math.sin(Math.PI * smoothstep(t, .058, .286));
     if (catchStep && !lead && !tread) clearance *= smoothstep(t, .23, .30);
@@ -540,6 +544,19 @@ export class RaiderFootContact {
     const over = blocked ? smoothstep(t, .08, .45) * (1 - smoothstep(t, .25, .40)) : 0;
     this.previousKnee.copy(this.currentKnee);
     this.previousHinge.copy(this.lastHinge);
+    // A centimetre of travel near full extension can whip the knee
+    // through a large arc. Bound flexion before IK for both the contact
+    // pass and the drawn pose. At cover the blocking face takes priority.
+    this.near = this.compressed;
+    this.far = this.reach;
+    if (!this.fixedAnkle && !seated && !fall.overCover && this.span > .95 * this.reach) {
+      const sum = this.upper ** 2 + this.lower ** 2;
+      const scale = 2 * this.upper * this.lower;
+      const flex = Math.acos(MathUtils.clamp((this.span ** 2 - sum) / scale, -1, 1));
+      const rate = 11 * STEP;
+      this.near = Math.max(this.near, Math.sqrt(sum + scale * Math.cos(flex + rate)));
+      this.far = Math.min(this.far, Math.sqrt(sum + scale * Math.cos(Math.max(0, flex - rate))));
+    }
     this.otherKnee.subVectors(t <= STEP ? other.kneeStart : other.currentKnee, hip)
       .applyQuaternion(this.delta.copy(fall.hipRotation).invert());
     this.otherThigh.subVectors(other.thigh.position, this.thigh.position).lerp(this.otherKnee, .67);
@@ -679,7 +696,7 @@ export class RaiderFootContact {
     knee.copy(this.knee);
     this.currentKnee.copy(knee);
     this.lastHinge.copy(this.hinge);
-    this.span = position.distanceTo(hip);
+    this.span = this.ankle.distanceTo(hip);
     foot.copy(this.ankle);
 
     // An extended leg already has its heel pulled along by the hip.

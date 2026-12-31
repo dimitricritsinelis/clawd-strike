@@ -47,6 +47,8 @@ const motion = {
     sideSpring: { frequency: 30, damping: 0.6 },
     /** Kick pitch lifts the gun (pivot toward the shoulder). */
     pitchToLift: 0.12,
+    /** The stock compresses first. Its return carries the fore-end up after the muzzle peaks. */
+    shoulderYield: .29,
   },
   /** Held-fire layer: the gun digs into the shoulder and wanders, then settles on release. */
   sustain: {
@@ -96,6 +98,9 @@ const motion = {
     /** Walk pose offsets at full movement. */
     moveZ: 0.01,
     movePitch: -0.025,
+    /** Stock travel (m) and pitch (rad) per unit of changing carry weight per second. */
+    loadZ: .00092,
+    loadPitch: .00145,
     movementSpring: { frequency: 10, damping: 0.85 },
     fullMoveSpeedMps: 5,
     /** Small changes in carry as the body accelerates sideways or retreats. */

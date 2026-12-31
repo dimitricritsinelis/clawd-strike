@@ -69,7 +69,7 @@ test("retry uses a fresh WebGL 2 canvas and loss during play returns to a workin
       },
     });
   });
-  await page.goto(human, { waitUntil: "domcontentloaded" });
+  await page.goto(human + "&practice=0", { waitUntil: "domcontentloaded" });
   const state = await waitForRuntimeReady(page, { timeoutMs: 90_000 });
   expect(state.boot.hiddenWarmupRenderDone).toBe(true);
   await expect(page.locator("#overlay")).toBeHidden();

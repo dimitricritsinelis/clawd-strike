@@ -34,6 +34,8 @@ type Motion = { value: boolean };
 const INITIAL_CAPACITY = 24;
 const CAPACITY_CHUNK = 8;
 const NEVER = 1.0e6;
+// An extra storm pattern on the same instanced quads, with no new materials.
+const CHARGED_ONE_TAP = BUFF_TYPES.length;
 
 /** Seconds for the orb to rise out of the drop point and settle. */
 const SPAWN_S = 0.55;
@@ -244,6 +246,7 @@ vec3 rays(vec2 coord, float bias) {
 }
 
 ${BUFF_TYPES.map((type, i) => `const float POWER_${type} = ${i}.0;`).join("\n")}
+const float POWER_charged = ${glslFloat(CHARGED_ONE_TAP)};
 // Preserve the light in a filament smaller than a pixel at long range.
 float filament(float offset, float width, float pixel) {
   float d = offset / max(width, .7 * pixel);
@@ -293,7 +296,7 @@ float current(vec2 p, float z, float r, float t, float drift, float pixel) {
     float wake = pow(.5 + .5*cos(u+.82),3.);
     return filament(vein, .018 + .025*wake + .068*head, pixel) * (.13 + .92*head + .47*wake);
   }
-  if (vPower == POWER_one_tap) {
+  if (vPower == POWER_one_tap || vPower == POWER_charged) {
     vec2 s = rotate2(.68+.08*sin(t)) * p;
     float snap = .45 + .55*pow(.5+.5*cos(t*4.), 5.);
     float lance = filament(s.x + .085*drift, .014, pixel);
@@ -419,6 +422,13 @@ void main() {
   energy += mix(vBright, vDeep, .59) * (.013 + .056*farCharge) * exp(-abs(d)*8.);
   energy += light * plasma * .044 * exp(-abs(d)*3.2);
   vec3 orbColor = (core * cover + energy*vGlow) * (1. - smoothstep(1.52, 1.8, r));
+  if (vPower == POWER_charged) {
+    // A white-blue diamond and twin chevrons stay legible with motion off.
+    float frame = filament(abs(p.x) + abs(p.y) - 1.58, .055, pixel);
+    float chevrons = filament(abs(p.y + .8*abs(p.x) - .15) - .26, .072, pixel)
+      * (1. - smoothstep(.39, .52, abs(p.x)));
+    orbColor += vec3(.56, 1., 1.4) * (frame + 1.4*chevrons) * vGlow;
+  }
   ${ADDITIVE_FOG_GLSL}
   #ifdef USE_FOG
     cover *= 1. - orbFog;
@@ -698,7 +708,7 @@ export class BuffOrbRenderer {
     const end = now + orb.getLifetime() - orb.getAge();
     this.writeVec3(this.attributes.origin, slot, position.x, position.y, position.z);
     this.writeVec3(this.attributes.color, slot, colors.bright.r, colors.bright.g, colors.bright.b);
-    this.writeCore(slot, colors);
+    this.writeCore(slot, orb.charged ? { deep: colors.deep, index: CHARGED_ONE_TAP } : colors);
     this.writeTimes(slot, now - orb.getAge(), end, NEVER, orb.bobPhase);
     this.slotOwner[slot] = orb;
     this.releaseAt[slot] = end;

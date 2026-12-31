@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  BackSide, BoxGeometry, DoubleSide, FrontSide, Group, Mesh, MeshStandardMaterial, Object3D, Quaternion,
+  BackSide, BoxGeometry, DataTexture, DoubleSide, FrontSide, Group, Mesh, MeshStandardMaterial, Object3D, Quaternion,
   Scene, ShaderLib, SkinnedMesh, Vector3, WebGLRenderTarget, type Material, type Vector4, type WebGLRenderer,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -137,6 +137,64 @@ function hitPulse(material: MeshStandardMaterial): Vector4 {
 function worldUp(object: Object3D): Vector3 {
   return new Vector3(0, 1, 0).applyQuaternion(object.getWorldQuaternion(new Quaternion()));
 }
+
+test("muzzle masks are shared, independent per shot and released with the last visual", () => {
+  const scene = new Scene();
+  const a = new EnemyVisual("Dune", scene, new GLTFLoader());
+  const b = new EnemyVisual("Torch", scene, new GLTFLoader());
+  const first = a["muzzleFlash"], second = b["muzzleFlash"];
+  const map = first.material.map!;
+  assert.ok(map instanceof DataTexture && map === second.material.map && first.material !== second.material);
+  assert.equal(map.image.width, 128);
+  assert.equal(map.image.height, 128);
+  let disposed = 0;
+  map.addEventListener("dispose", () => disposed++);
+  a.triggerShotFx();
+  assert.ok(first.visible && !second.visible);
+  b.triggerShotFx();
+  assert.notEqual(first.material.rotation, second.material.rotation);
+  a.dispose(scene);
+  assert.equal(disposed, 0);
+  assert.equal(second.material.map, map);
+  b.dispose(scene);
+  assert.equal(disposed, 1);
+});
+
+test("enemy shots draw a peak before the fade and clear cleanly on death and reuse", () => {
+  for (const fps of [10, 20, 30, 60, 120, 144]) {
+    const scene = new Scene();
+    const actor = new EnemyVisual("Dune", scene, new GLTFLoader());
+    const flash = actor["muzzleFlash"];
+    const dt = 1 / fps;
+    actor.update(0, 0, -5, 0, true, dt);
+    actor.triggerShotFx();
+    actor.updateFx(dt);
+    assert.ok(flash.visible);
+    assert.equal(flash.material.opacity, 1, "first frame at " + fps);
+    const start = flash.scale.x;
+    actor.updateFx(0);
+    assert.equal(flash.scale.x, start);
+    actor.updateFx(.03);
+    assert.ok(flash.scale.x > start);
+    assert.ok(Math.abs(flash.material.opacity - .25) < 1e-6);
+    actor.triggerShotFx();
+    actor.updateFx(dt);
+    assert.equal(flash.material.opacity, 1);
+    actor.updateFx(.06);
+    assert.equal(flash.material.opacity, 0);
+    assert.equal(flash.visible, false);
+    actor.triggerShotFx();
+    actor.startDeathFade();
+    actor.triggerShotFx();
+    assert.ok(!flash.visible);
+    actor.reset();
+    assert.ok(!flash.visible);
+    actor.triggerShotFx();
+    actor.updateFx(dt);
+    assert.ok(flash.visible);
+    actor.dispose(scene);
+  }
+});
 
 test("each shot samples the waist once, independent of travel, the fall and slot reuse", () => {
   const { visual } = createVisual();

@@ -8,6 +8,8 @@ export class CountdownHud {
   private readonly root: HTMLDivElement;
   private lastShown = -1;
   private readonly pairing = document.createElement("div");
+  private readonly status = document.createElement("div");
+  private connection = "";
   private introS = 0;
 
   constructor(mountEl: HTMLElement) {
@@ -32,7 +34,11 @@ export class CountdownHud {
     this.root.append(num);
     this.pairing.className = "combat-hud hud-pairing";
     this.pairing.hidden = true;
-    mountEl.append(this.root, this.pairing);
+    this.status.className = "combat-hud hud-connection";
+    this.status.setAttribute("role", "status");
+    this.status.dataset.testid = "score-connection";
+    this.status.hidden = true;
+    mountEl.append(this.root, this.pairing, this.status);
   }
 
   announce(kit: CombatKit): void {
@@ -43,17 +49,22 @@ export class CountdownHud {
   }
 
   /** Show the ceiling of the remaining seconds; hides itself at <= 0. */
-  update(remainingS: number, dt: number): void {
+  update(remainingS: number, dt: number, status = ""): void {
+    if (status !== this.connection) {
+      this.connection = status;
+      this.status.hidden = !status;
+      this.status.textContent = status;
+    }
     // Play Again and Agent Assault have no blocking countdown.
     if (this.introS > 0) this.introS = Math.max(0, this.introS - dt);
     const visible = this.introS > 0 || (remainingS > 0 && this.pairing.hasChildNodes());
     if (this.pairing.hidden === visible) this.pairing.hidden = !visible;
     if (remainingS <= 0) {
-      this.root.style.display = "none";
+      if (this.lastShown !== -1) this.root.style.display = "none";
       this.lastShown = -1;
       return;
     }
-    this.root.style.display = "flex";
+    if (this.lastShown === -1) this.root.style.display = "flex";
     const shown = Math.ceil(remainingS);
     if (shown !== this.lastShown) {
       this.lastShown = shown;
@@ -64,5 +75,6 @@ export class CountdownHud {
   dispose(): void {
     this.root.remove();
     this.pairing.remove();
+    this.status.remove();
   }
 }

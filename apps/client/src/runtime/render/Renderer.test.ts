@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HalfFloatType, PerspectiveCamera, RedFormat, Scene, Vector2, type WebGLRenderer } from "three";
+import { HalfFloatType, Mesh, PerspectiveCamera, RedFormat, Scene, ShaderMaterial, Vector2, type WebGLRenderer } from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { attachComposerDepth, Renderer } from "./Renderer";
 import { SceneDepthGtaoPass } from "./SceneDepthGtaoPass";
@@ -220,8 +220,9 @@ test("desktop Auto budgets the first 4K allocation and recalibrates when moving 
       if (target) hdrTargets.push([target.width, target.height, target.samples]);
     },
   };
-  const create = () => new Renderer(mount as unknown as HTMLElement, {
-    controlMode: "human", ao: true, post: true,
+  const create = (controlMode: "human" | "agent" = "human") => new Renderer(mount as unknown as HTMLElement, {
+    controlMode, ao: true, post: true,
+    maxPixelRatio: controlMode === "agent" ? 1.25 : undefined,
     graphics: {
       canvas: { dataset: {}, style: {} } as HTMLCanvasElement, renderer: renderer as unknown as WebGLRenderer,
       reducedGraphics: false, softwareRendering: false, rendererName: "test", dispose() {},
@@ -276,6 +277,21 @@ test("desktop Auto budgets the first 4K allocation and recalibrates when moving 
     const fixed = create();
     assert.deepEqual(hdrTargets.at(-4), [3840, 2160, 4]);
     fixed.dispose();
+    viewport.location.search = "?autostart=agent&pilot=1";
+    const spectator = create("agent");
+    const aspect = spectator.getAspect();
+    spectator.dispose();
+    assert.deepEqual(canvasSizes.at(-1), [3840, 2160], "managed spectators retain full detail by default");
+    viewport.location.search += "&dynres=1";
+    const budgeted = create("agent");
+    assert.equal(budgeted.getAspect(), aspect, "resolution controls cannot change the Agent camera");
+    budgeted.dispose();
+    assert.deepEqual(canvasSizes.at(-1), [2560, 1440], "spectators may opt into the desktop frame budget");
+    mount.clientWidth = 1280;
+    mount.clientHeight = 720;
+    viewport.devicePixelRatio = 2;
+    create("agent").dispose();
+    assert.deepEqual(canvasSizes.at(-1), [1600, 900], "respect the managed spectator DPR ceiling");
     assert.equal(reads, previousReads, "explicit quality controls must never consult stored hints");
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
@@ -409,4 +425,28 @@ test("boot compiles the world against the compositor and the rifle against the c
   renderer.compileAsync = () => { throw new Error("shader setup"); };
   await assert.rejects(subject.compileSceneAsync(world, camera, null, null, false), /shader setup/);
   assert.equal(bound, null);
+});
+
+test("boot links the three AO shaders offscreen and grading on the canvas before first draw", async () => {
+  const aoPass = new SceneDepthGtaoPass(64, 64);
+  const grading = new ShaderMaterial();
+  const target = {};
+  let bound: object | null = null;
+  const seen: unknown[] = [];
+  const renderer = {
+    info: { programs: [] },
+    getRenderTarget: () => bound,
+    setRenderTarget: (t: object | null) => { bound = t; },
+    compileAsync: async (object: Scene | Mesh) => {
+      if (object instanceof Mesh) seen.push([object.material, bound]);
+    },
+  };
+  const subject = Object.create(Renderer.prototype) as Renderer;
+  Object.assign(subject, { renderer, composer: { readBuffer: target }, aoPass, goldenPostPass: { material: grading } });
+  await subject.compileSceneAsync(new Scene(), new PerspectiveCamera(), null, null, false);
+  assert.equal(aoPass.fullscreenMaterials.length, 3);
+  assert.deepEqual(seen, [[aoPass.fullscreenMaterials, target], [[grading], null]]);
+  assert.equal(bound, null);
+  aoPass.dispose();
+  grading.dispose();
 });

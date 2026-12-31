@@ -6,7 +6,7 @@ Run from the repository:
 viewmodel_v2.py authors the arm budget, finish, the anatomical idle support grip and
 the Reload clip into ak47.blend. On the finished base from glove_finish.py,
 the reload bake also sculpts the hands and tailors the sleeves. This exporter
-applies the final texture pass once in memory. Authored marks are
+applies final cloth relief, stitching and textures once in memory. Authored marks are
 checked here against apps/client/src/runtime/weapons/ak47ReloadMarks.ts.
 This exporter does not regenerate anatomy, solve the grip, or author reloads.
 Pass -- --blend PATH to select a different input. Both paths install the GLB.
@@ -75,10 +75,14 @@ for image in bpy.data.images:
         scale = 2048 / max(width, height)
         image.scale(max(1, round(width * scale)), max(1, round(height * scale)))
         image.pack()
-spec = importlib.util.spec_from_file_location('finish_materials', SOURCE / 'finish_materials.py')
-finish = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(finish)
-material_pass = finish.finish_materials()
+def export_pass(name):
+    spec = importlib.util.spec_from_file_location(name, SOURCE / (name+'.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+stitch_triangles = export_pass('glove_detail').tailor()
+material_pass = export_pass('finish_materials').finish_materials()
 scene = bpy.context.scene
 scene.frame_set(1)
 root = bpy.data.objects['AK47_Rig']
@@ -134,6 +138,7 @@ def step_magazine_scales(path):
 glove_report = json.loads(scene['gloveFinishReport'])
 glove_report['contactOcclusionMin'] = material_pass['contactOcclusionMin']
 glove_report['armTriangles'] = step_magazine_scales(export)
+glove_report['stitchTriangles'] = stitch_triangles
 glove_report['guards'].pop('Thumb guard', None)
 # Source-space samples allow the capture tool to test glTF skinning parity.
 positions = []
@@ -216,8 +221,8 @@ manifest = {
     },
     'tailoring': {
         'scripts': [{'file': 'assets/source/ak47/' + name, 'md5': md5(SOURCE / name)}
-                    for name in ['arm_tailoring.py', 'glove_sculpt.py', 'finish_materials.py']],
-        'construction': 'Slate camouflage, fitted webbing cuffs and box stitching use the retained cloth atlases. Two palm joints and three skin correctives shape the thumb base, dorsal arch and wrist. The yoke follows the fabric underneath. The glove cap and suede bridge fit the resting grip together.',
+                    for name in ['arm_tailoring.py', 'glove_sculpt.py', 'glove_detail.py', 'finish_materials.py']],
+        'construction': 'Two palm joints and three skin correctives shape the thumb base, dorsal arch and wrist. The yoke follows the knit. Export contours the fingers and heel, rolls the elastic between fitted hems and follows the original seams with crowned strips in one mesh per glove. Sleeve topstitch and webbing use the retained cloth atlases.',
         'materials': material_pass,
     },
     'gloveFinish': {

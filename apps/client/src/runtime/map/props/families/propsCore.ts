@@ -5,6 +5,7 @@ import {
   DataTexture,
   Float32BufferAttribute,
   RGBAFormat,
+  RGFormat,
   RepeatWrapping,
   SRGBColorSpace,
   type Texture,
@@ -218,6 +219,8 @@ export function loadTiledTexture(
           ? createSolidTexture([255, 242, 0, 255])
           : createStripedTexture([0xc8b892, 0xdfd2b8])
       : loadPropMap(new TextureLoader(), url);
+    // Tiled props read AO and roughness only. The in-memory fixture has four bytes.
+    if (role === "arm" && !(texture instanceof DataTexture)) texture.format = RGFormat;
     tiledTextureCache.set(cacheKey, texture);
   }
   texture.wrapS = RepeatWrapping;

@@ -1,5 +1,6 @@
 import {
-  BufferAttribute, CanvasTexture, Matrix4, MeshStandardMaterial, Quaternion, RepeatWrapping, SkinnedMesh, Vector2, Vector3,
+  BufferAttribute, DataTexture, LinearFilter, LinearMipmapLinearFilter, MathUtils, Matrix4, MeshStandardMaterial, Quaternion,
+  RepeatWrapping, SkinnedMesh, Vector2, Vector3, Vector4,
   type BufferGeometry, type Object3D, type Skeleton,
 } from "three";
 import type { SquadId } from "../combat/CombatKit";
@@ -11,6 +12,12 @@ import occlusion from "./uniformOcclusion.json";
 
 type Patterns = Partial<Record<SquadId, BufferGeometry>> & { raiders: BufferGeometry };
 const patterns = new WeakMap<BufferGeometry, Patterns>();
+
+// Short checks to either side of the patrol heading. Hold each fixation
+// while the head finishes its slower scan. Units are fractions of eye travel.
+const glances = [
+  [0, .04], [.37, .14], [.25, -.12], [.03, -.06], [-.29, .12], [-.41, .04], [-.08, -.16], [.14, .09],
+] as const;
 
 // The two wrist tabs reuse tiny trim swatches. Work in their local UVs
 // so the bartacks stay on the webbing when the fingers open on release.
@@ -28,12 +35,19 @@ const GLOVE = /* glsl */ `
     float binding = smoothstep(.63,.84,edge);
     float fibre = cos(52.*tab.y)*(1.-smoothstep(.03,.09,aa));
     diffuseColor.rgb *= vec3(.78,.83,.87)*(.92-.41*binding+.11*fibre);
-    diffuseColor.rgb += vec3(.19,.14,.073)*thread*(1.-smoothstep(.07,.20,aa));
+    diffuseColor.rgb += vec3(.13,.096,.055)*thread*(1.-smoothstep(.07,.20,aa));
   } else if (abs(gloveUv.x-216.) < 20. && abs(gloveUv.y-1512.) < 20.) {
     diffuseColor.rgb *= vec3(.52,.70,.89);
   } else if (abs(gloveUv.x-1538.)<100. && abs(gloveUv.y-3946.)<100.) {
-    float rib = abs(abs(gloveUv.y-3946.)-31.);
-    diffuseColor.rgb *= (.41+.54*smoothstep(1.,13.,rib))*vec3(.85,.90,.98);
+    float pad = abs(gloveUv.y-3946.);
+    float rib = abs(pad-31.);
+    diffuseColor.rgb *= (.31+.53*smoothstep(1.,12.,rib)+.22*(1.-smoothstep(3.,8.,abs(pad-20.))))*vec3(.74,.80,.82);
+  } else if (abs(gloveUv.x-3462.)<134. && abs(gloveUv.y-182.)<134.) {
+    // Darker gussets between the fingers, rubbed leather over the joints.
+    vec2 digit = (gloveUv-vec2(3462.,182.))/132.;
+    float bend = min(abs(digit.y-.42),abs(digit.y+.20));
+    float pad = smoothstep(.026,.16,bend)*(1.-smoothstep(.28,.47,abs(digit.x)));
+    diffuseColor.rgb *= vec3(.68,.71,.75)+.53*pad;
   }
 `;
 
@@ -68,43 +82,55 @@ function attachOcclusion(geometry: BufferGeometry, squad: "british" | "brazilian
   geometry.setAttribute("panelSky", new BufferAttribute(values, 1, true));
 }
 
-// A seamless leaf print. Sample the bind position so the cloth pattern
-// bends with the skin and remains registered through LOD transitions.
-let cloth: CanvasTexture | undefined;
-function leafPrint(): CanvasTexture {
+// Three scales of print in one filtered tile. Each sweep paints a stem
+// and several broken offshoots. Wrap each scanline across the tile edge.
+let cloth: DataTexture | undefined;
+function leafPrint(): DataTexture {
   if (cloth) return cloth;
-  const tile = document.createElement("canvas");
-  tile.width = tile.height = 256;
-  const ctx = tile.getContext("2d")!;
-  ctx.fillStyle = "#888";
-  ctx.fillRect(0, 0, 256, 256);
+  const tile = new Uint8Array(256*256*4).fill(132);
   let seed = 91;
   const random = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 0x100000000;
-  for (let i = 0; i < 110; i++) {
-    const x = 256 * random(), y = 256 * random(), r = 4 + 19 * (1 - i / 110);
-    ctx.fillStyle = ["#222", "#bebebe", "#555", "#dedede", "#888"][i % 5]!;
-    const angle = random() * 4 - 2;
-    for (let n = 0; n < 7; n++) {
-      const offset = (random() - .5) * r * 2.4;
-      const a = x + offset * Math.cos(angle), b = y + offset * Math.sin(angle);
-      const radius = r * (.18 + .6 * random());
-      for (const dx of [-256, 0, 256]) for (const dy of [-256, 0, 256]) {
-        if (a + dx < -r || b + dy < -r || a + dx > 256 + r || b + dy > 256 + r) continue;
-        ctx.beginPath();
-        ctx.ellipse(a + dx, b + dy, radius, .55 * radius, angle + n, 0, Math.PI * 2);
-        ctx.fill();
+  const ink = [37, 191, 83, 225, 141];
+  for (let channel = 0; channel < 3; channel++) {
+    const count = [92, 268, 680][channel]!;
+    for (let i = 0; i < count; i++) {
+      const x = 256 * random(), y = 256 * random(), slope = random()*2.8-1.4;
+      const size = (24 - 17*i/count) / (1 + channel);
+      for (let k = 0; k < 5; k++) {
+        const along = (random()-.5)*size*2;
+        const cx = x+along*slope+(random()-.5)*size, cy = Math.floor(y+along);
+        const lean = slope+(random()-.5)*1.8;
+        const h = size*(.26+.54*random()), w = size*(.16+.50*random());
+        for (let j = Math.ceil(-h); j <= h; j++) {
+          const offset = cx + j*lean;
+          const reach = w*Math.sqrt(1-(j/h)**2) * (.80+.37*random());
+          const row = (((cy+j)&255)<<10) + channel;
+          for (let col = Math.ceil(offset-reach); col < offset+reach; col++) {
+            tile[row+((col&255)<<2)] = ink[i%5]!;
+          }
+        }
       }
     }
   }
-  cloth = new CanvasTexture(tile);
+  // Independent fibre wear in alpha. The scout also uses it for skin.
+  for (let i = 3; i < tile.length; i += 4) tile[i] = random()*255;
+  cloth = new DataTexture(tile, 256, 256);
   cloth.wrapS = cloth.wrapT = RepeatWrapping;
+  cloth.minFilter = LinearMipmapLinearFilter;
+  cloth.magFilter = LinearFilter;
+  cloth.generateMipmaps = true;
+  cloth.needsUpdate = true;
   return cloth;
 }
 
 export class SquadUniform {
   private readonly dye = new Vector2();
   private readonly finish = new Vector2();
-  private readonly eyes = new Vector2();
+  // Horizontal gaze, lid closure, brow tension and vertical gaze. Both
+  // detail levels use the same uniform throughout the actor's lifetime.
+  private readonly eyes = new Vector4();
+  private readonly liveEyes = new Vector4();
+  private gazeYaw = 0;
   private readonly hood = new Vector3();
   private readonly fold = new Vector3();
   private readonly neck = new Quaternion();
@@ -195,24 +221,30 @@ export class SquadUniform {
             float glass = 0., opening = 0.;
             if (vCloth.y>1.44 && vCloth.y<1.65 && vCloth.x>.29) {
               vec3 p = vCloth;
-              float cheek = abs(p.z-.142+.16*(p.y-1.54));
-              float sock = smoothstep(.29,.324,p.x)*(1.-smoothstep(.366,.381,p.x))
-                * (1.-smoothstep(.075,.105,cheek))*smoothstep(1.44,1.49,p.y)*(1.-smoothstep(1.61,1.65,p.y));
-              float welt = cheek - .036 + .21*(p.y-1.543);
-              float fold = p.y-.30*cheek;
-              float aa = max(.0005,.53*fwidth(fold));
-              float rib = abs(fract(fold*128.)-.5);
-              float vent = (1.-smoothstep(.09,.23,rib))*(1.-smoothstep(.0012,.0035,aa))
-                * smoothstep(1.50,1.518,p.y)*(1.-smoothstep(1.55,1.56,p.y))*(1.-smoothstep(-.013,-.006,welt));
-              float seam = smoothstep(.001,.004+aa,abs(welt));
-              vec3 knit = mix(vec3(.028,.024,.019),vec3(.018,.018,.017),smoothstep(-aa,aa,welt));
-              knit *= (.53+.47*seam-.39*vent)+.29*(1.-smoothstep(.0005,.0013+aa,abs(welt+.004)));
-              float across = p.z-.128;
-              opening = p.y-1.588+.285*across+1.24*across*across;
-              float rim = max(abs(opening)-.013,max(1.566-p.y,cheek-.065));
+              float across = p.z-.133+.14*(p.y-1.60);
+              float cheek = abs(across);
+              float sock = smoothstep(.29,.324,p.x)*(1.-smoothstep(.372,.389,p.x))
+                * (1.-smoothstep(.075,.104,cheek))*smoothstep(1.44,1.49,p.y)*(1.-smoothstep(1.62,1.65,p.y));
+              float aa = max(.0005,.48*fwidth(p.y));
+              float welt = cheek - .040 + .18*(p.y-1.543);
+              float fold = p.y+.37*cheek;
+              vec2 cells = vec2(across,fold)*164.;
+              cells.x += .5*mod(floor(cells.y),2.);
+              float vent = (1.-smoothstep(.17,.30,length(fract(cells)-.5)))*(1.-smoothstep(.0009,.002,aa))
+                * smoothstep(1.507,1.516,fold)*(1.-smoothstep(1.551,1.558,fold))*(1.-smoothstep(-.009,-.006,welt));
+              float seam = smoothstep(.0006,.003+aa,abs(welt));
+              vec3 knit = mix(vec3(.040,.035,.029),vec3(.021,.020,.018),smoothstep(-aa,aa,welt));
+              knit *= (.46+.54*seam-.68*vent)+.31*(1.-smoothstep(.0005,.0013+aa,abs(welt+.004)));
+              // The hood edge slopes sharply across the old eye chart.
+              // Fit the lens to the bridge and turn it up at both temples.
+              float nose = 1.-smoothstep(.003,.024,cheek);
+              opening = p.y-1.598+.048*across-2.*cheek*cheek;
+              vec2 corner = vec2(cheek-.048,abs(opening-.007*nose)-.010+.007*nose);
+              float rim = length(max(corner,vec2(0.))) + min(max(corner.x,corner.y),0.) - .009;
               glass = sock*(1.-smoothstep(-aa,aa,rim));
-              knit *= .42+.58*smoothstep(.002,.006+aa,abs(rim));
-              diffuseColor.rgb = mix(diffuseColor.rgb,knit,sock*.91);
+              float edge = 1.-smoothstep(.0001,.0015+aa,abs(rim-.005));
+              knit *= .26+.74*smoothstep(.007,.013+aa,rim)+edge*.87;
+              diffuseColor.rgb = mix(diffuseColor.rgb,knit,sock*.97);
               diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.052,.018,.004),glass);
             }
           `);
@@ -241,11 +273,14 @@ export class SquadUniform {
           shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", /* glsl */ `
             if (glass>0.) {
               vec3 reflectDir = inverseTransformDirection(reflect(-normalize(vViewPosition),nonPerturbedNormal),viewMatrix);
-              float horizon = smoothstep(-.005,.009,opening+.004*reflectDir.y);
-              float line = abs(opening+.008-.002*reflectDir.x);
+              float height = opening+.004*reflectDir.y;
+              float horizon = smoothstep(-.003,.005,height);
+              float line = abs(height+.002-.002*reflectDir.x);
               float light = clamp(25.*length(reflectedLight.indirectDiffuse+reflectedLight.directDiffuse),.39,1.);
-              vec3 amber = mix(vec3(.042,.010,.003),vec3(.216,.069,.013),horizon);
-              amber += vec3(.23,.12,.046)*(1.-smoothstep(.0003,.0025,line));
+              vec3 amber = mix(vec3(.038,.012,.005),vec3(.22,.092,.027),horizon);
+              amber *= 1.-.84*smoothstep(.003,.018,opening);
+              amber += vec3(.12,.084,.045)*(1.-smoothstep(.0002,.0027,line));
+              amber += vec3(.067,.061,.053)*(1.-smoothstep(.0,.31,abs(reflectDir.x+.44)));
               outgoingLight = mix(outgoingLight,light*amber+.23*reflectedLight.indirectSpecular,.91*glass);
             }
             float fleece = (1.-exposed)*smoothstep(.022,.095,diffuseColor.r-diffuseColor.b)
@@ -274,6 +309,8 @@ export class SquadUniform {
           float direct = dot(reflectedLight.directDiffuse, vec3(.30,.59,.11));
           float albedo = dot(diffuseColor.rgb, vec3(.30,.59,.11));
           float cover = 1.-smoothstep(.035,.50,direct/max(.001,albedo));
+          reflectedLight.directDiffuse *= mix(.66,1.,vPanelSky);
+          reflectedLight.directSpecular *= mix(.42,1.,vPanelSky);
           reflectedLight.indirectDiffuse *= (1.+cover*skyBounce) * mix(.38,1.,vPanelSky);
           reflectedLight.indirectSpecular *= mix(.23,1.,vPanelSky);
         `);
@@ -298,7 +335,8 @@ export class SquadUniform {
     const [build, face, fullness, hang, tilt] = choices[rng.int(0, choices.length)]!;
     const scout = this.squad === "brazilian", regular = this.squad === "british";
     this.glanceTime = rng.range(0, 3);
-    this.eyes.set(0, 0);
+    this.gazeYaw = 0;
+    this.eyes.copy(this.liveEyes.set(0, 0, .28, 0));
     const offset = new Matrix4();
     const pivot = new Vector3();
     const anchor = new Vector3();
@@ -346,12 +384,44 @@ export class SquadUniform {
 
   look(dt: number, tracking: boolean, yaw: number): void {
     if (this.squad === "raiders") return this.followHood(dt);
-    if (this.squad !== "brazilian" || !(dt > 0)) return;
+    if (this.squad !== "brazilian" || !(dt > 0) || !Number.isFinite(dt)) return;
     this.glanceTime += dt;
-    const target = tracking ? Math.max(-1, Math.min(1, yaw * 3)) : Math.sin(this.glanceTime * 2.2);
-    this.eyes.x += (target - this.eyes.x) * (1 - Math.exp(-dt * 22));
-    const age = this.glanceTime % (3.2 + 1.9 * this.dye.y);
-    this.eyes.y = Math.max(0, 1 - Math.abs(age - .068) / .068);
+    const face = this.liveEyes;
+    // Eyes acquire the sight line before the brow draws in. Allow the
+    // previous aim to hold briefly when the rifle comes back down.
+    const ease = 1 - Math.exp(-12 * dt);
+    face.z += ((tracking ? 1 : .28) - face.z) * ease;
+    if (tracking) this.gazeYaw += (MathUtils.clamp(3 * yaw, -1, 1) - this.gazeYaw) * (1 - Math.exp(-42 * dt));
+    else this.gazeYaw *= 1 - ease;
+    const focus = MathUtils.smoothstep(face.z, .28, .61);
+    face.x = this.gazeYaw;
+    face.w = 0;
+    if (focus < 1) {
+      const step = .325 + .10 * this.dye.y;
+      const index = Math.floor(this.glanceTime / step);
+      const a = glances[index % glances.length]!, b = glances[(index + 1) % glances.length]!;
+      const turn = MathUtils.smoothstep(this.glanceTime - index * step, 0, .058);
+      face.x = MathUtils.lerp(MathUtils.lerp(a[0], b[0], turn), this.gazeYaw, focus);
+      face.w = MathUtils.lerp(a[1], b[1], turn) * (1 - focus);
+    }
+    // Keep the original callsign phase, but never spawn midway through a blink.
+    const period = 3.2 + 1.9 * this.dye.y;
+    const age = this.glanceTime % period;
+    face.y = this.glanceTime < period ? 0 :
+      MathUtils.smoothstep(age, 0, .085) * (1 - MathUtils.smoothstep(age, .119, .290));
+    this.eyes.copy(face);
+  }
+
+  /** Sample the fall from the last live expression. Rewinding the pose
+   * must restore a partial blink exactly, without restarting a gaze loop. */
+  settleFace(elapsedS: number): void {
+    if (this.squad !== "brazilian") return;
+    const relax = MathUtils.smoothstep(elapsedS, .048, .35);
+    const droop = MathUtils.smoothstep(elapsedS, .018, .17);
+    const close = MathUtils.smoothstep(elapsedS, .032, .24);
+    const face = this.liveEyes;
+    this.eyes.set(face.x * (1 - .32 * droop), MathUtils.lerp(face.y, 1, close),
+      face.z * (1 - relax), MathUtils.lerp(face.w, -.58, droop));
   }
 
   setSquad(id: SquadId): void {

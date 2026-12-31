@@ -26,10 +26,22 @@ test("the selected rig survives cancellation and swaps without stale geometry or
       renderer.render(scene, vm.viewModelCamera);
     };
     let retired = 0;
+    const magazineVisibility: boolean[][] = [];
     const sample = (id: keyof typeof WEAPONS) => {
       vm.setWeapon(id);
       draw();
       const { release, latch, end } = WEAPONS[id].reload;
+      if (id === "ak47") {
+        const record = () => {
+          draw();
+          magazineVisibility.push(["Magazine", "MagazineSpare"].map(name => scene.getObjectByName(name)!.visible));
+        };
+        record();
+        vm.setAmmoState!({ mag: 20, reserve: 120, reloading: true, reloadT01: .5 });
+        record();
+        vm.reset!();
+        record();
+      }
       const wrist = scene.getObjectByName("SupportHand")!;
       const rig = scene.getObjectByName("AK47_Rig")!;
       const pose = () => rig.matrixWorld.clone().invert().multiply(wrist.matrixWorld);
@@ -62,10 +74,11 @@ test("the selected rig survives cancellation and swaps without stale geometry or
     const samples = (["m4", "smg", "ak47", "m4"] as const).map(sample);
     vm.dispose();
     renderer.dispose();
-    return { samples, retired };
+    return { samples, retired, magazineVisibility };
   });
   expect(errors).toEqual([]);
   expect(result.retired).toBe(3);
+  expect(result.magazineVisibility).toEqual([[true, false], [false, true], [true, false]]);
   for (const sample of result.samples) {
     expect(sample.before && sample.after && sample.flame).toBe(true);
   }

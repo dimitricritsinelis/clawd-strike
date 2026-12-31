@@ -1213,12 +1213,14 @@ test("reload framing exposes the trigger and its contacting index finger", async
     const renderer = new WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
     document.body.appendChild(renderer.domElement);
     const camera = new PerspectiveCamera();
-    const samples: { aspect: number; progress: number; weight: number; triggerPixels: number; indexPixels: number }[] = [];
-    for (const height of [540, 600]) {
+    const samples: { aspect: number; progress: number; weight: number; triggerPixels: number; indexPixels: number; clipped: boolean }[] = [];
+    for (const height of [540, 600, 720]) {
       renderer.setSize(960, height);
       vm.setAspect(960 / height);
       const gl = renderer.getContext(), pixels = new Uint8Array(960 * height * 4);
-      for (const progress of [.16, .35, .5, .7, .8]) {
+      // The trigger comes closest to the lower edge just before release
+      // of the spent box. The index is least exposed during the exchange.
+      for (const progress of [.16, .32, .35, .44, .5, .7, .8]) {
         // Start a fresh reload here and advance two render frames; the weight
         // assertion below proves the frame shows the clip, not the idle pose.
         vm.reset();
@@ -1227,12 +1229,16 @@ test("reload framing exposes the trigger and its contacting index finger", async
         vm.updateFromMainCamera(camera, .1);
         renderer.render(vm.viewModelScene, vm.viewModelCamera);
         gl.readPixels(0, 0, 960, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-        let triggerPixels = 0, indexPixels = 0;
+        let triggerPixels = 0, indexPixels = 0, clipped = false;
         for (let i = 0; i < pixels.length; i += 4) {
-          if (pixels[i]! > 200 && pixels[i + 1]! < 50) triggerPixels++;
+          if (pixels[i]! > 200 && pixels[i + 1]! < 50) {
+            triggerPixels++;
+            const x = (i / 4) % 960;
+            if (x === 0 || x === 959 || i < 960 * 4 || i >= pixels.length - 960 * 4) clipped = true;
+          }
           if (pixels[i + 1]! > 200 && pixels[i]! < 50) indexPixels++;
         }
-        samples.push({ aspect: 960 / height, progress, weight: reloadAction.getEffectiveWeight(), triggerPixels, indexPixels });
+        samples.push({ aspect: 960 / height, progress, weight: reloadAction.getEffectiveWeight(), triggerPixels, indexPixels, clipped });
       }
     }
     vm.dispose();
@@ -1243,6 +1249,7 @@ test("reload framing exposes the trigger and its contacting index finger", async
     expect(sample.weight, JSON.stringify(sample)).toBe(1);
     expect(sample.triggerPixels, JSON.stringify(sample)).toBeGreaterThan(500);
     expect(sample.indexPixels, JSON.stringify(sample)).toBeGreaterThan(300);
+    expect(sample.clipped, JSON.stringify(sample)).toBe(false);
   }
 });
 

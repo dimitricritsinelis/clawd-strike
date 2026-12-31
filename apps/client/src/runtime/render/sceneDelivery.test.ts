@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
 import { BoxGeometry, Group, ImageBitmapLoader, LoadingManager, Mesh, MeshStandardMaterial,
@@ -6,16 +7,31 @@ import { BoxGeometry, Group, ImageBitmapLoader, LoadingManager, Mesh, MeshStanda
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { FACADE_TEXTURES, MOBILE_FACADE_TEXTURES } from "../assetManifests";
 import { resetMobileDetectionCacheForTest } from "../input/MobileDetect";
-import { sceneAssets, sceneMetadata } from "../sceneAssets";
+import { loadTiledTexture } from "../map/props/families/propsCore";
+import { modelImages, sceneAssets, sceneMetadata } from "../sceneAssets";
 import { fetchSceneMetadata, loadPropMap, loadSceneModel, loadSurfaceMap, preloadPropMaps, sceneAssetUrl } from "./sceneDelivery";
 import { WallMaterialLibrary } from "./materials/WallMaterialLibrary";
-import { createSharedTextureLoadingManager, loadGltfTexture } from "./models/sharedGltfTextures";
+import { createSharedTextureLoadingManager, loadGltfTexture, preloadModelImages } from "./models/sharedGltfTextures";
 import { PropModelLibrary } from "./models/PropModelLibrary";
 
 const model = "/assets/building.glb";
 const image = "/assets/stone.png";
 const packed = "/build/bazaar/model.bin";
 const webp = "/build/bazaar/stone.webp";
+
+test("tiled prop masks keep the two sampled channels without changing normals, color or typed data", t => {
+  assert.equal(loadTiledTexture("/stub.jpg", [1, 1], "arm").format, RGBAFormat);
+  Object.assign(globalThis, { document: {} });
+  t.after(() => { Reflect.deleteProperty(globalThis, "document"); });
+  t.mock.method(TextureLoader.prototype, "load", () => new Texture());
+  const arm = loadTiledTexture("/tiled.jpg", [1, 1], "arm");
+  const repeated = loadTiledTexture("/tiled.jpg", [4, 4], "arm");
+  assert.equal(arm.format, RGFormat);
+  assert.equal(repeated.format, RGFormat);
+  assert.equal(repeated.source, arm.source);
+  assert.equal(loadTiledTexture("/tiled.jpg", [1, 1], "normal").format, RGBAFormat);
+  assert.equal(loadTiledTexture("/tiled.jpg", [1, 1], "color").format, RGBAFormat);
+});
 
 test("only nonmetallic glTF data maps with exclusively red and green consumers use RG8", async t => {
   Object.assign(globalThis, { window: { location: { href: "https://assets.test/" } } });
@@ -104,6 +120,108 @@ test("compressed models parse natively, retry a corrupt stream once and honor ca
   await assert.rejects(loadSceneModel(loader, model), { name: "AbortError" });
   assert.equal(source.mock.callCount(), 1);
   assert.equal(end.mock.callCount(), 3);
+});
+
+test("only selected models prepare their images during transfer and the parser reuses the decoded source", async t => {
+  const location = installBuild(t);
+  const catalog = "/assets/models.json";
+  const surface = "/assets/active-facade.png";
+  const unused = "/assets/unused.glb";
+  const unusedPacked = "/build/bazaar/unused.bin";
+  Object.assign(globalThis, { window: { location } });
+  Object.assign(sceneAssets, { [unused]: unusedPacked });
+  Object.assign(sceneMetadata, { [catalog]: JSON.stringify({ models: [
+    { id: "house", url: model }, { id: "unused", url: unused },
+  ] }) });
+  Object.assign(modelImages, { [packed]: [surface], [unusedPacked]: ["/unused.png"] });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(sceneAssets, unused);
+    Reflect.deleteProperty(sceneMetadata, catalog);
+    for (const path of [packed, unusedPacked]) Reflect.deleteProperty(modelImages, path);
+  });
+  const images: string[] = [];
+  const decoded = new Texture();
+  decoded.image = { width: 16, height: 16 };
+  t.mock.method(TextureLoader.prototype, "load", (url: string, ready: (texture: Texture) => void) => {
+    images.push(url);
+    ready(decoded);
+    return decoded;
+  });
+  location.search = "?qa=1";
+  preloadModelImages(model);
+  location.search = "";
+  preloadModelImages(model + "?revision=1");
+  assert.deepEqual(images, []);
+  const transfers: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    transfers.push(url);
+    assert.deepEqual(images, [new URL(surface, location).href]);
+    return new Response(gzipSync(JSON.stringify({ asset: { version: "2.0" }, scenes: [{}] })));
+  });
+  const library = await PropModelLibrary.load(catalog, { modelIds: new Set(["house"]) });
+  assert.deepEqual(transfers, [packed]);
+  assert.equal((await loadGltfTexture(surface)).image, decoded.image);
+  assert.deepEqual(images, [new URL(surface, location).href]);
+  library.dispose();
+});
+
+test("a headless model keeps the installed facade geometry and sight materials without priming a visible image", async t => {
+  const location = installBuild(t);
+  const catalog = "/assets/one-facade.json";
+  const source = new URL("../../../public/assets/models/environment/bazaar/facades/unit-spawn-b-courtyard/bz04-shared-environment.glb", import.meta.url);
+  const bytes = gzipSync(readFileSync(source));
+  Object.assign(globalThis, { self: globalThis, window: { location } });
+  Object.assign(sceneMetadata, { [catalog]: JSON.stringify({ models: [{ id: "house", url: model }] }) });
+  Object.assign(modelImages, { [packed]: ["/assets/one-facade.png"] });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "self");
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(sceneMetadata, catalog);
+    Reflect.deleteProperty(modelImages, packed);
+  });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, packed);
+    return new Response(bytes);
+  });
+  const photos = t.mock.method(TextureLoader.prototype, "load", (_url: string, ready: (texture: Texture) => void) => {
+    const texture = new Texture();
+    texture.image = { width: 1024, height: 1024 };
+    ready(texture);
+    return texture;
+  });
+  async function inspect(headlessAgent: boolean) {
+    const library = await PropModelLibrary.load(catalog, { headlessAgent });
+    const root = library.instantiate("house");
+    root.updateMatrixWorld(true);
+    const meshes: unknown[] = [];
+    let samplers = 0;
+    root.traverse(node => {
+      if (!(node instanceof Mesh)) return;
+      const materials = Array.isArray(node.material) ? node.material : [node.material];
+      meshes.push([node.name, node.visible, node.layers.mask, node.matrixWorld.toArray(),
+        node.geometry.index?.array, node.geometry.getAttribute("position").array, node.geometry.groups,
+        materials.map(material => {
+          assert.ok(material instanceof MeshStandardMaterial);
+          const textures = [material.map, material.normalMap, material.aoMap, material.roughnessMap, material.metalnessMap];
+          return [material.name, material.side, material.visible, material.opacity, material.transparent, material.alphaTest,
+            textures.map(texture => {
+              if (!texture) return null;
+              samplers++;
+              assert.equal(texture.image === null, headlessAgent);
+              return [texture.channel, texture.flipY, texture.wrapS, texture.wrapT, texture.colorSpace, texture.format];
+            })];
+        })]);
+    });
+    assert.ok(samplers > 0 && meshes.length > 0);
+    library.dispose();
+    return meshes;
+  }
+  const hidden = await inspect(true);
+  assert.equal(photos.mock.callCount(), 0);
+  assert.deepEqual(await inspect(false), hidden);
+  assert.ok(photos.mock.callCount() > 0);
+  assert.deepEqual(await inspect(true), hidden);
 });
 
 test("switching from lobby to agent shares a pending model download but each rig owns its scene", async t => {
@@ -237,6 +355,34 @@ test("facade relief shares the unflipped glTF source and never loads unused wall
   assert.equal(photos.mock.callCount(), 0);
 });
 
+test("selected facade relief primes once while leaving authored maps usable through a failed upgrade", async t => {
+  const location = installBuild(t);
+  const catalog = "/assets/facades.json";
+  Object.assign(globalThis, { window: { location } });
+  Object.assign(sceneMetadata, { [catalog]: JSON.stringify({ models: [{ id: "house", url: model }] }) });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(sceneMetadata, catalog);
+  });
+  const embedded = new Texture();
+  embedded.flipY = false;
+  const finish = new MeshStandardMaterial({ normalMap: embedded });
+  finish.userData.bz07SourceMaterial = "plaster";
+  const untextured = new MeshStandardMaterial();
+  untextured.userData.bz07SourceMaterial = "skip";
+  const scene = new Group();
+  scene.add(new Mesh(new BoxGeometry(), [finish, finish.clone(), untextured]));
+  t.mock.method(globalThis, "fetch", async () => new Response(gzipSync("house")));
+  t.mock.method(GLTFLoader.prototype, "parseAsync", async () => ({ scene }));
+  const prepare = t.mock.fn(async (_id: string, _normal: Texture) => { throw new Error("unavailable"); });
+  const library = await PropModelLibrary.load(catalog, { facadeNormals: Promise.resolve({ loadFacadeNormal: prepare }) });
+  assert.equal(prepare.mock.callCount(), 1);
+  assert.deepEqual(prepare.mock.calls[0]?.arguments, ["plaster", embedded]);
+  assert.equal(finish.normalMap, embedded);
+  assert.equal(library.hasModel("house"), true);
+  library.dispose();
+});
+
 test("mobile facades share derivatives, retry lossless then full, and keep QA on lossless", async t => {
   const location = installBuild(t);
   Object.assign(globalThis, { window: { location, ontouchstart: null } });
@@ -248,9 +394,11 @@ test("mobile facades share derivatives, retry lossless then full, and keep QA on
   const shared = "/build/bazaar/mobile.webp";
   const broken = "/build/bazaar/broken.webp";
   Object.assign(sceneAssets, { [mobile("a")]: shared, [mobile("b")]: shared, [mobile("c")]: broken });
+  Object.assign(modelImages, { [packed]: [original("a"), original("b"), original("c")] });
   t.after(() => {
     resetMobileDetectionCacheForTest();
     Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(modelImages, packed);
     for (const id of ["a", "b", "c"]) Reflect.deleteProperty(sceneAssets, mobile(id));
   });
   const calls: string[] = [];
@@ -262,6 +410,8 @@ test("mobile facades share derivatives, retry lossless then full, and keep QA on
     else ready(texture);
     return texture;
   });
+  preloadModelImages(model);
+  assert.deepEqual(calls, [shared, broken], "early mobile requests must use the selected derivative once");
   const [a, b] = await Promise.all([loadGltfTexture(original("a")), loadGltfTexture(original("b"))]);
   assert.equal(a.source, b.source);
   await loadGltfTexture(original("c"));

@@ -35,6 +35,7 @@ export class RaiderFall {
   onLegStep?: (t: number, side: number, hip: Vector3, knee: Vector3, ankle: Vector3, resolvedFoot: Vector3) => void;
   private readonly hips: Joint;
   private readonly torso: Joint;
+  private readonly strikeHeight: number;
   private readonly chestRadius: number;
   private readonly travelScale: number;
   private readonly skull: Joint;
@@ -165,6 +166,12 @@ export class RaiderFall {
     const prone = Math.abs(this.roll) > 2;
     this.hips = new Joint(position(pelvis), prone ? (Math.abs(this.roll) < 2.25 ? .326 : .305) : .326 + .014 * this.roll, momentum.get(pelvis));
     this.torso = new Joint(position(chest), prone ? (Math.abs(this.roll) < 2.25 ? .323 : .307) : this.roll > 0 ? .374 : .356, momentum.get(chest));
+    // Measure against the live rib cage. Low strikes load the waist,
+    // high ones carry the shoulders. Leave the central vest response
+    // and the distinct head, knee and rail reactions intact.
+    const heightAtRibs = this.origin.y + height - this.torso.start.y;
+    this.strikeHeight = headshot || this.motion === "knees" || oneTap ? 0
+      : smoothstep(heightAtRibs, -.05, .17) - smoothstep(-heightAtRibs, .14, .45);
     // The live controller is narrower than the pack. At a tight wall
     // inherit just the overlap that is already in the killing pose.
     this.packOverlap = this.impact?.fullWall ? Math.max(0, PACK_DEPTH_M - this.impact.face.distance
@@ -289,7 +296,14 @@ export class RaiderFall {
     this.yieldPose(this.spineRotation, s.spine, key(3) - .25 * tuck - sideLag, shoulder, smoothstep(t, .028, load + .055));
     this.yieldPose(this.chestRotation, s.chest, key(4) - .39 * tuck - sideLag, shoulder, smoothstep(t, .05, load + .095));
     const hit = smoothstep(t, 0, .065) * (1 - smoothstep(t, .065, .22));
-    this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.shot, hit * (this.motion === "knees" ? .025 : this.headshot ? .035 : fold ? .155 : .12)));
+    const strike = this.strikeHeight * (1 - support);
+    const recoil = hit * (this.motion === "knees" ? .025 : this.headshot ? .035 : fold ? .155 : .12);
+    // Let the impulse travel down from the ribs to the belt while the
+    // planted foot still bears the weight. Cover takes over on contact.
+    const chestHit = strike * smoothstep(t, .013, .09) * (1 - smoothstep(t, .114, .325));
+    const waistHit = strike * smoothstep(t, .052, .155) * (1 - smoothstep(t, .165, .39));
+    this.chestRotation.premultiply(this.turn.setFromAxisAngle(this.shot, recoil + .16 * chestHit));
+    if (waistHit) this.spineRotation.premultiply(this.turn.setFromAxisAngle(this.shot, .13 * waistHit));
     this.chestRotation.premultiply(this.turn.setFromAxisAngle(UP, this.side * .07 * hit));
     // The struck shoulder recoils first. At a head hit, the upper body
     // loses tone over the failing leg instead of remaining on the sights.
@@ -300,7 +314,7 @@ export class RaiderFall {
     // trunk has pitched over. Use the rig axes even on a lateral hit.
     const forwardFall = fold || this.motion === "stumble";
     const dip = smoothstep(t, .04, this.headshot ? .135 : .17) * (1 - smoothstep(t, .18, forwardFall ? .32 : .405));
-    this.chestRotation.multiply(this.turn.setFromAxisAngle(RIGHT, -dip * (forwardFall ? .16 : .21)));
+    this.chestRotation.multiply(this.turn.setFromAxisAngle(RIGHT, -dip * (forwardFall ? .16 : .21) + .08 * waistHit));
     this.chestRotation.multiply(this.turn.setFromAxisAngle(FORWARD, (this.headshot ? .09 : .14) * dip));
     const tip = this.running && this.headshot ? .28 * smoothstep(t, .24, .54) : 0;
     const lag = smoothstep(t, this.headshot ? SNAP_PEAK : 0, .135);
@@ -331,7 +345,7 @@ export class RaiderFall {
     }
     // The moving pelvis follows a continuous slope. A tread only takes
     // weight at contact, never as a height jump in the driven pose.
-    p.y -= descent;
+    p.y -= descent + .052 * Math.max(0, -waistHit);
     if (!this.ground.hasSteps) p.y += (this.ground.floor(p) - this.origin.y) * twist;
     if (impact) {
       impact.hips(p, this.hips.start, t);
@@ -413,6 +427,14 @@ export class RaiderFall {
     const releaseCover = this.overCover ? .68 : .52;
     const drive = .39 * (1 - free) + (braced ? free * .102 * (1 - smoothstep(t, releaseCover - .16, releaseCover)) : 0);
     const { hips, torso, skull } = this;
+    // The vest is attached to the resolved ribs. The animation can keep
+    // turning after a shoulder hits the floor. Using that unchecked turn
+    // for clearance levers the spine and hood back up during impact.
+    const chest = this.frame === 1 ? this.segments.chest : this.chestRotation;
+    this.axis.copy(this.ground.normal).applyQuaternion(this.inverse.copy(chest).invert());
+    const { x, y, z } = this.axis;
+    torso.radius = Math.max(this.chestRadius, .213*x + .10*y + .39*z, -.155*x + .06*y + .31*z,
+      -.31*x - .385*y - .154*z);
     // Once the last support gives way, transport the current rotations
     // with the particles. There is no remaining pull toward a clip pose.
     const guiding = braced ? drive > 0 : t <= actions[this.motion].length / 30;
@@ -433,7 +455,8 @@ export class RaiderFall {
     if (this.motion === "knees" && !this.impact) hips.radius = .326 - .023 * smoothstep(t, .65, .84);
     // The support hand briefly checks the ribs while the pelvis travels
     // past it. Yield at the elbow, leaving the head to follow the chest.
-    const brace = this.motion === "fold" ? this.palmLoad * (1 - smoothstep(t, .45, .565)) : 0;
+    const brace = this.motion === "fold" ? this.palmLoad * (1 - smoothstep(t, .45, .565))
+      : this.motion === "side" ? .65 * this.palmLoad * (1 - smoothstep(t, .405, .515)) : 0;
     if (brace > 0) {
       torso.velocity.y -= Math.min(0, torso.velocity.y) * brace * .23;
       skull.velocity.y -= Math.min(0, skull.velocity.y) * brace * .24;
@@ -442,12 +465,6 @@ export class RaiderFall {
     const upperDrive = drive * (1 - .8 * brace);
     torso.step(upperDrive, this.supported);
     skull.step(upperDrive * .81, this.supported);
-    // Clearance changes as the load rolls across the vest, shoulder
-    // pouch and backpack. Project those points onto the support normal.
-    this.axis.copy(this.ground.normal).applyQuaternion(this.inverse.copy(this.chestRotation).invert());
-    const { x, y, z } = this.axis;
-    torso.radius = Math.max(this.chestRadius, .213*x + .10*y + .39*z, -.155*x + .06*y + .31*z,
-      -.31*x - .385*y - .154*z);
     // The head and chest can settle farther into a side roll after the
     // initial impact on the shoulder and gear.
     const settle = smoothstep(t, .52, .78);
@@ -470,6 +487,14 @@ export class RaiderFall {
     } else if (!braced) {
       if (this.motion !== "knees") hips.radius = hips.startRadius - (prone ? .035 : .016) * settle;
       torso.radius += (prone ? -.016 - compression : .008) * settle;
+      if (prone && this.motion === "stumble" && !this.impact) {
+        // The vest and belt spring back after the skid. Let the hood
+        // settle into the shoulder as the fabric takes the load.
+        const recover = .02 * smoothstep(t, .70, .94);
+        hips.radius += recover;
+        torso.radius += recover;
+        skull.radius -= .5 * recover;
+      }
     }
     if (this.impact?.over) {
       hips.radius = .267;

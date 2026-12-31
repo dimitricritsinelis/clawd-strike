@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { assertSameAccessors, parseGlb, sharedTextureName, writeGlb } from "../../../scripts/assets/lib/glbTextures.mjs";
 import { packScene, smallerLosslessWebp } from "./sceneDelivery.mjs";
-import { MARKET_AMBIENCE_URL } from "../src/runtime/assetManifests.ts";
+import { FLOOR_MANIFEST_URL, MARKET_AMBIENCE_URL, PROP_MANIFEST_URL } from "../src/runtime/assetManifests.ts";
 import { sceneAssets } from "../src/runtime/sceneAssets.ts";
 import { loadMarketAmbience } from "../src/runtime/render/sceneDelivery.ts";
 
@@ -74,7 +74,10 @@ test("packed desktop GLBs share textures without changing geometry or source ass
   await save(sharedJpg, jpeg);
   const facade = writeGlb({
     images: [{ uri: "../textures/" + name }, { uri: "../textures/" + jpgName }],
-    textures: [{ source: 1 }], materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+    scenes: [{ nodes: [0] }], nodes: [{ children: [1] }, { mesh: 0 }, { mesh: 1 }],
+    meshes: [{ primitives: [{ material: 0 }] }, { primitives: [{ material: 1 }] }],
+    textures: [{ source: 1 }, { source: 0 }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }, { normalTexture: { index: 1 } }],
   });
   await save("/facades/building/house.glb", facade);
   await save(paths.facades, { models: [{ url: "building/house.glb" }] });
@@ -98,13 +101,16 @@ test("packed desktop GLBs share textures without changing geometry or source ass
   await save(paths.walls, { materials: [{ textures: { "1k": { albedo: "./stone.jpg" } } }] });
   await save(paths.floors, { materials: [] });
   const published = new Map();
+  const dependencies = new Map();
   const build = () => packScene(dir, join(dir, "cache"), paths, (url, bytes) => {
     if (url.endsWith(".bin")) assert.equal(bytes[9], 3, "gzip OS marker matches the Linux release");
     const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 32);
     assert.equal(url.split("/").at(-1).split(".")[0], hash);
     published.set(url, bytes);
-  });
+  }, (model, images) => dependencies.set(model, images));
   const urls = await build();
+  assert.deepEqual([...dependencies], [[urls["/facades/building/house.glb"], [sharedJpg]]],
+    "only referenced materials of packed scenery may start image requests");
   assert.deepEqual(await build(), urls, "a cached rebuild retains identical content addresses");
 
   const props = JSON.parse(await read(paths.props));
@@ -168,6 +174,56 @@ test("desktop color stays sharp and independent data channels are never chroma s
   }
 });
 
+test("installed stone, sand and crate textures stay inside the AVIF detail and transfer budgets", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "scene-stone-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "textures"));
+  await writeFile(join(dir, "empty.json"), '{"materials":[],"models":[]}');
+  const pack = new URL("../public" + FLOOR_MANIFEST_URL, import.meta.url);
+  const props = new URL("../public" + PROP_MANIFEST_URL, import.meta.url);
+  const maps = {
+    albedo: "medieval_blocks_05/medieval_blocks_05_diff_1k.jpg",
+    normal: "sand_drift_01/sand_drift_01_nor_gl_1k.jpg",
+    arm: "wooden_crate_01/textures/wooden_crate_01_arm_1k.jpg",
+  };
+  await writeFile(join(dir, "floor.json"), JSON.stringify({ materials: [{ textures: { "1k": maps } }] }));
+  for (const [role, path] of Object.entries(maps)) {
+    await mkdir(join(dir, dirname(path)), { recursive: true });
+    await writeFile(join(dir, path), await readFile(new URL(path, role === "arm" ? props : pack)));
+  }
+  const published = new Map();
+  const urls = await packScene(dir, join(dir, "cache"), {
+    floors: "/floor.json", walls: "/empty.json", props: "/empty.json", facades: "/empty.json",
+  }, (url, bytes) => published.set(url, bytes));
+  let total = 0;
+  for (const [role, path] of Object.entries(maps)) {
+    const url = urls["/" + path];
+    assert.match(url, /\.avif$/);
+    const encoded = published.get(url);
+    if (role === "arm") assert.ok(encoded.length < 115_000);
+    else total += encoded.length;
+    const original = await sharp(join(dir, path)).raw().toBuffer();
+    const decoded = await sharp(encoded).raw().toBuffer();
+    assert.equal(decoded.length, original.length, "the high frequency detail must stay at full resolution");
+    let peak = 0, squared = 0;
+    for (let i = 0; i < decoded.length; i++) {
+      const error = decoded[i] - original[i];
+      peak = Math.max(peak, Math.abs(error));
+      squared += error * error;
+    }
+    assert.ok(peak <= (role === "albedo" ? 48 : 56));
+    const psnr = 10 * Math.log10(255 ** 2 * original.length / squared);
+    assert.ok(psnr >= { albedo: 36, normal: 30, arm: 38.8 }[role], `${role} at ${psnr} dB`);
+    if (role !== "albedo") {
+      const config = encoded.indexOf("av1C");
+      assert.ok(config > 0);
+      assert.equal(encoded[config + 6] & 0x0c, 0, "data channels require AV1 chroma subsampling X and Y both off");
+    }
+  }
+  // The floor inputs alone grew from 483 KB to 818 KB under automatic tuning.
+  assert.ok(total < 500_000, `Unexpected fallback or encoder growth (${total} bytes)`);
+});
+
 test("desktop surface packing checks detail, outliers and independent channels before changing delivery", async t => {
   const dir = await mkdtemp(join(tmpdir(), "scene-detail-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -224,6 +280,8 @@ test("desktop surface packing checks detail, outliers and independent channels b
   assert.deepEqual(await packed("cutout.png").raw().toBuffer(), await sharp(join(dir, "cutout.png")).raw().toBuffer());
   assert.equal(urls["/relief.png"], urls["/surface.png"]);
   assert.match(urls["/relief.png"], /^\/build\/bazaar\/[\da-f]{32}\.avif$/);
+  assert.equal(emitted.get(urls["/relief.png"]).toString("ascii", 4, 12), "ftypavif");
+  assert.equal((await packed("relief.png").metadata()).compression, "av1");
   const { data, info } = await packed("relief.png").raw().toBuffer({ resolveWithObject: true });
   assert.deepEqual([info.width, info.height, info.channels], [width, height, 3]);
   assert.ok(data.every((value, i) => Math.abs(value - pixels[i]) < 20));

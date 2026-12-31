@@ -3,6 +3,7 @@ name: Uptime
 on:
   schedule:
     - cron: "*/30 * * * *"
+    - cron: "17 2,8,14,20 * * *"
   workflow_dispatch:
 
 permissions:
@@ -11,9 +12,25 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - name: Production page and champion API respond
+      - name: Production assets and Worker respond
+        shell: bash
         run: |
-          set -e
-          curl -fsS -o /dev/null --max-time 20 https://play.clawdstrike.workers.dev/
+          base=https://play.clawdstrike.workers.dev
+          curl -fsS -o /dev/null --max-time 20 "$base/"
+          curl -fsS --max-time 20 "$base/agent.mjs" -o "$RUNNER_TEMP/launcher"
+          if grep -Fq '/api/agent/course' "$RUNNER_TEMP/launcher"; then
+            curl -fsS --max-time 20 "$base/api/agent/course" | jq -e '(.seed | type) == "number" and (.day | type) == "string"' >/dev/null
+          else
+            # During cutover or rollback the old launcher has no daily course.
+            test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$base/api/performance")" = 405
+          fi
+      # Keep a real database canary, without restarting an idle Neon compute
+      # for every static/Worker health check.
+      - name: Human database and Agent board respond
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 2,8,14,20 * * *'
+        shell: bash
+        run: |
           curl -fsS --max-time 20 https://play.clawdstrike.workers.dev/api/high-score | jq -e 'has("champion")' >/dev/null
+          curl -fsS --max-time 20 https://play.clawdstrike.workers.dev/api/agent | jq -e '(.top | type) == "array"' >/dev/null

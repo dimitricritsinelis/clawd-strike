@@ -29,6 +29,7 @@ export class BuffOrb {
     definition: BuffDefinition,
     lifetimeS = ORB_LIFETIME_S,
     readonly berserkerBonus = false,
+    readonly charged = false,
   ) {
     this.definition = definition;
     this.buffType = definition.type;
@@ -38,7 +39,7 @@ export class BuffOrb {
     this.spawnX = position.x;
     this.spawnY = position.y + ORB_SPAWN_HEIGHT_OFFSET_M;
     this.spawnZ = position.z;
-    this.bobPhase = Math.random() * TWO_PI;
+    this.bobPhase = charged ? 0 : Math.random() * TWO_PI;
 
     this.aabb = {
       minX: this.spawnX - ORB_RADIUS_M * 1.7,

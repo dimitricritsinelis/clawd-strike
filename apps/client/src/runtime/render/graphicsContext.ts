@@ -64,6 +64,13 @@ function openContext(attributes: WebGLContextAttributes, reducedGraphics: boolea
   }
 }
 
+export function headlessGraphics(): GraphicsContext {
+  return {
+    canvas: document.createElement("canvas"), renderer: null, rendererName: "unavailable",
+    softwareRendering: false, reducedGraphics: false, dispose() {},
+  };
+}
+
 /** Reserve the actual Three renderer before requesting the world or weapon. */
 export function createGraphicsContext(antialias: boolean, allowHeadless: boolean): GraphicsContext {
   try {
@@ -80,10 +87,7 @@ export function createGraphicsContext(antialias: boolean, allowHeadless: boolean
         );
       }
       // Local state-only QA and agent automation can operate without a GPU.
-      return {
-        canvas: document.createElement("canvas"), renderer: null, rendererName: "unavailable",
-        softwareRendering: false, reducedGraphics: false, dispose() {},
-      };
+      return headlessGraphics();
     }
   }
 }

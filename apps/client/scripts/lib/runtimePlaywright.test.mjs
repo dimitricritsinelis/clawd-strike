@@ -83,9 +83,11 @@ test("the public UI returns its ready observation after a 44-second boot without
   const ready = { mode: "runtime", runtimeReady: true };
   const raw = JSON.stringify(ready);
   let disposed = false;
+  const clicks = [];
   const page = {
     goto() {},
-    getByTestId: () => ({ click() {}, fill() {}, press() {} }),
+    locator: selector => ({ click() { clicks.push(selector); } }),
+    getByTestId: id => ({ click() { clicks.push(id); }, fill() {}, press() {} }),
     url: () => "http://localhost:5174/",
     waitForFunction(predicate, arg, { timeout = 30_000 } = {}) {
       assert.ok(timeout >= 44_000, `first draw exceeded the ${timeout}ms Playwright timeout`);
@@ -96,6 +98,7 @@ test("the public UI returns its ready observation after a 44-second boot without
     evaluate: () => assert.fail("the readiness poll already has the observed state"),
   };
   assert.deepEqual(await gotoAgentRuntimeViaUi(page), ready);
+  assert.deepEqual(clicks, ["agent-mode", "#info-btn", "play"]);
   assert.equal(disposed, true);
 });
 

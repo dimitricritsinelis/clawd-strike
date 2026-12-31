@@ -1,8 +1,8 @@
-import { type EnemyController, type EnemyDirective, ENEMY_EYE_HEIGHT_M, ENEMY_HALF_WIDTH_M } from "./EnemyController";
+import type { EnemyController, EnemyDirective } from "./EnemyController";
 import type { WorldColliders, WorldColliderEntry } from "../sim/collision/WorldColliders";
 import { intersectsAabb } from "../sim/collision/Aabb";
 import { createLineOfSightScratch, hasLineOfSight } from "./enemyLineOfSight";
-import { ENEMY_HEIGHT_M } from "./enemyDimensions";
+import { ENEMY_EYE_HEIGHT_M, ENEMY_HALF_WIDTH_M, ENEMY_HEIGHT_M } from "./enemyDimensions";
 import { hashString32 } from "../utils/Rng";
 
 type Order = { controller: EnemyController; directive: EnemyDirective };
@@ -145,8 +145,8 @@ export class RaiderFormation {
       // Preserve depth order in a file. In open ground, send the two
       // foremost followers to the shoulders they can reach without crossing.
       const firstSide = group.length > 1 && side(group[0]!) > side(group[1]!) ? 1 : -1;
-      const left = this.hasRoom(world, lead.pos, lead.pos.x + lead.dz * spacing, lead.pos.z - lead.dx * spacing);
-      const right = this.hasRoom(world, lead.pos, lead.pos.x - lead.dz * spacing, lead.pos.z + lead.dx * spacing);
+      const left = clearRaiderPath(world, this.obstacles, lead.pos, lead.pos.x + lead.dz * spacing, lead.pos.z - lead.dx * spacing);
+      const right = clearRaiderPath(world, this.obstacles, lead.pos, lead.pos.x - lead.dz * spacing, lead.pos.z + lead.dx * spacing);
       for (let k = 0; k < group.length; k++) {
         const m = group[k]!;
         m.leader = lead.id;
@@ -203,7 +203,7 @@ export class RaiderFormation {
       for (const sign of [side, -side]) {
         const x = p.x + (dx * .55 - dz * sign * width) / length;
         const z = p.z + (dz * .55 + dx * sign * width) / length;
-        if (!this.hasRoom(world, p, x, z)) continue;
+        if (!clearRaiderPath(world, this.obstacles, p, x, z)) continue;
         if (!exposed({ x, y: p.y, z })) return { x, z };
         if (sidestep) escape ??= { x, z };
       }
@@ -218,22 +218,25 @@ export class RaiderFormation {
       const offset = flank * scale - lateral;
       const x = p.x + .65 * lead.dx - offset * lead.dz;
       const z = p.z + .65 * lead.dz + offset * lead.dx;
-      if (this.hasRoom(world, p, x, z)) return flank * scale;
+      if (clearRaiderPath(world, this.obstacles, p, x, z)) return flank * scale;
     }
     return 0;
   }
+}
 
-  private hasRoom(world: WorldColliders, p: Point, x: number, z: number): boolean {
-    const r = ENEMY_HALF_WIDTH_M;
-    const bounds = world.playableBounds;
-    if (x < bounds.minX + r || x > bounds.maxX - r || z < bounds.minZ + r || z > bounds.maxZ - r) return false;
-    if (world.hasTraversalSurfaces) {
-      const floor = world.traversalSurfaces.sample(x, z, p.y);
-      if (!floor || Math.abs(floor.elevationM - p.y) > .35) return false;
-    }
-    const sweep = { minX: Math.min(x, p.x) - r, maxX: Math.max(x, p.x) + r,
-      minY: p.y + .35, maxY: p.y + ENEMY_HEIGHT_M, minZ: Math.min(z, p.z) - r, maxZ: Math.max(z, p.z) + r };
-    world.queryCandidates(sweep, this.obstacles);
-    return !this.obstacles.some(o => intersectsAabb(sweep, o));
+// Check an entire short step before committing to a side. A jumping raider
+// also needs a clear arc and must never plan to vault a piece of cover.
+export function clearRaiderPath(world: WorldColliders, obstacles: WorldColliderEntry[], p: Point,
+  x: number, z: number, headroom = 0): boolean {
+  const r = ENEMY_HALF_WIDTH_M;
+  const bounds = world.playableBounds;
+  if (x < bounds.minX + r || x > bounds.maxX - r || z < bounds.minZ + r || z > bounds.maxZ - r) return false;
+  if (world.hasTraversalSurfaces) {
+    const floor = world.traversalSurfaces.sample(x, z, p.y);
+    if (!floor || Math.abs(floor.elevationM - p.y) > .35) return false;
   }
+  const sweep = { minX: Math.min(x, p.x) - r, maxX: Math.max(x, p.x) + r,
+    minY: p.y + (headroom ? .01 : .35), maxY: p.y + ENEMY_HEIGHT_M + headroom, minZ: Math.min(z, p.z) - r, maxZ: Math.max(z, p.z) + r };
+  world.queryCandidates(sweep, obstacles);
+  return !obstacles.some(o => intersectsAabb(sweep, o));
 }

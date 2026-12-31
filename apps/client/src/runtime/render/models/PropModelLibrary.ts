@@ -1,12 +1,13 @@
 import { asRecord, asString } from "../materials/pbrManifest";
+import type { WallMaterialLibrary } from "../materials/WallMaterialLibrary";
 import {
   DefaultLoadingManager, Group, MeshStandardMaterial, NoColorSpace, RGBAFormat, RGFormat,
   Texture, UnsignedByteType, type Object3D,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { disposeObjectRoot } from "../../utils/disposeObjectRoot";
-import { createSharedTextureLoadingManager } from "./sharedGltfTextures";
-import { fetchSceneMetadata, loadSceneModel } from "../sceneDelivery";
+import { createSharedTextureLoadingManager, preloadModelImages } from "./sharedGltfTextures";
+import { fetchSceneMetadata, loadSceneModel, sceneAssetUrl } from "../sceneDelivery";
 
 type PropModelManifestEntry = {
   id: string;
@@ -16,11 +17,13 @@ type PropModelManifestEntry = {
 
 export type PropModelLoadOptions = {
   modelIds?: ReadonlySet<string>;
+  headlessAgent?: boolean;
   concurrency?: number;
   /** Lower values load first. Unranked entries keep manifest order. */
   priority?: ReadonlyMap<string, number>;
   signal?: AbortSignal;
   onModel?: (model: Object3D) => void;
+  facadeNormals?: Promise<Pick<WallMaterialLibrary, "loadFacadeNormal"> | null>;
   requestObserver?: {
     expectChild?: (id: string) => void;
     start: (id: string) => void;
@@ -112,13 +115,14 @@ export class PropModelLibrary {
     if (priority) entries.sort((a, b) => (priority.get(a.id) ?? Infinity) - (priority.get(b.id) ?? Infinity));
     // Image URIs resolve through one cache shared by every library, so a finish
     // used by many facade GLBs is fetched, decoded and uploaded once.
-    const loader = new GLTFLoader(createSharedTextureLoadingManager()).register(parser => {
+    const loader = new GLTFLoader(createSharedTextureLoadingManager(options.headlessAgent)).register(parser => {
       // Embedded images have already downloaded. Let local blob decoding
       // finish like shared images when a mode switch cancels model requests.
       parser.textureLoader.manager = DefaultLoadingManager;
       return { name: "FinishEmbeddedImages" };
     });
     const templatesById = new Map<string, Group>();
+    const preparedNormals = new Set<string>();
 
     let nextEntryIndex = 0;
     const cancel = () => {
@@ -131,11 +135,14 @@ export class PropModelLibrary {
       while (nextEntryIndex < entries.length) {
         const entry = entries[nextEntryIndex++]!;
         const resolvedModelUrl = new URL(entry.url, resolvedManifestUrl).toString();
+        const normals = !options.headlessAgent && options.facadeNormals && sceneAssetUrl(resolvedModelUrl) !== resolvedModelUrl
+          ? options.facadeNormals : undefined;
         const requestId = `model:${entry.id}:${resolvedModelUrl}`;
         options.requestObserver?.expectChild?.(requestId);
         options.requestObserver?.start(requestId);
         let gltf;
         try {
+          if (!options.headlessAgent) preloadModelImages(resolvedModelUrl);
           gltf = await loadSceneModel(loader, resolvedModelUrl);
           options.requestObserver?.complete(requestId);
         } catch (error) {
@@ -187,6 +194,18 @@ export class PropModelLibrary {
             };
             if (pbrMaterial.isMeshStandardMaterial !== true || !pbrMaterial.userData) continue;
             pbrMaterial.userData.propModelId = entry.id;
+            // A glTF facade needs the wall photo decoded in the opposite
+            // orientation. Prime that shared source during model loading.
+            // The assembled facade still chooses its sampler and fallback.
+            const sourceId = pbrMaterial.userData.bz07SourceMaterial;
+            if (normals && typeof sourceId === "string" && !preparedNormals.has(sourceId)
+              && material instanceof MeshStandardMaterial && material.normalMap?.flipY === false) {
+              const embedded = material.normalMap;
+              preparedNormals.add(sourceId);
+              void normals.then(walls => {
+                if (!signal?.aborted) return walls?.loadFacadeNormal(sourceId, embedded);
+              }).catch(() => {});
+            }
             // GLTFLoader leaves embedded textures at anisotropy 1, which blurs every
             // receding facade and paving plane long before its mip level should.
             // Three clamps this to the device limit at upload.

@@ -17,6 +17,8 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
     const worldUrl = "/src/runtime/sim/collision/WorldColliders.ts";
     const gameUrl = "/src/runtime/game/Game.ts";
     const recoilRecoveryUrl = "/src/runtime/game/RecoilRecovery.ts";
+    const imageUrl = "/src/agent/sceneView.ts";
+    const { SceneView } = await import(imageUrl);
     const threeUrl = "/node_modules/.vite/deps/three.js";
     const { EnemyManager } = await import(managerUrl);
     const { EnemyController } = await import(controllerUrl);
@@ -47,6 +49,15 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
     document.body.appendChild(renderer.domElement);
     renderer.render(scene, camera);
     const initial = manager.getVisibleTargets(camera);
+    const grid = manager.getVisibleTargets(camera, true);
+    const image = new SceneView();
+    function changesImage() {
+      image.begin(camera, manager.worldCollidersRef);
+      const empty = image.rows().join("\n");
+      manager.getVisibleTargets(camera, true, image);
+      return image.rows().join("\n") !== empty;
+    }
+    const picture = { exposed: changesImage() } as Record<string, boolean>;
     const stable = manager.getVisibleTargets(camera);
     const cue = initial[0];
     if (!cue) throw new Error("Expected visible target fixture");
@@ -82,6 +93,8 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
     const wall = { id: "private-wall", kind: "wall", min: { x: -4, y: 0, z: -4 }, max: { x: 4, y: 6, z: -3 } };
     manager.worldCollidersRef = new WorldColliders([wall], bounds);
     const collisionOccluded = manager.getVisibleTargets(camera);
+    const gridBlocked = manager.getVisibleTargets(camera, true);
+    picture.wall = changesImage();
     manager.worldCollidersRef = new WorldColliders([], bounds);
     // Large enough to exercise the merged scenery path. No render between
     // mutations, as in a background tab with the simulation still running.
@@ -90,6 +103,8 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
     screen.position.set(0, 3, -3.5);
     scene.add(screen);
     const renderOccluded = manager.getVisibleTargets(camera);
+    const gridCovered = manager.getVisibleTargets(camera, true);
+    picture.mesh = changesImage();
     screen.visible = false;
     const invisibleOccluder = manager.getVisibleTargets(camera);
     screen.visible = true;
@@ -103,10 +118,20 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
     screen.scale.set(1, 0.5, 1);
     screen.position.set(0, 1.5, -7);
     const headOnly = manager.getVisibleTargets(camera);
+    const gridPartial = manager.getVisibleTargets(camera, true);
+    picture.exposedAboveCover = changesImage();
+    // Raise the top edge until only the highest ray clears it. That narrow
+    // glimpse is insufficient for a managed contact, even in the background.
+    screen.position.y = 1.71;
+    const glimpse = manager.getVisibleTargets(camera);
+    const gridGlimpse = manager.getVisibleTargets(camera, true);
+    picture.singleRay = changesImage();
     scene.remove(screen);
 
     game.setLookAngles(Math.PI, 0);
     const behind = manager.getVisibleTargets(camera);
+    const gridBehind = manager.getVisibleTargets(camera, true);
+    picture.behind = changesImage();
     game.setLookAngles(-1.5, 0);
     const offscreen = manager.getVisibleTargets(camera);
     game.setLookAngles(0, -1);
@@ -122,11 +147,26 @@ test("visible perception respects camera, rendered occlusion, live hitboxes, and
     root.visible = true;
     controller.applyDamage(1000);
     const dead = manager.getVisibleTargets(camera);
+    picture.dead = changesImage();
     renderer.dispose();
-    return { initial, stable, centered, consumed, released, negative, recentered, collisionOccluded, renderOccluded,
+    return { picture, grid, gridBlocked, gridCovered, gridPartial, glimpse, gridGlimpse, gridBehind,
+      initial, stable, centered, consumed, released, negative, recentered, collisionOccluded, renderOccluded,
       invisibleOccluder, transparentOccluder, excludedLayer, headOnly, behind, offscreen, verticallyOffscreen, beyondFar, hiddenMesh, dead };
   });
   expect(result.initial).toHaveLength(1);
+  expect(result.picture).toEqual({ exposed: true, wall: false, mesh: false,
+    exposedAboveCover: true, singleRay: false, behind: false, dead: false });
+  expect(result.grid).toHaveLength(1);
+  expect(Object.keys(result.grid[0]).sort()).toEqual(["id", "x", "y"]);
+  expect(Number.isInteger(result.grid[0].x)).toBe(true);
+  expect(Number.isInteger(result.grid[0].y)).toBe(true);
+  expect(result.grid[0].x).toBeGreaterThan(50);
+  expect(result.grid[0].y).toBeLessThan(31);
+  expect(result.gridPartial).toHaveLength(1);
+  expect(result.glimpse).toHaveLength(1);
+  for (const hidden of [result.gridBlocked, result.gridCovered, result.gridGlimpse, result.gridBehind]) {
+    expect(hidden).toEqual([]);
+  }
   expect(Object.keys(result.initial[0]).sort()).toEqual(["id", "pitchOffsetDeg", "yawOffsetDeg"]);
   expect(result.initial[0].id).not.toContain("private");
   expect(result.initial[0].yawOffsetDeg).toBeGreaterThan(0);

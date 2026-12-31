@@ -1,4 +1,3 @@
-import type { AgentEntry } from "../../../shared/agentRanked";
 import type { GameplayProfileId } from "../../../shared/gameplayProfile";
 import { formatSharedChampionScore, type SharedChampionSnapshot } from "../../../shared/highScore";
 
@@ -53,9 +52,5 @@ export function createLobbyRecord() {
     show(title, snapshot.champion, snapshot.status);
   }
 
-  function daily(leader: AgentEntry | null, state: "loading" | "ready" | "unavailable") {
-    show("Daily Agent leader", leader && { holderName: leader.name, score: leader.score }, state);
-  }
-
-  return { update, daily, clear };
+  return { update, clear };
 }

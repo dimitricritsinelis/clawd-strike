@@ -14,6 +14,15 @@ test("aliases long daily rollup relation names to a valid worksheet name", () =>
 test("serializes workbook cells deterministically", () => {
   assert.equal(serializeWorkbookCell(null), "");
   assert.equal(serializeWorkbookCell("null"), "null");
+  assert.equal(serializeWorkbookCell([1, 0, 2]), "[1,0,2]");
+  assert.equal(serializeWorkbookCell({ splits: [[1200, 3, 1, 7, 5, 0]] }), '{"splits":[[1200,3,1,7,5,0]]}');
   assert.equal(serializeWorkbookCell(new Date("2026-03-08T02:07:33.473Z")), "2026-03-08T02:07:33.473Z");
   assert.equal(serializeWorkbookCell({ updated: true, score: 573 }), "{\"updated\":true,\"score\":573}");
+});
+
+test("private exports refuse unverified remote URLs before opening a connection", async () => {
+  const { exportPostgresAudit } = await import("./lib/postgresAuditExport.js");
+  await assert.rejects(exportPostgresAudit({ env: {
+    POSTGRES_READ_URL: "postgresql://db.example/scores?sslmode=disable",
+  } }), /verified TLS/);
 });

@@ -94,10 +94,10 @@ class Scout {
       [1028, 175, 209, .42], [1044, 186, 219, .68], [1057, 187, 217], [1076, 168, 211, .67],
       [1095, 165, 206, .5], [1131, 162, 209, .54], [1180, 164, 217, .68], [1242, 168, 230, .8],
       [1294, 171, 240], [1356, 175, 246], [1400, 165, 249], [1455, 154, 239],
-      [1483, 144, 217], [1506, 137, 194], [1525, 121, 142, .7], [1539, 95, 104, .53], [1546, 18, 26, .3],
+      [1483, 144, 217], [1506, 137, 194], [1525, 121, 142, .7], [1533, 89, 98, .53], [1539, 1, 1, .3],
     ] : [[845, 151, 186, .36], [881, 229, 237], [963, 197, 218, .43], [1048, 189, 217, .87],
     [1100, 166, 209, .51], [1225, 167, 230, .71], [1356, 175, 246], [1455, 154, 239],
-    [1506, 137, 194], [1540, 96, 104, .58], [1547, 6, 10, .3]];
+    [1506, 137, 194], [1533, 89, 98, .58], [1539, 1, 1, .3]];
     // The spine rotates toward the support arm. Cut each shoulder seam
     // along the diagonal between the actual upper arm pivots.
     const cut = (height: number, angle: number, depth: number, width: number, extra = 0): Point => {
@@ -106,10 +106,14 @@ class Scout {
       const crease = sin(7 * angle + .013 * height) + .49 * sin(13 * angle - .017 * height);
       const rumple = sin(8 * s + height * .047 + 1.7 * c) * sin(3 * angle - .027 * height);
       const fold = 8 * crease * (1 - .32 * t) + 8 * rumple * (1 - smoothstep(height, 1280, 1450));
-      const x = signPow(c, .84) * (depth + fold + extra), z = signPow(s, .84) * (width + fold + extra);
-      return [lerp(-34, 68, t) + cos(twist) * x - sin(twist) * z,
-      height + (1 - t) * (17 * s + 10 * sin(4 * angle + .009 * height)) + t * (6 * s - 6 * c),
-      lerp(-45, 5, t) + sin(twist) * x + cos(twist) * z];
+      // Taper the centre ring into the scarf. Carrying full-height folds
+      // to the very last row poked two sharp points out behind the neck.
+      const collar = smoothstep(height,1517,1539);
+      const margin = fold*(1-collar) + extra;
+      const x = signPow(c, .84) * (depth + margin), z = signPow(s, .84) * (width + margin);
+      return [lerp(-34, 68, t) + 30*collar + cos(twist) * x - sin(twist) * z,
+      height + (1 - t) * (17 * s + 10 * sin(4 * angle + .009 * height)) + t * (6 * s - 6 * c)*(1-collar),
+      lerp(-45, 5, t) + 26*collar + sin(twist) * x + cos(twist) * z];
     };
     const joint = (y: number): Bone => y < 1050 ? ["Pelvis", "Spine", smoothstep(y, 935, 1050)]
       : ["Spine", "Chest", smoothstep(y, 1080, 1320)];
@@ -281,29 +285,32 @@ class Scout {
     // The eye sockets recede behind the brow and bridge. The kerchief
     // catches the bridge at its highest point and droops at the temples.
     const face: Profile[] = this.fine ? [
-      [1521, 41, 37, .32], [1558, 83, 66], [1588, 103, 86], [1602, 107, 91], [1610, 106, 92],
-      [1615, 104, 92], [1618, 104, 92], [1621, 104, 92], [1625, 104, 92], [1628, 104, 92],
-      [1635, 107, 92], [1641, 108, 91], [1653, 108, 90], [1677, 106, 87, .58], [1701, 93, 79, .48],
-    ] : [[1523, 40, 38], [1588, 105, 88], [1618, 104, 92], [1646, 110, 91], [1701, 94, 79, .54]];
+      [1521, 41, 37, .32], [1558, 83, 66], [1588, 103, 82], [1602, 107, 87], [1610, 106, 87],
+      [1615, 104, 86], [1618, 104, 86], [1621, 104, 86], [1625, 104, 86], [1628, 104, 86],
+      [1635, 107, 87], [1641, 108, 86], [1653, 108, 85], [1677, 106, 84, .58], [1701, 93, 79, .48],
+    ] : [[1523, 40, 38], [1588, 105, 83], [1618, 104, 86], [1646, 110, 86], [1701, 94, 79, .54]];
     this.grid(face.length, this.fine ? 48 : 18, (i, u, v) => {
       const [y, d, w, shade] = face[i]!;
       // Spend the ring on the visible part of the face under the brim.
       const az = 2 * u - 1;
       const angle = this.fine ? az + Math.sign(az) * (PI - 1) * az ** 8 : az * PI;
       const c = cos(angle), s = sin(angle);
-      const nose = Math.max(c, 0) ** 46 * (4 + 18 * (1 - smoothstep(y, 1585, 1640)));
+      const nose = Math.max(c, 0) ** 55 * (5 + 19 * (1 - smoothstep(y, 1591, 1632)));
       const z = 111 + w*s + 12*c - 25*(1-smoothstep(y,1535,1580));
       const eye = Math.abs(z-123)-34;
       const socket = Math.exp(-((eye/28)**2)) * smoothstep(c,.55,.78);
       const brow = Math.exp(-(((y-1635)/7)**2));
-      const cheek = Math.exp(-(((y-1603)/10)**2));
-      const hollow = Math.exp(-(((y-1620)/12)**2));
+      const cheek = Math.exp(-(((y-1605)/10)**2));
+      const hollow = Math.exp(-(((y-1621)/12)**2));
       const globe = Math.exp(-((eye/15)**2)) * Math.exp(-(((y-1621)/6)**2));
-      const lid = y === 1625 ? 2 : y === 1618 ? 1.1 : 0;
-      const depth = 226+d*signPow(c,.72)+nose+socket*(8*brow + 5*cheek - 9*hollow + 7*globe + lid);
-      const lift = socket * (.13*eye + brow*(.13*eye - .006*eye*eye));
+      const lid = y === 1625 ? 2.7 : y === 1618 ? 1.6 : 0;
+      // Seat the eyelids inside the rim of the orbit, sloping up towards
+      // the temple. Keep the lid and eye paint centred on the same arc.
+      const depth = 226+d*signPow(c,.72)+nose+socket*(9*brow + 6*cheek - 12*hollow + 9*globe + lid);
+      const lift = socket * (.13*eye + brow*(.14*eye - .006*eye*eye) - lid*eye*eye*.003);
       const tuck = 1 - smoothstep(c,.08,.45);
-      return this.vertex([depth + 6*tuck,y+lift,z - 7*s*tuck],head,"face",u,v,shade);
+      return this.vertex([depth + 6*tuck,y+lift,z - 5*s*tuck],head,"face",u,v,
+        (shade??1)*(.25+.75*smoothstep(c,.24,.66)));
     });
     // Short curls fill the nape and meet the bandanna behind the ears.
     const hair: Profile[] = [[1546, 66, 53], [1564, 91, 78], [1612, 118, 100], [1655, 124, 104], [1700, 110, 96]];
@@ -312,18 +319,22 @@ class Scout {
       // used to end in midair, showing the street through the sideburns.
       const edge = Math.min(u, 1-u);
       const [y, d, w] = hair[i]!, a = 1.04 + u * (2 * PI - 2.08), tuft = 4 * cos(15 * a + 5 * v);
-      const inset = 24 * (1 - smoothstep(edge, 0, .032));
+      const inset = 25 * (1 - smoothstep(edge, 0, .032));
       return this.vertex([220 + (d + tuft - inset) * cos(a), y + tuft,
         111 + (w + tuft - inset) * sin(a) + 12 * cos(a) - 23 * (1 - smoothstep(y, 1540, 1590))], head, "hair", u, v);
     }, false);
     if (this.fine) for (const side of [-1, 1]) {
-      // Tuck the lobe and helix beneath the curls, leaving the radio
-      // insert proud of the outer rim. Reuse the original triangle count.
-      this.tube([[230, 1585, 111 + side * 83], [230, 1594, 111 + side * 97],
-        [225, 1613, 111 + side * 102], [219, 1630, 111 + side * 105],
-        [212, 1636, 111 + side * 91]], [1, 0, 0], 39, 27, "skin", head, .90, 10);
-      this.tube([[225, 1597, 111 + side * 109], [225, 1615, 111 + side * 110], [222, 1623, 111 + side * 112]],
-        [1, 0, 0], 16, 8, "iron", head);
+      // Roll the helix over the ear insert. The lobe touches the scarf,
+      // while the top of the ear sweeps back into the hair.
+      const ear = [[.68,82,.39],[1,99,.77],[.95,109,1],[.74,111,.95],[.63,104,.50],[.06,103,.38]] as const;
+      this.grid(ear.length,14,(i,u,v)=>{
+        const [r,w,dye] = ear[i]!, a = -side*2*PI*u;
+        const across = r*cos(a), rise = r*sin(a);
+        return this.vertex([229+16*across*(1+.29*rise)-7*rise,1610+26*rise,
+          111+side*(w+4*rise-3*across)],head,"skin",u,v,dye);
+      });
+      this.tube([[230, 1606, 111 + side * 96], [230, 1606, 111 + side * 111]],
+        [0, 1, 0], 24, 16, "iron", head, .69);
     }
     const folds: Profile[] = this.fine ? [
       [1423, 143, 156, .45], [1446, 166, 171], [1457, 159, 168, .6], [1464, 169, 163], [1479, 151, 145, .6],
@@ -359,7 +370,9 @@ class Scout {
     const shape = (y: number, d: number, w: number, angle: number): Point => {
       const c = cos(angle), s = sin(angle), brim = smoothstep(d, 126, 193);
       const bend = (14 * c - 20 * s + 10 * sin(3 * angle + .52) - 7 * cos(4 * angle)) * brim;
-      const crimp = 3 * sin(5 * angle + y * .03) + 2 * cos(9 * angle - y * .035);
+      const crown = smoothstep(y,1717,1755) * smoothstep(w,2,86);
+      const crimp = 3 * sin(5 * angle + y * .03) + 2 * cos(9 * angle - y * .035)
+        - crown * 11 * Math.max(0,cos(3*angle+.76))**4;
       return [222 + (d + crimp) * c, y + 7 * c + 4 * sin(2 * angle) + bend + crimp * .57, 112 + (w + crimp) * s + 11 * c];
     };
     this.grid(hat.length, this.fine ? 38 : 16, (i, u, v) => {
@@ -373,8 +386,8 @@ class Scout {
     if (!this.fine) return;
     for (let i = 0; i < 12; ++i) {
       const a = PI * i / 6 + .14;
-      this.tube([shape(1673, 122, 108, a), shape(1687, 136, 122, a), shape(1712, 134, 118, a), shape(1721, 117, 100, a)],
-        [-sin(a), 0, cos(a)], 20, 7, "tape", "Head", .54, 6);
+      this.tube([shape(1673, 121, 107, a), shape(1685, 133, 120, a), shape(1712, 132, 116, a), shape(1721, 117, 100, a)],
+        [-sin(a), 0, cos(a)], 22, 8, "tape", "Head", .36, 4);
     }
     for (const side of [-1, 1]) {
       const a = side * 1.57;
@@ -432,7 +445,8 @@ class Scout {
     if (this.fine) {
       this.tube([[264, 1494, -149], [294, 1510, -153], [268, 1539, -155]],
         [.34, 0, -1], 51, 16, "webbing", "Chest", .36);
-      this.tube([[253, 1521, -148], [247, 1556, -143], [222, 1573, -104], [194, 1576, -61], [166, 1554, -22], [130, 1502, 12]],
+      this.tube([[253, 1521, -148], [250, 1540, -146], [243, 1550, -134], [232, 1555, -115],
+        [215, 1556, -91], [189, 1552, -63], [160, 1537, -26], [130, 1502, 12]],
         [1, 0, 0], 9, 9, "iron", "Chest", 1, 6);
     }
     if (this.fine) {
@@ -583,9 +597,8 @@ const SCOUT = /* glsl */ `
   // Use the cut pattern around the sleeve instead of projecting the
   // shirt through its side. Whole repeat counts close the inside seam.
   if (sleeve) tex = (vMapUv*4096.-vec2(1716.,3356.))/264.;
-  float leaf = texture2D(uLeaves, tex*(sleeve ? 1. : 1.85)+uSquad.y).r;
-  float dirt = texture2D(uLeaves,tex*(sleeve ? 4. : 7.)).r;
-  float grain = texture2D(uLeaves,tex*(sleeve ? 12. : 22.)).r;
+  vec4 printInk = texture2D(uLeaves, tex*(sleeve ? 1. : 1.85)+uSquad.y);
+  float leaf = printInk.r, dirt = printInk.b, grain = printInk.a;
   float wear = .68+.31*dirt+.25*grain;
   float grit = smoothstep(.6,.89,grain+.16*dirt-.14*leaf);
   vec3 patina = vec3(.067,.049,.023)*grit;
@@ -603,7 +616,8 @@ const SCOUT = /* glsl */ `
   } else {
     vec3 dye = base;
     if (panel < 2.5 || sleeve) {
-      dye = mix(vec3(.013,.027,.031),vec3(.076,.101,.082),smoothstep(.17,.96,leaf*.71+.25*dirt+.19*uSquad.y));
+      dye = mix(vec3(.012,.027,.030),vec3(.082,.112,.081),smoothstep(.22,.86,leaf*.69+.25*printInk.g+.16*uSquad.y));
+      dye = mix(dye,vec3(.037,.044,.023),smoothstep(.66,.80,printInk.g-.26*leaf));
       vec2 st = (vMapUv*4096.-vec2(1716.,3356.))/132.;
       float hem = max(smoothstep(.89,.94,abs(st.x)),smoothstep(.77,.92,st.y));
       float scuff = smoothstep(.66,.92,grain+.16*leaf-.15*dirt);
@@ -641,8 +655,16 @@ const SCOUT = /* glsl */ `
       float fold = .5+.5*sin(st.y*33.+2.*sin(7.*st.x+st.y*8.));
       dye *= mix(1.,cotton,.75) * (.85+.28*dirt) * (.90+.16*fold);
       if(panel==2. && p.y<1.45) {
-        float seam=1.-smoothstep(.018,.069,abs(st.x-.23));
-        dye*=.91+.21*seam+.16*smoothstep(.76,.96,abs(st.y));
+        // Blanket bound along the loose edge and rolled in at each end.
+        float seam = abs(st.x-.23);
+        dye *= .93-.33*(1.-smoothstep(.0,.033,seam))+.26*(1.-smoothstep(.01,.033,abs(seam-.046)));
+        if(abs(st.y)>.87) {
+          vec3 end = st.y>0. ? vec3(-.361,1.132,-.292) : vec3(-.236,1.273,.072);
+          float turn = length(p-end)*65.;
+          float crease = abs(fract(turn)-.5);
+          dye *= .68+(.31*smoothstep(.05,.25,crease)+.24*(1.-smoothstep(.0,.16,abs(crease-.28))))
+            *(1.-smoothstep(.28,.6,fwidth(turn)));
+        }
       }
     } else if (panel < 3.5) {
       dye = vec3(.145,.112,.065)*cotton*(.66+.55*leaf);
@@ -660,6 +682,7 @@ const SCOUT = /* glsl */ `
         dye = mix(vec3(.183,.144,.081),vec3(.047,.042,.024),smoothstep(.49,.64,wrap))*wear;
       }
       dye += vec3(.09,.05,.027)*stitch*thread;
+      dye *= 1.-.44*(1.-smoothstep(.0,.078,abs(abs(leather.y)-.81)));
     } else if (panel < 6.5) {
       vec2 st = (vMapUv*4096.-vec2(1716.,3356.))/132.;
       vec2 plaid = abs(fract(st*vec2(10.,3.5))-.5);
@@ -679,6 +702,8 @@ const SCOUT = /* glsl */ `
       float welt = st.y+.83;
       dye *= 1.-.38*(1.-smoothstep(.0,.065,abs(welt)));
       dye += vec3(.029,.018,.013)*(1.-smoothstep(.005,.033,abs(welt+.04)))*wear;
+      float edge = 1.-smoothstep(.004,.023,abs(welt+.068));
+      dye += vec3(.052,.037,.017)*edge*step(.29,fract(st.x*36.));
     } else if (panel < 7.5) {
       vec2 st = (vMapUv*4096.-vec2(296.,1384.))/14.;
       dye = skin;
@@ -705,49 +730,72 @@ const SCOUT = /* glsl */ `
     } else if (panel < 8.5) {
       dye = skin;
       vec2 q = vec2(abs(p.z-.123)-.034,p.y-1.621);
-      if (p.x>.27) {
+      if (p.x>.24) {
         float socket = length(q/vec2(.034,.019));
         dye *= .48+.52*smoothstep(.20,1.14,socket);
         dye *= .41+.53*(1.-smoothstep(-.016,.031,q.y));
         float y = q.y-.13*q.x;
+        // Draw the inner ends of the brows down and towards the nose.
+        // The outer ends stay anchored above the temples.
+        float inner = 1.-smoothstep(-.018,.016,q.x);
+        float side = sign(p.z-.123);
         float arch = y-.013-(.025+.067*uSquad.x)*q.x+6.*q.x*q.x+.002*(uSquad.y-.5);
-        float hair = abs(arch+.002*(grain-.5))+.42*max(0.,abs(q.x)-.017);
-        dye *= .23+.77*smoothstep(.0006,.0041+.0017*uSquad.y,hair+.001*grain);
+        arch += .0016*side*(uSquad.x-.5);
+        arch += (uEyes.z-.5)*(.0041*inner-.0009);
+        float hair = abs(arch+.002*(grain-.5))+.42*max(0.,abs(q.x+.0022*(uEyes.z-.5))-.017);
+        dye *= .20+.80*smoothstep(.001,.0046+.0017*uSquad.y,hair+.001*grain);
+        float pinch = abs(q.x+.026-.18*y);
+        dye *= 1.-.29*uEyes.z*(1.-smoothstep(.0003,.003,pinch))*smoothstep(.0,.012,y)*(1.-smoothstep(.017,.029,y));
         // Upper and lower lids have different curvature. Clip the iris
         // beneath the lid and filter its reflection at playing distance.
         float feather = max(.00055,.45*fwidth(y));
         float falloff = 1.-smoothstep(.012,.021,abs(q.x));
         float arc = 1.-min(2.,q.x*q.x*4400.);
-        float lower = -.0035*arc-.026*q.x;
-        float upper = mix((.0034+.0014*uSquad.y)*arc-.050*q.x,lower-.001,uEyes.y);
+        float shut = -.0021*arc-.032*q.x;
+        float lower = mix((-.0039+.00095*uEyes.z)*arc-.026*q.x,shut,uEyes.y);
+        float upper = mix((.0045+.0011*uSquad.y-.001*uEyes.z)*arc-.050*q.x,shut,uEyes.y);
         float cover = max(y-upper,lower-y);
         float waterline = abs(y-lower+.0012);
-        float fold = abs(y-upper-.0028);
-        dye *= 1.-.41*falloff*(1.-smoothstep(.0,.0016+feather,fold));
-        dye *= 1.+.18*falloff*(1.-smoothstep(.0,.0012+feather,waterline));
+        float fold = abs(y-upper-.0028-.0012*uEyes.y);
+        dye *= 1.-(.49-.25*uEyes.y)*falloff*(1.-smoothstep(.0,.0016+feather,fold));
+        dye += vec3(.027,.017,.009)*falloff*(1.-uEyes.y)*(1.-smoothstep(.0,.001+feather,waterline));
         dye *= 1.-.64*falloff*(1.-smoothstep(.0005,.002+feather,abs(y-upper)));
-        vec2 iris = q+vec2(.001+.0028*sign(p.z-.123)*uEyes.x,-.00055);
+        vec2 iris = q+vec2(.001+.0028*side*uEyes.x,-.00055-.002*uEyes.w)+vec2(.0004,.0007)*uEyes.y;
         float radius = length(iris);
         vec3 eye = mix(vec3(.005,.003,.002),vec3(.044,.021,.008),smoothstep(.0020,.0045,radius));
         eye *= 1.-.6*smoothstep(.0044,.0058,radius);
-        eye = mix(eye,vec3(.126,.104,.087),smoothstep(.0055-feather,.0055+feather,radius));
+        vec3 sclera = mix(vec3(.114,.093,.078),vec3(.081,.034,.022),smoothstep(.007,.015,abs(q.x)));
+        eye = mix(eye,sclera,smoothstep(.0055-feather,.0055+feather,radius));
         eye *= .51+.49*smoothstep(.0,.005,upper-y);
-        float reflection = length(iris-vec2(.0019*sign(p.z-.123),.0011));
-        eye += vec3(.106,.108,.112)*(1.-smoothstep(.0002,.0012+feather,reflection))*min(1.,.00075/feather);
-        cornea = 1.-smoothstep(-feather,feather,cover);
+        float reflection = length(iris-vec2(.0019*side,.0011));
+        eye += vec3(.149,.157,.165)*(1.-smoothstep(.0002,.0012+feather,reflection))*min(1.,.00075/feather);
+        // Kill the wet highlight when the lids meet, even when a whole
+        // eyelid covers less than one pixel on the distance mesh.
+        cornea = (1.-smoothstep(-feather,feather,cover))*(1.-smoothstep(.86,1.,uEyes.y));
         dye = mix(dye,eye,cornea);
         float bag = abs(y+.005+.003*arc);
-        dye *= 1.-.20*falloff*(1.-smoothstep(.0004,.0024+feather,bag));
+        dye *= 1.-.28*falloff*(1.-smoothstep(.0004,.0024+feather,bag));
         float streak = abs(q.y+.025-.24*q.x+.005*(grain-.5));
         dye *= 1.-(.27+.38*uSquad.x)*smoothstep(-.018,.005,q.x)*(1.-smoothstep(.003,.010,streak));
         float temple = smoothstep(.016,.046,q.x);
-        dye *= 1.-.33*temple+.11*(grain-.5)+.07*(dirt-.5);
+        dye *= 1.-.47*temple+.15*(grain-.5)+.07*(dirt-.5);
       }
     } else if (panel < 9.5) {
       dye = vec3(.021,.013,.008)*cotton*(.42+grain);
+    } else if (panel == 10.) {
+      // A dark inset through the back of each brass blanket keeper.
+      if (p.x<-.2) {
+        vec2 uv = (vMapUv*4096.-vec2(136.,1448.))/14.;
+        float bar = abs(abs(uv.y)-.24);
+        dye *= .38+.51*smoothstep(.025,.092,bar)+.21*grain;
+      }
     } else if (panel > 10.5 && panel < 11.5) {
       dye = base*vec3(.67,.63,.52)*wear + patina*.48;
-      if(uFinish.y>.5) {
+      if(p.x>.41) {
+        vec2 band = (vMapUv*4096.-vec2(2278.,1830.))/74.;
+        float hem = abs(abs(band.y)-.63);
+        dye *= .71+.26*smoothstep(.02,.12,hem)+.17*grain;
+      } else if(uFinish.y>.5) {
         // Edge-bound sling. Both faces use the same transverse UV.
         float edge = abs((vMapUv.x*4096.-2278.)/74.);
         vec3 facing = uFinish.y==1. ? vec3(.031,.030,.018) : vec3(.253,.187,.093);
@@ -781,7 +829,21 @@ const SCOUT = /* glsl */ `
 `;
 
 export function shadeBrazilian(shader: Parameters<MeshStandardMaterial["onBeforeCompile"]>[0], _dye: Vector2): void {
-  shader.fragmentShader = "uniform vec2 uEyes;\n" + shader.fragmentShader;
+  shader.vertexShader = "uniform vec4 uEyes;\n" +
+    shader.vertexShader.replace("#include <begin_vertex>", /* glsl */ `
+      #include <begin_vertex>
+      // Move only the face rows. Roll the lid over the globe before
+      // skinning, leaving the scarf, head bone and hit volumes untouched.
+      if (fabric > 127.5/255. && fabric < 143.5/255. && position.x > .24) {
+        float eye = abs(position.z-.123)-.034;
+        float y = position.y-1.621-.13*eye;
+        float socket = 1.-smoothstep(.012,.027,abs(eye));
+        float brow = (uEyes.z-.28)*(1.-smoothstep(.002,.009,abs(y-.014)));
+        float lid = uEyes.y*(1.-smoothstep(.001,.006,abs(y-.003)));
+        transformed.xy += socket*(vec2(.0011,-.0017)*brow + vec2(.0006,-.00105)*lid);
+      }
+    `);
+  shader.fragmentShader = "uniform vec4 uEyes;\n" + shader.fragmentShader;
   shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>", SCOUT)
     .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n" +
       "if(panel == 7. || panel == 8.) normal = normalize(mix(nonPerturbedNormal,normal,.19));")

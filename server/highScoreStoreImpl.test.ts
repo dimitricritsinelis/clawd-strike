@@ -5,6 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Pool, type PoolClient } from "pg";
 
+import { stampCheckpoint } from "./highScoreEvidence.js";
 import { authorizeStatsAdminRequest } from "./highScoreSecurity.js";
 import { handleSharedChampionRequest } from "./highScoreApi.js";
 import {
@@ -61,6 +62,7 @@ function createValidRunFinishSummary() {
 
 function createRunFinishRequest(input: {
   runToken?: string;
+  checkpoint?: unknown;
   summary?: unknown;
   identity?: GameplayProfileIdentity;
 } = {}): Request {
@@ -74,6 +76,7 @@ function createRunFinishRequest(input: {
     },
     body: JSON.stringify({
       runToken: input.runToken ?? "test-run-token",
+      ...(input.checkpoint !== undefined && { checkpoint: input.checkpoint }),
       summary: input.summary ?? createValidRunFinishSummary(),
       ...identity,
     }),
@@ -109,6 +112,7 @@ function createSharedChampionStoreStub(
   overrides: Partial<SharedChampionStore> = {},
 ): SharedChampionStore {
   return {
+    async withRunFinish(task) { return task(this); },
     async getChampion() {
       return null;
     },
@@ -230,6 +234,43 @@ test("normalizes legacy SSL modes to verify-full while preserving local disable 
       sslModeAfter: "disable",
     },
   );
+});
+
+test("operator and application connections require certificate and hostname verification off loopback", async () => {
+  const { resolveSslConfig } = await import("./store/connection.js");
+  const valid = "postgresql://db.example/app?channel_binding=require&application_name=review&sslmode=verify-full";
+  assert.equal(normalizePgConnectionString(valid).connectionString, valid);
+  assert.deepEqual(resolveSslConfig(valid), { rejectUnauthorized: true });
+  assert.deepEqual(resolveSslConfig("postgres://db.example/app"), { rejectUnauthorized: true });
+  const alias = "postgresql://db.example/app?sslmode=require&uselibpqcompat=true&channel_binding=require";
+  const resolved = resolveSharedChampionReconcileConnectionString({ DATABASE_URL_UNPOOLED: alias });
+  assert.equal(resolved, alias.replace("sslmode=require", "sslmode=verify-full"));
+  assert.deepEqual(resolveSslConfig(resolved), { rejectUnauthorized: true });
+  for (const conn of [
+    "postgres://127.0.0.1/app?sslmode=disable", "postgres://[::1]/app?sslmode=disable",
+    "postgres://localhost/app?host=%2Ftmp%2Fprivate&sslmode=disable",
+  ]) {
+    assert.equal(normalizePgConnectionString(conn).connectionString, conn);
+    assert.equal(resolveSslConfig(conn), undefined);
+  }
+  for (const conn of [
+    "postgres://db.example/app?sslmode=disable",
+    "postgres://db.example/app?sslmode=no-verify",
+    "postgres://db.example/app?ssl=0",
+    "postgres://db.example/app?ssl=false",
+    "postgres://db.example/app?ssl=no-verify",
+    "postgres://db.example/app?sslmode=verify-full&sslmode=disable",
+    "postgres://localhost/app?host=db.example&sslmode=disable",
+    "postgres://localhost/app?host=/tmp&host=db.example&sslmode=disable",
+    "postgres://db.example/app?sslmode=unknown",
+    "postgres:///app?sslmode=disable",
+    "invalid target",
+  ]) {
+    assert.throws(() => normalizePgConnectionString(conn), /PostgreSQL/);
+    assert.throws(() => resolveSslConfig(conn), /PostgreSQL/);
+    assert.throws(() => resolvePgConnectionString("write", { POSTGRES_WRITE_URL: conn }), /PostgreSQL/);
+    assert.throws(() => resolveSharedChampionReconcileConnectionString({ DATABASE_URL_UNPOOLED: conn }), /PostgreSQL/);
+  }
 });
 
 test("accepts non-pooling aliases and write fallback when read-specific config is absent", () => {
@@ -677,9 +718,10 @@ test("human runs survive wave breaks and long pauses while tokens stay single-us
     assert.equal(response.status, 200);
     const { runToken, expiresAt } = await response.json() as { runToken: string; expiresAt: string };
     return {
+      runToken,
       expiresAt: Date.parse(expiresAt),
-      finish: (summary: unknown = createValidRunFinishSummary()) =>
-        handleSharedChampionRunFinishRequest(createRunFinishRequest({ identity, runToken, summary }), store),
+      finish: (summary: unknown = createValidRunFinishSummary(), checkpoint?: unknown) =>
+        handleSharedChampionRunFinishRequest(createRunFinishRequest({ identity, runToken, summary, checkpoint }), store),
     };
   };
 
@@ -692,11 +734,19 @@ test("human runs survive wave breaks and long pauses while tokens stay single-us
   assert.equal(mobile.expiresAt, desktop.expiresAt);
 
   // 27:57 of play, 51 full three-second intermissions and three seconds of overhead.
-  t.mock.timers.tick(1_833_000);
+  t.mock.timers.tick(22_000);
+  const checkpoint = stampCheckpoint(desktop.runToken, [21_228, 10, 0, 20, 10, 0]);
+  assert(checkpoint);
+  t.mock.timers.tick(1_811_000);
   const result = await desktop.finish({
     survivalTimeS: 1677, kills: 790, headshots: 0, headshotsPerWave: Array(51).fill(0),
     shotsFired: 1580, shotsHit: 790, accuracy: 50, finalScore: 44638,
-  });
+    splits: Array.from({ length: 84 }, (_, i) => {
+      const ms = Math.min((i + 1) * 20_000, 1_677_000);
+      const k = Math.floor(790 * ms / 1_677_000);
+      return [ms, k, 0, k * 2, k, 0];
+    }),
+  }, checkpoint);
   assert.equal(result.status, 200);
   assert.equal((await store.getChampion(GAMEPLAY_PROFILE_IDENTITIES["desktop-human"]))?.score, 44638);
   assert.equal((await desktop.finish()).status, 409);

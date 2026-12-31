@@ -7,8 +7,10 @@ import {
   prepareLobbyBackground,
 } from "./assets";
 import { AGENT_ENDPOINT, type Standing } from "../../../shared/agentRanked";
+import { rememberWorld } from "../agent/worldReference";
 import type { LoadingAmbientAudioOptions } from "./audio";
 import type { LoadingScreenHandoff, LoadingScreenInitialNameEntry, LoadingScreenMode, RuntimeLaunchSelection } from "./types";
+import { createAgentBoard } from "./agentBoard";
 import { createLobbyRecord } from "./record";
 import { createLoadingScreenUI } from "./ui";
 import { getSharedChampionSnapshot, loadSharedChampion } from "../shared/sharedChampionClient";
@@ -65,6 +67,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
   let championLoadSerial = 0;
   let rankedBoard = false;
   const record = createLobbyRecord();
+  const agentBoard = createAgentBoard();
 
   const resolveLoadingIdentity = (mode: LoadingScreenMode) => {
     const resolution = resolveGameplayProfileIdentity({
@@ -78,6 +81,9 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
 
   // Keep the public observation for the selected profile current even while the menu is open.
   const previewLoadingBoard = (mode: LoadingScreenMode, forceLoad = false, ranked = false): void => {
+    // Managed launches go straight into the FPS. They need neither a lobby
+    // snapshot nor a visit to the archived PostgreSQL board.
+    if (autoAgent) return;
     const nextIdentity = resolveLoadingIdentity(mode);
     const identityChanged = nextIdentity !== loadingProfileIdentity;
     if (!identityChanged && !forceLoad && rankedBoard === ranked) return;
@@ -86,14 +92,18 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
       loadingProfileIdentity = nextIdentity;
       sharedChampionSnapshot = { champion: null, status: "idle" };
       const serial = ++championLoadSerial;
-      record.daily(null, "loading");
-      void fetch(AGENT_ENDPOINT, { cache: "no-store", signal: AbortSignal.timeout(6_000) })
+      record.clear();
+      agentBoard.show([], "Loading leaderboard…");
+      void fetch(AGENT_ENDPOINT, {
+        credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(6_000),
+      })
         .then(async response => {
           if (!response.ok) throw new Error("Unavailable");
           const board: Standing = await response.json();
-          if (!disposed && serial === championLoadSerial) record.daily(board.top[0] ?? null, "ready");
+          rememberWorld(board);
+          if (!disposed && serial === championLoadSerial) agentBoard.show(board.top);
         }).catch(() => {
-          if (!disposed && serial === championLoadSerial) record.daily(null, "unavailable");
+          if (!disposed && serial === championLoadSerial) agentBoard.show([], "Leaderboard unavailable");
         });
       return;
     }
@@ -110,6 +120,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
   };
 
   const ui = createLoadingScreenUI({
+    onPauseAudio: () => loadingAmbient.pause(),
     onWarmupAudio: () => {
       if (disposed) return;
       if (loadingAmbient.isMuted()) return;
@@ -171,6 +182,7 @@ export function bootstrapLoadingScreen(options: BootstrapLoadingScreenOptions = 
 
     ui.dispose();
     record.clear();
+    agentBoard.dispose();
     loadingAmbient.stop();
   }
 

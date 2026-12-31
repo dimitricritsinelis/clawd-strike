@@ -1,10 +1,14 @@
 import {
   ACESFilmicToneMapping,
+  Mesh,
   Object3D,
+  OrthographicCamera,
   PCFSoftShadowMap,
   PMREMGenerator,
   PerspectiveCamera,
+  PlaneGeometry,
   Scene,
+  type ShaderMaterial,
   SRGBColorSpace,
   type Texture,
   Vector2,
@@ -187,6 +191,8 @@ type RendererOptions = {
   ao: boolean;
   post: boolean;
   maxPixelRatio?: number | undefined;
+  /** Match an intentionally capped spectator cadence to avoid a false slowdown. */
+  targetFrameMs?: number | undefined;
   /** Adaptive floor for large touch displays; omitted keeps the desktop policy. */
   minPixelRatio?: number | undefined;
   disableShadows?: boolean | undefined;
@@ -220,12 +226,15 @@ export class Renderer {
   private height = 1;
   private effectiveMaxPixelRatio: number;
   private dynamicResolution: DynamicResolution | null = null;
+  private readonly targetFrameMs: number;
+  private readonly cacheNativeDepth: boolean;
   private readonly desktopAuto: { ao: boolean; composer: boolean; remember: boolean } | null = null;
   private reusableWorldSamples = 0;
   private lastPresentAtMs: number | null = null;
   constructor(private readonly mountEl: HTMLElement, options: RendererOptions) {
     const { renderer, rendererName, softwareRendering, reducedGraphics, canvas } = options.graphics;
     this.softwareRendering = softwareRendering;
+    this.targetFrameMs = options.targetFrameMs ?? 1000 / 60;
     this.reducedGraphics = reducedGraphics || Boolean(renderer && !renderer.extensions.has("EXT_color_buffer_float"));
     this.effectiveMaxPixelRatio = this.reducedGraphics ? 1 : options.maxPixelRatio ?? resolveDesktopMaxPixelRatio(window.location.search);
     this.renderer = renderer;
@@ -258,16 +267,24 @@ export class Renderer {
     }
 
     const mobile = options.minPixelRatio !== undefined;
-    const adaptive = (mobile || options.maxPixelRatio === undefined) && resolveDynamicResolution(window.location.search, {
+    // Managed spectators have their own DPR ceiling. Only an explicit dynres=1
+    // opts Agent mode into adaptation, and its calibration stays out of Human play.
+    const adaptive = (mobile || options.maxPixelRatio === undefined || options.controlMode === "agent") && resolveDynamicResolution(window.location.search, {
       bypassQualityTier: mobile,
       controlMode: options.controlMode,
     });
-    if (adaptive && !mobile && options.controlMode === "human" && !softwareRendering && !this.reducedGraphics) {
-      const params = new URLSearchParams(window.location.search);
+    // A full-resolution depth copy is useful on locked, native 1440p.
+    // Leave Auto, touch, QA, software GL and memory-constrained devices alone.
+    const params = new URLSearchParams(window.location.search);
+    this.cacheNativeDepth = options.controlMode === "human" && !mobile && !adaptive
+      && !softwareRendering && !this.reducedGraphics && this.effectiveMaxPixelRatio === 2
+      && params.get("dynres") === "0" && !["qa", "qaProfile", "shot"].some(key => params.has(key))
+      && ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 0) >= 8;
+    if (adaptive && !mobile && !softwareRendering && !this.reducedGraphics) {
       this.desktopAuto = {
         ao: options.ao && !params.has("ao"),
         composer: options.ao || options.post,
-        remember: !["quality", "gfx", "ao", "dynres", "aa", "dpr", "shadows", "floorRes", "floors", "walls", "vm", "map", "shot", "qa", "qaProfile"]
+        remember: options.controlMode === "human" && !["quality", "gfx", "ao", "dynres", "aa", "dpr", "shadows", "floorRes", "floors", "walls", "vm", "map", "shot", "qa", "qaProfile"]
           .some(key => params.has(key)),
       };
     }
@@ -321,10 +338,11 @@ export class Renderer {
 
     if (this.renderer && adaptive && !this.desktopAuto) {
       this.dynamicResolution = new DynamicResolution({
+        targetFrameMs: this.targetFrameMs,
         maxPixelRatio: this.renderer.getPixelRatio(),
         minPixelRatio: options.minPixelRatio ?? DYNAMIC_RESOLUTION_FLOOR,
         ...(!mobile && { desktop: {
-          ao: Boolean(this.aoPass) && !new URLSearchParams(window.location.search).has("ao"),
+          ao: Boolean(this.aoPass) && !params.has("ao"),
           msaa: Boolean(this.composer?.readBuffer.samples),
         } }),
       });
@@ -391,6 +409,14 @@ export class Renderer {
     this.renderer.shadowMap.needsUpdate = true;
   }
 
+  /** Called only when an active Agent Mode session survives context loss. */
+  restoreAgentView(): void {
+    // The old context already destroyed this sync. Polling or deleting it
+    // on the replacement context fails the first software-rendered frame.
+    this.softwareFrameFence = null;
+    this.requestShadowUpdate();
+  }
+
   getPerfInfo(): RendererPerfInfo {
     if (!this.renderer) {
       return {
@@ -427,6 +453,7 @@ export class Renderer {
         const msaa = effects && maxDpr < 1.5 && withinDesktopSampleBudget(nextWidth, nextHeight, maxDpr)
           && supportedWorldSamples(this.renderer) > 0;
         this.dynamicResolution = new DynamicResolution({
+          targetFrameMs: this.targetFrameMs,
           maxPixelRatio: maxDpr,
           minPixelRatio: Math.min(DYNAMIC_RESOLUTION_FLOOR, Math.sqrt(1920 * 1080 / pixels)),
           desktop: {
@@ -470,6 +497,7 @@ export class Renderer {
         this.composer.setPixelRatio(dpr);
         this.composer.setSize(nextWidth, nextHeight);
         if (this.worldPass) this.validateComposer(this.renderer, this.composer);
+        if (this.cacheNativeDepth && this.composer) this.aoPass?.prepareNativeDepth(this.renderer, this.composer.readBuffer);
       }
       this.goldenPostPass?.uniforms["resolution"]!.value.set(nextWidth * dpr, nextHeight * dpr);
       return;
@@ -656,20 +684,28 @@ export class Renderer {
     // The composer renders the world to a linear offscreen target. Compiling
     // it for the screen selects different color and tone-mapping shaders and
     // leaves their real compilation blocking the first draw.
-    const previous = this.renderer.getRenderTarget();
-    let worldReady;
+    const renderer = this.renderer;
+    const previous = renderer.getRenderTarget();
+    // Full-screen passes draw independently of the scene lights. Submit
+    // their programs while the world links, using the same output targets.
+    const fullscreen = (materials: ShaderMaterial[]) => renderer.compileAsync(
+      new Mesh(new PlaneGeometry(2, 2), materials), new OrthographicCamera(-1, 1, 1, -1, 0, 1),
+    );
+    let worldReady, aoReady;
     try {
-      if (this.composer) this.renderer.setRenderTarget(this.composer.readBuffer);
-      worldReady = this.renderer.compileAsync(worldScene, worldCamera);
+      if (this.composer) renderer.setRenderTarget(this.composer.readBuffer);
+      worldReady = renderer.compileAsync(worldScene, worldCamera);
+      if (this.aoPass) aoReady = fullscreen(this.aoPass.fullscreenMaterials);
     } finally {
-      if (this.composer) this.renderer.setRenderTarget(previous);
+      if (this.composer) renderer.setRenderTarget(previous);
     }
     // The weapon targets the canvas. Its shaders can link while the world
     // programs are pending once the previous target has been restored.
     const weaponReady = renderViewModel && viewModelScene && viewModelCamera
       ? this.renderer.compileAsync(viewModelScene, viewModelCamera) : undefined;
     const shadowsReady = this.aoPass?.actorShadows?.compileAsync(this.renderer, worldScene, worldCamera);
-    await Promise.all([worldReady, weaponReady, shadowsReady]);
+    const gradeReady = this.goldenPostPass ? fullscreen([this.goldenPostPass.material]) : undefined;
+    await Promise.all([worldReady, aoReady, weaponReady, shadowsReady, gradeReady]);
     // compileAsync waits for linking. Three still asks the driver about the
     // program on its first draw, stalling the queued frames for a material
     // first seen mid-burst. Populate its uniform and attribute caches here.

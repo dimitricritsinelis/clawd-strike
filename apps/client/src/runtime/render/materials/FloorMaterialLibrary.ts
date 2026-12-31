@@ -12,6 +12,7 @@ import {
   MeshStandardMaterial,
   NoColorSpace,
   RepeatWrapping,
+  RGFormat,
   SRGBColorSpace,
   Texture,
   TextureLoader,
@@ -30,6 +31,7 @@ export type FloorTextureResolution = {
 };
 
 export type FloorMaterialLoadOptions = {
+  headlessAgent?: boolean;
   materialIds?: ReadonlySet<string>;
   requestObserver?: FloorTexturePreloadOptions["requestObserver"];
 };
@@ -151,7 +153,13 @@ export class FloorMaterialLibrary {
   private readonly materialsById = new Map<string, FloorMaterialEntry>();
   private readonly textureLoader = new TextureLoader();
 
-  private constructor(private readonly baseDirUrl: string, materials: FloorMaterialEntry[]) {
+  private readonly pending: Map<string, Promise<Texture>>;
+  private readonly resolved: Map<string, Texture>;
+
+  private constructor(private readonly baseDirUrl: string, materials: FloorMaterialEntry[], private readonly headlessAgent = false) {
+    // Empty CPU-scene samplers can never satisfy a later visible session.
+    this.pending = headlessAgent ? new Map() : FloorMaterialLibrary.textureCache;
+    this.resolved = headlessAgent ? new Map() : FloorMaterialLibrary.resolvedTextureCache;
     for (const material of materials) {
       this.materialsById.set(material.id, material);
     }
@@ -198,7 +206,7 @@ export class FloorMaterialLibrary {
       }
     }
     const baseDirUrl = new URL("./", resolvedManifestUrl).toString();
-    return new FloorMaterialLibrary(baseDirUrl, materials);
+    return new FloorMaterialLibrary(baseDirUrl, materials, options.headlessAgent);
   }
 
   getTileSizeM(materialId: string): number {
@@ -213,19 +221,20 @@ export class FloorMaterialLibrary {
     quality: FloorTextureQuality,
     options: FloorTexturePreloadOptions = {},
   ): Promise<readonly FloorTextureResolution[]> {
-    const seenUrls = new Set<string>();
+    const enqueued = new Set<string>();
     const preloadTasks: Promise<Texture>[] = [];
     const resolutions: FloorTextureResolution[] = [];
 
-    const enqueueTexture = (relativeOrAbsoluteUrl: string, colorSpace: Texture["colorSpace"], aniso: number): void => {
-      const resolvedUrl = this.resolveTextureUrl(relativeOrAbsoluteUrl);
-      if (seenUrls.has(resolvedUrl)) return;
-      seenUrls.add(resolvedUrl);
+    const enqueueTexture = (url: string, role: keyof FloorTextureSet): void => {
+      const resolvedUrl = this.resolveTextureUrl(url);
+      const key = `${role}:${resolvedUrl}`;
+      if (enqueued.has(key)) return;
+      enqueued.add(key);
       const requestId = `floor-texture:${resolvedUrl}`;
       options.requestObserver?.expectChild?.(requestId);
       options.requestObserver?.start(requestId);
       preloadTasks.push(
-        this.loadTexture(relativeOrAbsoluteUrl, colorSpace, aniso)
+        this.loadTexture(url, role)
           .then((texture) => {
             options.onTexture?.(texture);
             options.requestObserver?.complete(requestId);
@@ -252,7 +261,7 @@ export class FloorMaterialLibrary {
         resolvedQuality: resolution.quality,
         urls: [maps.albedo, maps.normal, maps.arm].map((url) => this.resolveTextureUrl(url)),
       });
-      enqueueTexture(maps.albedo, SRGBColorSpace, 16);
+      enqueueTexture(maps.albedo, "albedo");
       // Normal and ARM sample at the same anisotropy as albedo. They were left at
       // 1 while albedo ran at 8, which meant every receding surface - the walls
       // down a street, the whole ground plane - had its relief blurred flat by
@@ -261,8 +270,8 @@ export class FloorMaterialLibrary {
       // the 19 area primary cameras, typically by 30-50%. Raising these lifts it
       // on every camera at no tonal cost (Fountain Court +8.2%, Spawn-A +6.3%,
       // canopy +2.8%, mean luminance unchanged to the integer everywhere).
-      enqueueTexture(maps.normal, NoColorSpace, 16);
-      enqueueTexture(maps.arm, NoColorSpace, 16);
+      enqueueTexture(maps.normal, "normal");
+      enqueueTexture(maps.arm, "arm");
     }
 
     await Promise.all(preloadTasks);
@@ -325,9 +334,9 @@ export class FloorMaterialLibrary {
   ): Promise<void> {
     try {
       const [albedoTex, normalTex, armTex] = await Promise.all([
-        this.loadTexture(maps.albedo, SRGBColorSpace, 16),
-        this.loadTexture(maps.normal, NoColorSpace, 16),
-        this.loadTexture(maps.arm, NoColorSpace, 16),
+        this.loadTexture(maps.albedo, "albedo"),
+        this.loadTexture(maps.normal, "normal"),
+        this.loadTexture(maps.arm, "arm"),
       ]);
 
       this.assignMaps(material, entry, albedoTex, normalTex, armTex);
@@ -342,9 +351,9 @@ export class FloorMaterialLibrary {
     entry: FloorMaterialEntry,
     maps: FloorTextureSet,
   ): boolean {
-    const albedoTex = this.getResolvedTexture(maps.albedo);
-    const normalTex = this.getResolvedTexture(maps.normal);
-    const armTex = this.getResolvedTexture(maps.arm);
+    const albedoTex = this.getResolvedTexture(maps.albedo, "albedo");
+    const normalTex = this.getResolvedTexture(maps.normal, "normal");
+    const armTex = this.getResolvedTexture(maps.arm, "arm");
     if (!albedoTex || !normalTex || !armTex) {
       return false;
     }
@@ -353,9 +362,8 @@ export class FloorMaterialLibrary {
     return true;
   }
 
-  private getResolvedTexture(relativeOrAbsoluteUrl: string): Texture | null {
-    const resolvedUrl = this.resolveTextureUrl(relativeOrAbsoluteUrl);
-    return FloorMaterialLibrary.resolvedTextureCache.get(resolvedUrl) ?? null;
+  private getResolvedTexture(url: string, role: keyof FloorTextureSet): Texture | null {
+    return this.resolved.get(`${role}:${this.resolveTextureUrl(url)}`) ?? null;
   }
 
   private assignMaps(
@@ -377,24 +385,29 @@ export class FloorMaterialLibrary {
     material.needsUpdate = true;
   }
 
-  private loadTexture(url: string, colorSpace: Texture["colorSpace"], aniso = 16): Promise<Texture> {
+  private loadTexture(url: string, role: keyof FloorTextureSet): Promise<Texture> {
     const resolvedUrl = this.resolveTextureUrl(url);
-    let promise = FloorMaterialLibrary.textureCache.get(resolvedUrl);
+    const key = `${role}:${resolvedUrl}`;
+    let promise = this.pending.get(key);
     if (!promise) {
-      promise = loadSurfaceMap(this.textureLoader, resolvedUrl).then((texture) => {
-        texture.colorSpace = colorSpace;
+      const image = this.headlessAgent ? Promise.resolve(new Texture()) : loadSurfaceMap(this.textureLoader, resolvedUrl);
+      promise = image.then((texture) => {
+        texture.colorSpace = role === "albedo" ? SRGBColorSpace : NoColorSpace;
+        // Floor shaders sample occlusion (R) and roughness (G) only. Select RG8
+        // before the first warmup upload, keeping every texel and mip level.
+        if (role === "arm") texture.format = RGFormat;
         texture.wrapS = RepeatWrapping;
         texture.wrapT = RepeatWrapping;
-        texture.anisotropy = aniso;
+        texture.anisotropy = 16;
         texture.needsUpdate = true;
-        FloorMaterialLibrary.resolvedTextureCache.set(resolvedUrl, texture);
+        this.resolved.set(key, texture);
         return texture;
       }).catch((error: unknown) => {
-        FloorMaterialLibrary.textureCache.delete(resolvedUrl);
-        FloorMaterialLibrary.resolvedTextureCache.delete(resolvedUrl);
+        this.pending.delete(key);
+        this.resolved.delete(key);
         throw error;
       });
-      FloorMaterialLibrary.textureCache.set(resolvedUrl, promise);
+      this.pending.set(key, promise);
     }
     return promise;
   }

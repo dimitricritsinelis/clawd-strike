@@ -276,3 +276,55 @@ test("Berserker overlap ends even when five other buffs continue into the next a
   assert.equal(usage.fivePlusBerserkerMs, 16000);
   assert.equal(usage.byType.berserker?.longestMs, 12000);
 });
+
+test("Human evidence uses only competitive frames, signs one ten-kill split and bounds six-hour histories", async () => {
+  const identity = GAMEPLAY_PROFILE_IDENTITIES["desktop-human"];
+  const lifecycle = new SharedChampionRunLifecycle<string>(identity);
+  const marks: { token: string; split: number[] }[] = [];
+  const record = (token: string, split: number[]) => { marks.push({ token, split }); };
+  lifecycle.begin(async () => "first", undefined, record);
+  assert.equal(await lifecycle.whenCurrentSessionReady(), true);
+  for (let second = 0; second < 21_599; second++) {
+    lifecycle.beginActiveFrame(1);
+    if (second < 20) {
+      lifecycle.recordShotFired();
+      lifecycle.recordShotHit(1);
+      lifecycle.recordKill(second % 2 === 0);
+    }
+    lifecycle.endActiveFrame();
+  }
+  const summary = createSharedChampionRunSummary(lifecycle.complete(), "enemy-fire");
+  await Promise.resolve();
+  assert.deepEqual(marks, [{ token: "first", split: [10000, 10, 5, 10, 10, 0] }]);
+  assert.ok(summary.splits && summary.splits.length <= 128);
+  assert.deepEqual(summary.splits.at(-1), [21599000, 20, 10, 20, 20, 0]);
+  assert.ok(JSON.stringify(summary).length < 8192);
+  lifecycle.begin(async () => null, undefined, record);
+  assert.equal(await lifecycle.whenCurrentSessionReady(), false);
+  lifecycle.beginActiveFrame(20);
+  for (let i = 0; i < 10; i++) lifecycle.recordKill(false);
+  lifecycle.endActiveFrame();
+  assert.equal(marks.length, 1);
+
+  const legacy = new SharedChampionRunLifecycle<string>(GAMEPLAY_PROFILE_IDENTITIES["desktop-agent"]);
+  legacy.begin(async () => "unranked", undefined, record);
+  assert.equal(await legacy.whenCurrentSessionReady(), true);
+  legacy.beginActiveFrame(10);
+  for (let i = 0; i < 10; i++) legacy.recordKill(false);
+  legacy.endActiveFrame();
+  assert.equal(legacy.complete()?.splits, undefined);
+  await Promise.resolve();
+  assert.equal(marks.length, 1);
+});
+
+test("readiness ignores a stale start even if a newer episode has already activated", async () => {
+  const lifecycle = new SharedChampionRunLifecycle<string>(GAMEPLAY_PROFILE_IDENTITIES["mobile-human"]);
+  const start = deferred<string | null>();
+  lifecycle.begin(() => start.promise);
+  const first = lifecycle.whenCurrentSessionReady();
+  lifecycle.begin(async () => "current");
+  assert.equal(await lifecycle.whenCurrentSessionReady(), true);
+  start.resolve("late");
+  assert.equal(await first, false);
+  assert.equal(lifecycle.getIsCurrentSessionReady(), true);
+});

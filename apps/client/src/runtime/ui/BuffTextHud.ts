@@ -48,7 +48,10 @@ function createEntry(type: BuffType, effect: string) {
   return { el, caption, timer, detail, effect, bar, notice, durationS: 0, remainingS: 0, fill: -1, shine: 0 };
 }
 
-type CombatState = { rpm: number; rushS: number; steady: number; berserkerKills: number };
+type CombatState = {
+  rpm: number; rushS: number; steady: number; berserkerKills: number;
+  vampireHeal: number; fixedBerserker: boolean; managedAgent?: boolean;
+};
 
 export class BuffTextHud {
   private readonly root = document.createElement("div");
@@ -168,7 +171,7 @@ export class BuffTextHud {
         entry.bar.style.setProperty("--refill", (entry.shine / .4).toFixed(2));
       }
       if (type === "god_mode") entry.el.classList.toggle("ending", buff.remainingS <= 1);
-      // Assault can still extend a timer past its original duration.
+      // Legacy practice can still extend a timer past its original duration.
       entry.durationS = Math.max(entry.durationS, buff.durationS, buff.remainingS);
       const fraction = buff.persistent ? shield / this.shieldCapacity : buff.remainingS / entry.durationS;
       const fill = Math.round(BAR_STEPS * clamp01(fraction));
@@ -185,8 +188,7 @@ export class BuffTextHud {
         }
       }
       if (type === "berserker") {
-        // Only Assault grants the full amount to Berserker itself.
-        if (!tuning.fixedBerserker && extension > 0) {
+        if (!(state?.fixedBerserker ?? tuning.fixedBerserker) && extension > 0) {
           this.gain.textContent = `+${extension}s`;
           entry.el.append(this.gain);
           this.gainS = .85;
@@ -205,9 +207,14 @@ export class BuffTextHud {
           detail = `${Math.round(state.rpm)} RPM · +${Math.round(100 * (tuning.rapidReloadSpeedMultiplier - 1))}% reload`;
         } else if (type === "unlimited_ammo" && state.steady > 0) {
           detail = state.steady >= 1 ? "No spread or recoil" : `Steady aim · ${Math.floor(100 * state.steady)}%`;
+        } else if (type === "vampire" && state.vampireHeal !== tuning.vampireKillHeal) {
+          detail = state.vampireHeal > 0
+            ? `+${state.vampireHeal} HP/kill · ${tuning.vampireMaxHealth} max`
+            : "Preserves bonus HP";
         } else if (type === "berserker") {
           const progress = berserkerOrbLabel(state.berserkerKills, tuning.berserkerBonusKills);
-          detail = `${tuning.fixedBerserker ? "Other buffs " : ""}+${tuning.killExtensionS}s/kill · ${progress}`;
+          const group = state.managedAgent ? "Speed & weapons " : state.fixedBerserker ? "Other buffs " : "";
+          detail = `${group}+${tuning.killExtensionS}s/kill · ${progress}`;
         }
       }
       if (entry.detail.textContent !== detail) {

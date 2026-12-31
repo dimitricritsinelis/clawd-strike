@@ -38,7 +38,9 @@ jobs:
           --health-retries 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Check for browser coverage of this exact tree
         if: github.event_name == 'push'
@@ -61,16 +63,19 @@ jobs:
 
       # Reads the pnpm version from packageManager in package.json.
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
       - name: Install
         run: pnpm install --frozen-lockfile
+
+      - name: Check high and critical dependency advisories
+        run: pnpm audit --audit-level high
 
       - name: Runtime maps are up to date
         run: pnpm check:maps
@@ -83,6 +88,9 @@ jobs:
 
       - name: Unit, tooling and server tests
         run: pnpm test
+
+      - name: Full ranked days and midnight storage budget
+        run: pnpm test:agent-budget
 
       - name: PostgreSQL integration
         run: pnpm test:postgres
@@ -108,7 +116,7 @@ jobs:
 
       - name: Keep launch reports and scene samples
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: launch-performance
           path: artifacts/performance/
@@ -125,7 +133,7 @@ jobs:
 
       - name: Upload browser diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: browser-diagnostics
           path: |

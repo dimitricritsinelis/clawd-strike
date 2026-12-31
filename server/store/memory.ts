@@ -27,6 +27,7 @@ import {
 
 type InMemoryRunTokenRecord = SharedChampionRunTokenRecord & {
   tokenHash: string;
+  receipt?: SharedChampionAuditEvent["receipt"];
 };
 
 function compareRunCursor(a: SharedChampionRunRecord, b: { createdAt: string; runId: string }): number {
@@ -186,7 +187,37 @@ export function createInMemorySharedChampionStore(): SharedChampionStore {
   const auditEvents: SharedChampionAuditEvent[] = [];
   const runs: SharedChampionRunRecord[] = [];
 
+  let pending = Promise.resolve();
   return {
+    async withRunFinish(task) {
+      // Local development has no database lock. Serialize claims so a retry
+      // cannot race the original completion before its receipt is available.
+      const transaction = pending.then(async () => {
+        const previous = new Map(champions);
+        const length = runs.length;
+        let claimed: InMemoryRunTokenRecord | undefined;
+        try {
+          return await task({
+            getChampion: this.getChampion,
+            consumeRunToken: async input => {
+              const token = runTokens.get(input.tokenHash);
+              if (token) claimed = { ...token };
+              return this.consumeRunToken(input);
+            },
+            finalizeValidatedRun: this.finalizeValidatedRun,
+            recordAuditEvent: this.recordAuditEvent,
+          });
+        } catch (error) {
+          if (claimed) runTokens.set(claimed.tokenHash, claimed);
+          runs.length = length;
+          champions.clear();
+          for (const [key, value] of previous) champions.set(key, value);
+          throw error;
+        }
+      });
+      pending = transaction.then(() => {}, () => {});
+      return transaction;
+    },
     async getChampion(identity = null) {
       const boardKey = identity
         ? deriveSharedChampionBoardKey(identity)
@@ -242,8 +273,10 @@ export function createInMemorySharedChampionStore(): SharedChampionStore {
       }
 
       if (record.claimedAt !== null) {
+        const replay = record.receipt && record.receipt.digest === input.digest;
         return {
           status: "used" as const,
+          ...(replay && { receipt: structuredClone(record.receipt!.response) }),
           record: {
             runId: record.runId,
             playerName: record.playerName,
@@ -310,6 +343,8 @@ export function createInMemorySharedChampionStore(): SharedChampionStore {
       const normalizedSummary = normalizeRunRecord({
         ...input,
         championUpdated: false,
+        reviewReason: input.reviewReason && (!champion || input.score > champion.score)
+          ? input.reviewReason : null,
       });
       const nextChampion = createSharedChampion({
         holderName: normalizedSummary.playerName,
@@ -318,7 +353,7 @@ export function createInMemorySharedChampionStore(): SharedChampionStore {
         updatedAt: new Date(normalizedSummary.createdAt),
         identity,
       });
-      const updated = champion === null || normalizedSummary.score > champion.score;
+      const updated = !input.reviewReason && (champion === null || normalizedSummary.score > champion.score);
       if (updated) {
         champions.set(boardKey, nextChampion);
       }
@@ -334,6 +369,11 @@ export function createInMemorySharedChampionStore(): SharedChampionStore {
       };
     },
     async recordAuditEvent(event) {
+      if (event.receipt) {
+        const token = runTokens.get(event.receipt.tokenHash);
+        if (!token || token.runId !== event.runId || token.receipt) throw Error("Run receipt could not be saved.");
+        token.receipt = structuredClone(event.receipt);
+      }
       auditEvents.push(event);
     },
     async getStatsOverview(filters) {

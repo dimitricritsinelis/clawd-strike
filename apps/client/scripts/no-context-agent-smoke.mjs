@@ -46,7 +46,7 @@ try {
   if (!guide?.ok()) throw new Error(`Public guide returned HTTP ${guide?.status() ?? "unknown"}`);
   const text = (await page.locator("body").innerText()).toLowerCase();
   for (const snippet of [
-    '[data-testid="agent-mode"]', '[data-testid="play"]', '[data-testid="agent-name"]',
+    '[data-testid="agent-mode"]', "#info-btn", '[data-testid="play"]', '[data-testid="agent-name"]',
     '[data-testid="play-again"]', "agent_observe", "agent_apply_action", "render_game_to_text", "contract mismatch",
   ]) {
     if (!text.includes(snippet)) throw new Error(`Public guide is missing ${snippet}`);

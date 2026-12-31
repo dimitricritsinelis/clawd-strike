@@ -239,6 +239,178 @@
 .hud-score.headshot .hud-counts span:last-child { color: var(--hud-gold); }
 .hud-score.scored .hud-points span { color: white; }
 
+/* Managed FPS runs compare the three scores in a single aligned readout.
+   Leave the center under the clock free for pickups and the headshot badge. */
+.hud-agent-score {
+  box-sizing: border-box;
+  font-size: clamp(12px, min(1.12vw, 2.05vh), 16px);
+  min-width: 15em;
+  padding: .42em .75em .55em;
+  margin: -.42em -.75em 0 0;
+  background: linear-gradient(105deg, #100e1195, #100e11ce);
+  border-radius: .25em;
+  filter: none;
+  text-shadow: 0 1px 2px #120b08ed, 0 0 4px #100e11aa;
+}
+.hud-agent-score .hud-points {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+.hud-records:not([hidden]) {
+  display: grid;
+  gap: .26em;
+  margin-top: .32em;
+}
+.hud-records > div:not([hidden]) {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .65em;
+}
+.hud-records span, .hud-agent-goal span, .hunt-detail {
+  font-size: max(11px, .84em);
+  font-weight: 700;
+  letter-spacing: .035em;
+}
+.hud-records b {
+  font-weight: 750;
+  font-size: 1.1em;
+  text-transform: none;
+  letter-spacing: -.01em;
+}
+.hud-records b[data-pace="ahead"] { color: #88f5c1; }
+.hud-records b[data-pace="behind"] { color: #ffb89a; }
+.hud-agent-score .hud-counts {
+  margin-top: .5em;
+  padding-top: .48em;
+  border-top: 1px solid #fff3;
+  text-align: center;
+  font-size: .92em;
+}
+.hud-agent-goal {
+  position: relative;
+  padding-bottom: .48em;
+  margin-top: .36em;
+  color: var(--hud-gold);
+  text-align: center;
+}
+.hud-agent-goal.met { color: #88f5c1; }
+.hud-agent-score .hud-agent-goal span {
+  text-transform: none;
+  letter-spacing: .01em;
+}
+.hud-agent-goal::before, .hud-agent-goal i {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: #fff3;
+}
+.hud-agent-goal i { background: currentColor; transform-origin: left; }
+@media (max-height: 560px) {
+  /* Keep the fourth comparison row above the kill feed and the tallest buff stack. */
+  .hud-agent-score { padding-block: .24em .3em; }
+  .hud-agent-score .hud-points span { font-size: 2em; }
+  .hud-agent-score .hud-records { gap: .11em; margin-top: .2em; }
+  .hud-agent-score .hud-records b { font-size: 1em; }
+  .hud-agent-score .hud-counts { margin-top: .25em; padding-top: .28em; }
+  .hud-agent-score .hud-agent-goal { margin-top: .18em; padding-bottom: .38em; }
+}
+.hud-timer > span {
+  position: absolute;
+  top: 50%;
+  right: calc(100% + .5em);
+  translate: 0 -50%;
+  font-size: .47em;
+  letter-spacing: .05em;
+  background: #130f0bd9;
+  color: var(--hud-gold);
+  padding: .35em .48em;
+  border-radius: .22em;
+}
+.hud-hunt, .hud-agent-cache {
+  /* Reserve both rows while moving into and out of the target. */
+  width: max(255px, 19.6em);
+  margin-top: .35em;
+  padding: .48em .75em .5em .6em;
+  border-left: 3px solid currentColor;
+  color: var(--hud-gold);
+  background: linear-gradient(90deg, #100e11db, #100e118a);
+}
+.hud-hunt[data-state="inside"], .hud-hunt[data-state="won"] { color: #88f5c1; }
+.hud-hunt[data-state="lost"] { color: #ffad8b; }
+.hud-hunt[data-state="pursuit"] .hunt-bearing::after {
+  rotate: none;
+  clip-path: circle(22%);
+}
+.hud-hunt[data-state="lost"] .hunt-bearing::after {
+  rotate: none;
+  clip-path: polygon(0 16%, 16% 0, 50% 34%, 84% 0, 100% 16%, 66% 50%, 100% 84%, 84% 100%, 50% 66%, 16% 100%, 0 84%, 34% 50%);
+}
+.hud-agent-cache {
+  color: #a3edff;
+  margin-top: 0;
+  padding-block: .32em .4em;
+}
+.hud-agent-cache .hunt-heading::before {
+  content: "";
+  flex: none;
+  width: .58em;
+  height: .58em;
+  margin: 0 .3em;
+  border: .16em solid currentColor;
+  rotate: 45deg;
+}
+.hud-agent-cache .hunt-detail { color: #fffefa; text-transform: none; font-size: .95em; }
+.hud-hunt .hunt-detail { text-transform: none; }
+.hunt-heading, .hunt-detail {
+  display: flex;
+  gap: .52em;
+  align-items: center;
+}
+.hunt-heading b {
+  max-width: min(13em, 22vw);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  letter-spacing: -.012em;
+  font-size: 1.14em;
+  text-transform: none;
+  color: #fffefa;
+}
+.hunt-heading span { margin-left: auto; text-transform: none; }
+.hunt-heading span.urgent { color: #ffad8b; }
+.hunt-bearing {
+  flex: none;
+  display: grid;
+  place-items: center;
+  height: 1.45em;
+  width: 1.45em;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.hunt-bearing::after {
+  content: "";
+  width: .9em;
+  height: .9em;
+  background: currentColor;
+  clip-path: polygon(50% 0%, 96% 100%, 50% 78%, 4% 100%);
+  rotate: var(--bearing, 0deg);
+}
+.hud-hunt[data-state="inside"] .hunt-bearing::after {
+  clip-path: circle(32%);
+}
+.hud-hunt[data-state="won"] .hunt-bearing::after {
+  rotate: none;
+  clip-path: polygon(0% 50%, 14% 36%, 37% 61%, 85% 8%, 100% 22%, 37% 90%);
+}
+.hunt-detail { justify-content: space-between; margin-top: .37em; }
+.hunt-detail span:first-child { color: #fffefa; }
+.hud-hunt ~ :is(.hud-radio, .hud-radio-meter) {
+  box-sizing: border-box;
+  width: 12.6em;
+  font-size: .94em;
+}
+
 /* Agent spectators get a short caption in the space between health and ammo. */
 .hud-agent-progress:not([hidden]) {
   left: 50%;
@@ -272,6 +444,8 @@
   text-transform: uppercase;
 }
 .hud-agent-progress strong { color: var(--hud-gold); }
+.agent-progress-source { font-weight: inherit; }
+.agent-ranked-notice { font-size: max(11px, .78em); color: var(--hud-gold); white-space: normal; }
 .hud-agent-progress[data-role="trial"] strong { color: #88f5c1; }
 .agent-progress-details span:not(:empty)::before { content: "·"; padding: 0 .65em; color: #e1d8cc; }
 .hud-agent-progress button {
@@ -299,6 +473,11 @@
 }
 @media (max-width: 900px) {
   .agent-progress-details span:last-child { display: none; }
+}
+@media (max-width: 1100px) {
+  /* Keep the run number and ranking status visible even with a long callsign. */
+  .agent-progress-source { display: none; }
+  .agent-progress-details { letter-spacing: .025em; }
 }
 @media (max-width: 790px) {
   .hud-agent-progress:not([hidden]) {
@@ -347,6 +526,16 @@
   text-transform: none;
   letter-spacing: -.012em;
   line-height: 1.1;
+}
+.hud-agent-score .hud-kill-feed {
+  right: .75em;
+  top: calc(100% + .42em);
+  font-size: 1em;
+  grid-auto-rows: 1.3em;
+  filter: drop-shadow(0 1px 1px #17100cec);
+  /* Show as many complete recent eliminations as fit above the buff stack. */
+  max-height: round(down, max(0px, 100vh - var(--hud-top) - 100% - 90px - var(--buff-count, 0) * var(--buff-step)), 1.6em);
+  overflow: clip;
 }
 .hud-elimination {
   display: grid;
@@ -494,6 +683,33 @@
 }
 @media (max-height: 420px) {
   .hud-touch.hud-ammo.reloading::before { top: .65em; bottom: auto; right: calc(100% + 8px); }
+}
+
+/* Keep active buffs clear of the score and hunt on short desktop windows. */
+@media (max-height: 700px) {
+  #runtime-root:has(.hud-agent-score):has(.hud-buff-captions > :nth-child(4)) { --buff-step: 28px; }
+  #runtime-root:has(.hud-agent-score) .hud-buff-captions:has(> :nth-child(4)) {
+    display: flex;
+    left: auto;
+    font-size: 12px;
+    line-height: 1;
+  }
+}
+@media (max-height: 560px) {
+  #runtime-root:has(.hud-agent-score):has(.hud-buff-captions > :nth-child(6)) { --buff-step: clamp(15px, 4vh, 21px); }
+  #runtime-root:has(.hud-agent-score) .hud-buff-captions:has(> :nth-child(6)) {
+    bottom: clamp(72px, 7vw, 90px);
+    gap: 1px;
+    font-size: 11px;
+  }
+  #runtime-root:has(.hud-agent-score) .hud-buff-captions:has(> :nth-child(6)) > div {
+    height: calc(var(--buff-step) - 1px);
+    padding-bottom: 1px;
+  }
+  #runtime-root:has(.hud-agent-score) .hud-buff-captions:has(> :nth-child(6)) small {
+    position: absolute;
+    clip-path: inset(50%);
+  }
 }
 
 /* The timer stays fixed. Reserve the next line(s) for pickups and keep the
@@ -657,6 +873,7 @@
 }
 
 /* The first countdown and instant retries share a short pairing caption. */
+.hud-connection,
 .hud-pairing {
   top: calc(var(--hud-top) + var(--hud-time-size) + 10px);
   left: 50%;
@@ -689,18 +906,39 @@
 
 .agent-result strong { font-size: 1.1em; }
 .agent-result > div { margin: .32em 0; color: #f6ebd6; font-weight: 550; white-space: pre-wrap; }
-.agent-result button {
+.arena-menu .agent-result button {
+  display: inline-flex;
   background: none;
+  margin-inline: auto;
   border: 0;
-  border-bottom: 1px solid currentColor;
+  text-decoration: underline;
+  text-underline-offset: .28em;
   color: #9deaca;
   font: inherit;
   cursor: pointer;
   padding: .25em;
 }
+.arena-menu .agent-result button + button { margin-inline-start: 1.4em; }
 .agent-result input { width: 90%; }
+@media (max-height: 820px) {
+  .arena-mosaic .arena-finish:has(.agent-result) { padding-block: 1.25em; }
+  .arena-finish:has(.agent-result) .arena-final { margin-top: .8em; padding-top: .8em; }
+  .arena-finish:has(.agent-result) .arena-results { margin: 1em 0; }
+  .arena-finish:has(.agent-result) .arena-continue { min-height: 0; padding-top: .8em; }
+  .agent-result { margin-bottom: .8em; }
+}
 @media (max-height: 570px) {
   .arena-finish:has(.agent-result) .arena-final { margin-top: .62em; padding-top: .5em; }
   .arena-finish:has(.agent-result) .arena-results { margin: .65em 0; }
   .agent-result { margin-bottom: .5em; font-size: .84em; }
+}
+@media (max-height: 520px) and (min-width: 540px) {
+  .arena-mosaic .arena-finish:has(.agent-result) { padding-block: .7em; }
+  .arena-finish:has(.agent-result) .arena-final {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 1em;
+  }
+  .arena-finish:has(.agent-result) .arena-continue { padding-top: .5em; }
 }

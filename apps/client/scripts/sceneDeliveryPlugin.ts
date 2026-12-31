@@ -38,15 +38,17 @@ export function sceneDelivery(): Plugin {
                 export { default as ambientMp3 } from "../../public/loading-screen/assets/ClawdStriker_Audio_Loading_Trimmed.mp3?url";`;
       }
       if (!id.endsWith("/src/runtime/sceneAssets.ts")) return null;
+      const modelImages: Record<string, string[]> = {};
       const assets = await packScene(sourceDir, cache, {
         facades: FACADE_MANIFEST_URL, props: PROP_MANIFEST_URL, walls: WALL_MANIFEST_URL, floors: FLOOR_MANIFEST_URL,
         directFolders: ["/assets/textures/environment/bazaar/foliage", "/assets/textures/environment/bazaar/textiles"],
         banner: HEADSHOT_BANNER_URL, characters: [AK47_MODEL_URL, RAIDER_MODEL_URL],
+        headlessCharacter: RAIDER_MODEL_URL,
         market: MARKET_AMBIENCE_URL,
         mobile: { folder: MOBILE_FACADE_TEXTURES, size: MOBILE_TEXTURE_SIZE },
       }, (url, source) => {
         this.emitFile({ type: "asset", fileName: url.slice(1), source });
-      });
+      }, (model, images) => { modelImages[model] = images; });
       // The map selects the catalogs, which in turn select the models. Deliver
       // both sets with the hashed runtime instead of two serial revalidations.
       const metadata: Record<string, string> = {};
@@ -59,6 +61,7 @@ export function sceneDelivery(): Plugin {
         metadata[path] = JSON.stringify(JSON.parse(await readFile(file, "utf8")));
       }
       return `export const sceneAssets = ${JSON.stringify(assets)};
+              export const modelImages = ${JSON.stringify(modelImages)};
               export const sceneMetadata = ${JSON.stringify(metadata)};`;
     },
   };

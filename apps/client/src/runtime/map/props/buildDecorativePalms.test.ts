@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Box3, InstancedMesh, Matrix4, MeshStandardMaterial, Vector3 } from "three";
+import { Box3, InstancedMesh, Matrix4, MeshStandardMaterial, RGBAFormat, RGFormat, Vector3 } from "three";
 import { buildDecorativePalms } from "./buildDecorativePalms";
 import type { RuntimeAnchorsSpec } from "../spec/types";
 
@@ -54,6 +54,14 @@ test("decorative palms render as global instanced batches with a dense shadow-ca
 
   const frondMaterial = (frondBatches[0] as InstancedMesh).material as MeshStandardMaterial | MeshStandardMaterial[];
   assert.ok(!Array.isArray(frondMaterial));
+  for (const child of result.children) {
+    const material = (child as InstancedMesh).material;
+    if (!(material instanceof MeshStandardMaterial) || !material.roughnessMap) continue;
+    assert.equal(material.metalness, 0, child.name);
+    assert.equal(material.roughnessMap.format, RGFormat, child.name);
+    assert.equal(material.map?.format, RGBAFormat, child.name);
+    assert.equal(material.normalMap?.format, RGBAFormat, child.name);
+  }
   assert.equal(
     frondMaterial.map?.name,
     "/assets/textures/environment/bazaar/foliage/palms/palm_frond_project_original/palm_frond_diff.png",
@@ -92,6 +100,8 @@ test("a 7.4m authored palm stays grounded and produces a broad crown instead of 
     const body = bodyMaterial[slot], rim = rimMaterial[slot];
     assert.ok(body && rim);
     assert.equal(body.source, rim.source);
+    assert.equal(body.format, slot === "map" || slot === "normalMap" ? RGBAFormat : RGFormat);
+    assert.equal(body.format, rim.format);
     assert.deepEqual(body.repeat.toArray(), [2.2, 1.35]);
     assert.deepEqual(rim.repeat.toArray(), [2.8, 0.7]);
   }

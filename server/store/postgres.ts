@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { withTransaction } from "./transaction.js";
 import {
   type ResolvedSharedChampionStatsFilters,
@@ -24,20 +24,18 @@ import {
 import {
   SELECT_CHAMPION_SQL,
   RUN_COLUMNS_SQL,
-  RATE_LIMIT_CHECK_SQL,
-  RATE_LIMIT_INSERT_SQL,
-  RATE_LIMIT_CLEANUP_SQL,
+  RESERVE_RATE_LIMIT_SQL,
+  SAVE_FINISH_RECEIPT_SQL,
+  AGGREGATE_REJECTION_SQL,
+  RETENTION_SWEEP_SQL,
   INSERT_RUN_TOKEN_SQL,
-  RUN_TOKEN_CLEANUP_SQL,
   CLAIM_RUN_TOKEN_SQL,
   SELECT_RUN_TOKEN_SQL,
   UPSERT_CHAMPION_SQL,
   INSERT_AUDIT_EVENT_SQL,
-  AUDIT_CLEANUP_SQL,
 } from "./sql.js";
 import {
   mapRowToChampion,
-  parseBigIntCount,
   normalizeRunTokenInput,
   mapRunTokenRow,
   getSharedChampionRunTokenProfileIdentity,
@@ -105,35 +103,41 @@ function applyRunFiltersSql(
 export function createPostgresStore(
   getPool: (kind: "read" | "write") => Pool,
   ensureSchemaReady: () => Promise<void>,
+  transaction?: PoolClient,
 ): SharedChampionStore {
+  const write = () => transaction ?? getPool("write");
   return {
+    async withRunFinish(task) {
+      await ensureSchemaReady();
+      return withTransaction(getPool("write"), async client =>
+        task(createPostgresStore(getPool, async () => {}, client)));
+    },
     async getChampion(identity = null) {
       await ensureSchemaReady();
       const boardKey = identity
         ? deriveSharedChampionBoardKey(identity)
         : SITEWIDE_CHAMPION_BOARD_KEY;
-      const result = await getPool("write").query<ChampionRow>(SELECT_CHAMPION_SQL, [boardKey]);
+      const result = await write().query<ChampionRow>(SELECT_CHAMPION_SQL, [boardKey]);
       const row = result.rows[0];
       return row ? mapRowToChampion(row, `shared_champion_scores:${boardKey}`) : null;
     },
     async consumeRateLimit(key, limit) {
       await ensureSchemaReady();
-      const accepted = await withTransaction(getPool("write"), async (client) => {
-        // Serialize only this namespaced fingerprint. The lock, count and
-        // reservation share one transaction, including across app instances.
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0));", [key]);
-        const result = await client.query<{ recent: string }>(RATE_LIMIT_CHECK_SQL, [key, limit.windowMs]);
-        if (parseBigIntCount(result.rows[0]?.recent) >= limit.maxRequests) return false;
-        await client.query(RATE_LIMIT_INSERT_SQL, [key]);
-        return true;
-      });
-      if (accepted && shouldRunRetentionSweep()) getPool("write").query(RATE_LIMIT_CLEANUP_SQL).catch(() => {});
+      const result = await write().query(RESERVE_RATE_LIMIT_SQL, [key, limit.windowMs, limit.maxRequests]);
+      const accepted = result.rowCount === 1;
+      if (accepted && shouldRunRetentionSweep()) {
+        // One request owns the Worker pool. Drain the sampled query before
+        // the next command or pool shutdown so cleanup cannot be abandoned.
+        await write().query(RETENTION_SWEEP_SQL).catch(() => {
+          console.warn("[shared-champion] delayed retention sweep.");
+        });
+      }
       return accepted;
     },
     async issueRunToken(input) {
       await ensureSchemaReady();
       const normalized = normalizeRunTokenInput(input);
-      const result = await getPool("write").query<RunTokenRow>(INSERT_RUN_TOKEN_SQL, [
+      const result = await write().query<RunTokenRow>(INSERT_RUN_TOKEN_SQL, [
         normalized.runId,
         normalized.tokenHash,
         normalized.playerName,
@@ -148,7 +152,6 @@ export function createPostgresStore(
         normalized.clientIpFingerprint,
         normalized.userAgentFingerprint,
       ]);
-      if (shouldRunRetentionSweep()) getPool("write").query(RUN_TOKEN_CLEANUP_SQL).catch(() => {});
       const row = result.rows[0];
       if (!row) {
         throw new Error("Failed to issue shared champion run token.");
@@ -158,7 +161,7 @@ export function createPostgresStore(
     async consumeRunToken(input) {
       await ensureSchemaReady();
       const normalizedTokenHash = input.tokenHash.trim();
-      const result = await getPool("write").query<RunTokenRow>(CLAIM_RUN_TOKEN_SQL, [
+      const result = await write().query<RunTokenRow>(CLAIM_RUN_TOKEN_SQL, [
         normalizedTokenHash,
         input.clientIpFingerprint?.trim() || null,
         input.userAgentFingerprint?.trim() || null,
@@ -171,7 +174,7 @@ export function createPostgresStore(
         };
       }
 
-      const lookup = await getPool("write").query<RunTokenRow>(SELECT_RUN_TOKEN_SQL, [normalizedTokenHash]);
+      const lookup = await write().query<RunTokenRow>(SELECT_RUN_TOKEN_SQL, [normalizedTokenHash]);
       const row = lookup.rows[0] ?? null;
       if (!row) {
         return {
@@ -181,8 +184,10 @@ export function createPostgresStore(
       }
 
       if (row.claimed_at !== null) {
+        const replay = input.digest && row.finish_digest === input.digest && row.finish_receipt;
         return {
           status: "used" as const,
+          ...(replay && { receipt: replay }),
           record: mapRunTokenRow(row),
         };
       }
@@ -206,8 +211,11 @@ export function createPostgresStore(
         throw new Error("Competitive runs require a token-bound gameplay profile identity.");
       }
       const boardKey = deriveSharedChampionBoardKey(identity);
-      return withTransaction(getPool("write"), async (client) => {
-        const championResult = await client.query<ChampionMutationRow>(UPSERT_CHAMPION_SQL, [
+      const finalize = async (client: PoolClient) => {
+        // An eligible but uncorroborated record is history only. It must never
+        // take the public lead until an owner disposes of the review.
+        const championResult = input.reviewReason ? null :
+          await client.query<ChampionMutationRow>(UPSERT_CHAMPION_SQL, [
           boardKey,
           SHARED_CHAMPION_SCORE_RULESET,
           identity.balanceSeason,
@@ -217,15 +225,17 @@ export function createPostgresStore(
           requireSharedChampionName(input.tokenRecord.playerName),
           input.tokenRecord.controlMode,
         ]);
-        const updated = championResult.rows[0]?.updated === true;
+        const updated = championResult?.rows[0]?.updated === true;
         // A losing concurrent first insert can see no row in its original
         // statement snapshot. A separate SELECT sees the committed winner.
-        const championRow = championResult.rows[0]
+        const championRow = championResult?.rows[0]
           ?? (await client.query<ChampionRow>(SELECT_CHAMPION_SQL, [boardKey])).rows[0]
           ?? null;
         const normalizedRun = normalizeRunRecord({
           ...input,
           championUpdated: updated,
+          reviewReason: input.reviewReason && (!championRow || input.score > championRow.score)
+            ? input.reviewReason : null,
           createdAt: input.tokenRecord.claimedAt ? new Date(input.tokenRecord.claimedAt) : new Date(),
           buildId: input.buildId ?? resolveBuildId(),
         });
@@ -238,11 +248,17 @@ export function createPostgresStore(
           champion: championRow ? mapRowToChampion(championRow, `shared_champion_scores:${boardKey}`) : null,
           run,
         };
-      });
+      };
+      if (transaction) return finalize(transaction);
+      return withTransaction(getPool("write"), finalize);
     },
     async recordAuditEvent(event) {
       await ensureSchemaReady();
-      await getPool("write").query(INSERT_AUDIT_EVENT_SQL, [
+      if (event.outcome === "rejected") {
+        await write().query(AGGREGATE_REJECTION_SQL, [event.eventType, event.reason ?? "unknown"]);
+        return;
+      }
+      const args = [
         event.eventType,
         event.outcome,
         event.runId ?? null,
@@ -250,8 +266,12 @@ export function createPostgresStore(
         event.userAgentFingerprint ?? null,
         event.reason ?? null,
         JSON.stringify(event.payload ?? null),
-      ]);
-      if (shouldRunRetentionSweep()) getPool("write").query(AUDIT_CLEANUP_SQL).catch(() => {});
+      ];
+      if (event.receipt) {
+        const sealed = await write().query(SAVE_FINISH_RECEIPT_SQL,
+          [...args, event.receipt.digest, JSON.stringify(event.receipt.response), event.receipt.tokenHash]);
+        if (sealed.rowCount !== 1) throw new Error("Run receipt could not be saved.");
+      } else await write().query(INSERT_AUDIT_EVENT_SQL, args);
     },
     async getStatsOverview(filters) {
       await ensureSchemaReady();

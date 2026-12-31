@@ -70,8 +70,11 @@ test("a late Agent record cannot replace the desktop champion after Back", async
   try {
     await agentButton.click();
     await expect.poll(() => requests).toEqual(["desktop-human", "agent"]);
+    await expect(page.locator("#agent-board")).toBeVisible();
+    await expect(page.locator("#lobby-record")).toBeHidden();
     await expect(page.locator("#lobby-record")).not.toContainText("Viper");
     await back.click();
+    await expect(page.locator("#agent-board")).toBeHidden();
     await expectRecord(page, "Desktop champion", "Viper", "2,480");
     const response = page.waitForResponse(res => {
       const url = new URL(res.url());
@@ -87,7 +90,12 @@ test("a late Agent record cannot replace the desktop champion after Back", async
   await expectRecord(page, "Desktop champion", "Viper", "2,480");
   await back.click();
   await agentButton.click();
-  await expectRecord(page, "Daily Agent leader", "Rook", "80,495");
+  await expect(page.locator("#agent-board h2")).toHaveText("Daily Top 10");
+  const leader = page.locator("#agent-leader");
+  await expect(leader).toBeVisible();
+  await expect(leader).toContainText("Rook");
+  await expect(leader).toContainText("80,495");
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
   await expect(page.locator("#player-name-input")).toBeVisible();
   await expectRecord(page, "Practice archive", "Atlas", "1,965");
@@ -132,11 +140,15 @@ test("an unclaimed board is distinct from an unavailable board and both leave me
   await page.locator("#info-close").click();
   await expect(page.locator("#info-screen")).toBeHidden();
   await page.getByTestId("agent-mode").click();
-  await expect(record).toContainText(/record unavailable/i);
+  await expect(page.locator("#agent-board")).toContainText("Leaderboard unavailable");
+  await expect(page.locator("#agent-board")).not.toContainText("Unclaimed");
+  await expect(record).toBeHidden();
   await expect(record).not.toContainText("Unclaimed");
   await expect(record.locator(".record-pair")).toBeHidden();
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
   await expect(page.locator("#player-name-input")).toBeEditable();
+  await expect(record).toContainText(/record unavailable/i);
 });
 
 test.describe("mobile lobby", () => {
@@ -213,12 +225,15 @@ test("secondary artwork stays off the launch path and Info preserves the current
 
   await page.getByTestId("agent-mode").click();
   await expect(page.locator("#copy-agent-prompt")).toBeFocused();
-  await expect(page.locator("#skills-md-btn")).toHaveAttribute("href", "/skills.md");
+  await expect(page.locator("#agent-guide-btn")).toHaveAttribute("href", "/agent-guide.html");
+  await expect(page.getByTestId("play")).toBeHidden();
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
+  await expect(page.locator("#info-screen")).toBeHidden();
   await expect(form).toHaveValue("");
   await form.fill("Bot");
   await back.click();
-  await expect(page.getByTestId("play")).toBeFocused();
+  await expect(page.locator("#copy-agent-prompt")).toBeFocused();
   await back.click();
   await expect(page.getByTestId("agent-mode")).toBeFocused();
   await page.locator("#single-player-btn").click();
@@ -241,7 +256,8 @@ test("slow optional art does not delay instructions or Agent controls", async ({
     await expect(page.locator("#start")).toHaveAttribute("data-info-ready", "false");
     await page.locator("#info-close").click();
     await page.getByTestId("agent-mode").click();
-    await expect(page.locator("#skills-md-btn")).toBeVisible();
+    await expect(page.locator("#agent-guide-btn")).toBeVisible();
+    await page.locator("#info-btn").click();
     await expect(page.getByTestId("play")).toBeVisible();
     await page.getByTestId("play").click();
     await expect(page.getByTestId("agent-name")).toBeFocused();
@@ -250,7 +266,7 @@ test("slow optional art does not delay instructions or Agent controls", async ({
   }
   await expect(page.locator("#start")).toHaveAttribute("data-info-ready", "true");
   await page.locator("#lobby-back").click();
-  await expect(page.getByTestId("play")).toBeFocused();
+  await expect(page.locator("#copy-agent-prompt")).toBeFocused();
   await expect(page.locator("#copy-agent-prompt")).toBeEnabled();
-  await expect(page.locator("#skills-md-btn")).toBeVisible();
+  await expect(page.locator("#agent-guide-btn")).toBeVisible();
 });

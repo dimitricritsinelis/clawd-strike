@@ -2,6 +2,11 @@ import type { PerspectiveCamera, Scene, Vector3 } from "three";
 import { BuffOrb } from "./BuffOrb";
 import { BuffOrbRenderer } from "./BuffOrbRenderer";
 import {
+  AGENT_BUFF_SECONDS, AGENT_DEFENSE, agentDefense, agentFixedWindow, CACHE_CHOICES, CACHE_LIFETIME_S, cacheSite,
+  type CacheOffer, type CacheOutcome,
+} from "./AgentBuffs";
+import type { AgentCourse } from "../game/AgentCourse";
+import {
   type BuffType,
   type BuffDefinition,
   BUFF_DROP_CHANCE,
@@ -16,6 +21,11 @@ import { rayVsAabb } from "../sim/collision/rayVsAabb";
 import { DeterministicRng } from "../utils/Rng";
 import { DESKTOP_HUMAN_BALANCE_BASELINE, type GameplayTuning } from "../tuning/gameplayTuning";
 
+export type { CacheOffer, CacheOutcome } from "./AgentBuffs";
+
+// Avoid a phantom tenth on exact countdown boundaries after subtracting course time.
+const CLOCK_EPSILON_S = 1e-9;
+
 type ActiveBuff = {
   remainingS: number;
   durationS: number;
@@ -28,6 +38,8 @@ export type BuffActivationContext = BuffPickupResult | "reapplied";
 type ActivationHandler = (type: BuffType, context: BuffActivationContext, orb?: BuffOrb) => void;
 
 export type BuffManagerOptions = {
+  /** Managed proximity pickups must have an open path through world cover. */
+  canReach?: (position: { x: number; y: number; z: number }) => boolean;
   /** Null selects a fresh random sequence on each run. Numeric seeds replay on retry. */
   seed?: number | null;
   /** Optional injected root stream for deterministic tests or alternate run ownership. */
@@ -95,6 +107,13 @@ export class BuffManager {
   private readonly openingDrop: GameplayTuning["buffs"]["openingDrop"];
   private readonly replayOnRetry: boolean;
   private dropPool: readonly BuffType[] = BUFF_TYPES;
+  private agentSeed: number | null = null;
+  private cache: { zone: string; label: string; startS: number; orb: BuffOrb } | null = null;
+  private readonly cacheHistory: CacheOutcome[] = [];
+  private replacedDrops = 0;
+  private readonly canReach: BuffManagerOptions["canReach"];
+  private extended = false;
+  get extendedLastKill() { return this.extended; }
   private dropRollRng: DeterministicRng;
   private buffTypeRng: DeterministicRng;
   private bonusRng: DeterministicRng;
@@ -106,7 +125,7 @@ export class BuffManager {
   private readonly recentExclusionCount: number;
   private readonly carrySelectionAcrossWaves: boolean;
   private readonly berserkerWeights: GameplayTuning["buffs"]["selection"]["berserker"];
-  private readonly fixedBerserker: boolean;
+  private fixedBerserker: boolean;
   private readonly killExtensionS: number;
   private readonly standardDurationS: number;
   private readonly waveStartMinimumS: number;
@@ -114,6 +133,7 @@ export class BuffManager {
   private readonly persistentTypes: ReadonlySet<BuffType>;
 
   constructor(scene: Scene, options: BuffManagerOptions = {}) {
+    this.canReach = options.canReach;
     // Built once and kept for the whole run so a drop or pickup never creates,
     // compiles or disposes GPU resources. The renderer is visual-only; without a
     // DOM (deterministic gameplay tests) the simulation runs without it.
@@ -151,11 +171,64 @@ export class BuffManager {
 
   /** Ranked rounds use a server-supplied stream and never grant automatic aim. */
   setAgentSeed(seed: number): void {
+    this.agentSeed = seed;
+    this.fixedBerserker = true;
     this.dropPool = BUFF_TYPES.filter(type => type !== "aimbot");
     const root = new DeterministicRng(seed);
     this.dropRollRng = root.fork("buff-drop-roll");
     this.buffTypeRng = root.fork("buff-drop-type");
     this.bonusRng = root.fork("berserker-bonus");
+  }
+
+  rewardHunt(): void {
+    if (this.agentSeed !== null) this.activateBuff("rapid_fire");
+  }
+
+  /** Public hint. Only the ordinary, occlusion-tested sight pass may reveal the orb itself. */
+  get cacheOffer(): CacheOffer | null {
+    if (!this.cache) return null;
+    const { zone, label, orb } = this.cache;
+    const remainingS = Math.ceil((orb.getLifetime() - orb.getAge() - CLOCK_EPSILON_S) * 10) / 10;
+    return { zone, label, remainingS, ...CACHE_CHOICES };
+  }
+
+  get cacheOutcomes(): readonly CacheOutcome[] {
+    return this.cacheHistory;
+  }
+
+  /** The course owns the exact opening and closing ticks even if a frame is skipped. */
+  advanceCaches(course: AgentCourse): void {
+    if (this.agentSeed === null) return;
+    const now = course.elapsedS;
+    if (this.cache) {
+      const { orb, startS } = this.cache;
+      if (!orb.update(now - startS - orb.getAge())) {
+        this.orbRenderer?.remove(orb);
+        this.droppedOrbs.splice(this.droppedOrbs.indexOf(orb), 1);
+        this.finishCache("expired");
+      }
+      return;
+    }
+    const site = cacheSite(course, this.agentSeed);
+    if (!site || this.cacheHistory.at(-1)?.atS === now) return;
+    const orb = new BuffOrb(site, BUFF_DEFINITIONS.one_tap, CACHE_LIFETIME_S, false, true);
+    this.cache = { zone: site.zone, label: site.label, startS: now, orb };
+    // Charge the offer against a future random drop, never the starter,
+    // a guaranteed dry-streak drop or a Berserker reward.
+    this.replacedDrops++;
+    this.addOrb(orb);
+  }
+
+  private finishCache(choice: CacheOutcome["choice"]): number {
+    const { zone, label, startS, orb } = this.cache!;
+    const durationS = choice === "expired" ? 0 : choice === "walk" ? CACHE_CHOICES.walkS : CACHE_CHOICES.shootS;
+    this.cacheHistory.push({ zone, label, atS: startS + orb.getAge(), choice, durationS });
+    this.cache = null;
+    return durationS;
+  }
+
+  get berserkerWindowFixed(): boolean {
+    return this.fixedBerserker;
   }
 
   setOnBuffActivated(cb: ActivationHandler): void {
@@ -175,11 +248,15 @@ export class BuffManager {
     deathPosition: { x: number; y: number; z: number },
     wave = 1,
   ): BuffDropResult {
+    this.extended = false;
     if (this.isBuffActive("berserker")) {
       for (const [type, buff] of this.activeBuffs) {
-        if (buff.persistent || (type === "berserker" && this.fixedBerserker)) continue;
-        const extended = buff.remainingS + this.killExtensionS;
+        if (buff.persistent || (type === "berserker" && this.fixedBerserker)
+            || (this.agentSeed !== null && agentFixedWindow(type))) continue;
+        const before = buff.remainingS;
+        const extended = before + this.killExtensionS;
         buff.remainingS = this.fixedBerserker ? Math.min(extended, buff.durationS) : extended;
+        if (buff.remainingS > before) this.extended = true;
       }
       if (++this.berserkerKills === this.bonusKills) {
         // Independent of the normal drop, its pity counter and selection history.
@@ -194,7 +271,12 @@ export class BuffManager {
       }
     }
     const roll = this.dropRollRng.next();
-    const rolledDrop = roll < this.dropChancePerKill;
+    let rolledDrop = roll < this.dropChancePerKill;
+    if (rolledDrop && this.replacedDrops && !this.awaitingFirstDrop &&
+        (this.pityMaxConsecutiveMisses === null || this.consecutiveNonDrops + 1 < this.pityMaxConsecutiveMisses)) {
+      this.replacedDrops--;
+      rolledDrop = false;
+    }
     // The guarantee replaces a missed roll. It never awards a second orb or auto-collects.
     const openingDue = this.awaitingFirstDrop && this.consecutiveNonDrops + 1 >= this.openingDrop.byKill;
     const forcedByPity = !rolledDrop && (openingDue || (
@@ -222,7 +304,7 @@ export class BuffManager {
   }
 
   private nextWaveTime(type: BuffType, buff: ActiveBuff): number {
-    if (buff.persistent || (type === "berserker" && this.fixedBerserker)) return buff.remainingS;
+    if (this.agentSeed !== null || buff.persistent || (type === "berserker" && this.fixedBerserker)) return buff.remainingS;
     return Math.max(buff.remainingS, this.waveStartMinimumS);
   }
 
@@ -245,6 +327,8 @@ export class BuffManager {
 
   /** Restart the run's drop sequence without carrying pity or selection history. */
   resetWaveProgress(): void {
+    this.cacheHistory.length = 0;
+    this.replacedDrops = 0;
     this.awaitingFirstDrop = true;
     this.consecutiveNonDrops = 0;
     this.recentDrops.length = 0;
@@ -292,6 +376,10 @@ export class BuffManager {
       return;
     }
 
+    // A walk-over occurs at the end of a course tick. Debit existing clocks
+    // before collection so the new power starts with its entire window.
+    if (this.agentSeed !== null) this.tickActive(simulationDt, CLOCK_EPSILON_S);
+
     if (this.pendingSpawns.length > 0) {
       const spawnStartedAt = performance.now();
       for (const spawn of this.pendingSpawns) {
@@ -310,7 +398,7 @@ export class BuffManager {
     // Update orbs and check walk-over pickup
     for (let i = this.droppedOrbs.length - 1; i >= 0; i--) {
       const orb = this.droppedOrbs[i]!;
-      const alive = orb.update(simulationDt);
+      const alive = orb.charged || orb.update(simulationDt);
 
       if (!alive) {
         // Orb expired; the renderer has already shrunk it out.
@@ -325,8 +413,8 @@ export class BuffManager {
       const distSq = dx * dx + dz * dz;
       if (distSq < ORB_PICKUP_RADIUS_M * ORB_PICKUP_RADIUS_M) {
         const dy = Math.abs(playerPosition.y - orb.spawnY);
-        if (dy < 2.0) {
-          this.collectOrbAtIndex(i);
+        if (dy < 2.0 && (this.agentSeed === null || !this.canReach || this.canReach(orb.getPosition()))) {
+          this.takeOrb(i, "walk");
           continue;
         }
       }
@@ -334,14 +422,16 @@ export class BuffManager {
 
     this.orbRenderer?.update(simulationDt);
 
-    // Tick active buff timers. Persistent buffs end only through consumeBuff().
+    if (this.agentSeed === null) this.tickActive(simulationDt, 0);
+    this.orbUpdateMs = performance.now() - updateStartedAt;
+  }
+
+  private tickActive(simulationDt: number, epsilon: number): void {
     for (const [type, buff] of this.activeBuffs) {
       if (buff.persistent) continue;
       buff.remainingS -= simulationDt;
-      if (buff.remainingS <= 0) this.endBuff(type);
+      if (buff.remainingS <= epsilon) this.endBuff(type);
     }
-
-    this.orbUpdateMs = performance.now() - updateStartedAt;
   }
 
   /**
@@ -383,14 +473,20 @@ export class BuffManager {
     return hit.hit ? this.droppedOrbs[hit.orbIndex]! : null;
   }
 
-  /** Collect orb by index. Removes from scene, activates buff. */
+  /** Shot collection. Only the proximity check can grant a walk-over reward. */
   collectOrbAtIndex(index: number): BuffType | null {
+    return this.takeOrb(index, "shoot");
+  }
+
+  private takeOrb(index: number, choice: "shoot" | "walk"): BuffType | null {
     if (index < 0 || index >= this.droppedOrbs.length) return null;
     const orb = this.droppedOrbs[index]!;
     const buffType = orb.getBuffType();
     this.orbRenderer?.collect(orb);
     this.droppedOrbs.splice(index, 1);
-    this.activateBuff(buffType, orb);
+    const duration = orb.charged ? this.finishCache(choice)
+      : this.agentSeed !== null && choice === "shoot" && !orb.berserkerBonus ? AGENT_BUFF_SECONDS[buffType] - 1 : undefined;
+    this.activateBuff(buffType, orb, duration);
     return buffType;
   }
 
@@ -412,6 +508,7 @@ export class BuffManager {
   }
 
   clearOrbs(): void {
+    this.cache = null;
     this.droppedOrbs.length = 0;
     this.pendingSpawns.length = 0;
     this.orbRenderer?.clear();
@@ -543,22 +640,32 @@ export class BuffManager {
     return picked;
   }
 
-  private activateBuff(type: BuffType, orb?: BuffOrb): BuffPickupResult | "ignored" {
+  private activateBuff(type: BuffType, orb?: BuffOrb, pickupDurationS?: number): BuffPickupResult | "ignored" {
     const existing = this.activeBuffs.get(type);
+    const managed = this.agentSeed !== null;
+    if (managed) {
+      // Duplicates are spent, never banked. A charged offer buys its stated
+      // window even over regular One Tap, with no leftover time carried in.
+      if (type === "aimbot" || (existing && agentFixedWindow(type) && !orb?.charged)) return "ignored";
+      if (agentDefense(type) && AGENT_DEFENSE.some(t => this.isBuffActive(t))) return "ignored";
+    }
     if (type === "berserker") {
       // Consume a duplicate normally, but never queue a second window or bonus.
       if (existing && this.fixedBerserker) return "ignored";
       this.berserkerKills = 0;
     }
-    const persistent = this.persistentTypes.has(type);
-    const durationS = persistent ? 0 : this.standardDurationS;
+    const persistent = !managed && this.persistentTypes.has(type);
+    const durationS = managed ? pickupDurationS ?? AGENT_BUFF_SECONDS[type] : persistent ? 0 : this.standardDurationS;
     if (existing) {
       // Refresh timer, then re-apply the effect. Refreshing the clock alone is
       // wrong for any buff whose effect can be consumed: an Iron Skin shield
       // that has already been shot off is never restored, so the player pays
       // for a pickup that visibly does nothing. Every activation handler is an
       // idempotent setter, so re-invoking it is safe for the other buffs too.
-      existing.remainingS = Math.max(existing.remainingS, durationS);
+      if (orb?.charged || existing.remainingS <= durationS) {
+        existing.durationS = durationS;
+        existing.remainingS = durationS;
+      }
       this.onBuffActivated?.(type, "refreshed", orb);
       return "refreshed";
     }

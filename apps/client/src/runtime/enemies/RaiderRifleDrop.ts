@@ -6,13 +6,15 @@ const EDGE_RADIUS = .086;
 const SIDE_RADIUS = .036;
 const RECEIVER = new Vector3(-.52, -.05, .008);
 export const SUPPORT_RELEASE_LEAD_S = 7 * STEP;
-// Stock, front sight and magazine in MuzzleSocket space. The receiver
-// extends farther on the ejection side, so its centre plane is 8 mm off-axis.
-const CONTACTS = [
-  new Vector3(-.962, -.03, .008),
-  new Vector3(-.018, -.03, .008),
-  new Vector3(-.45, -.197, .008),
-] as const;
+// Contacts in MuzzleSocket space. The receiver extends farther on the
+// ejection side, so its centre plane is 8 mm off-axis.
+const STOCK = new Vector3(-.962, -.03, .008);
+const SIGHT = new Vector3(-.018, -.03, .008);
+const MAGAZINE = new Vector3(-.45, -.197, .008);
+// The grips end 156 mm below the bore, 675 mm behind the AK muzzle and
+// 679 mm behind the carbine muzzle. Seat the sphere inside that edge.
+const PISTOL_GRIP = new Vector3(-.677, -.156 + SIDE_RADIUS, .008);
+const GRIP_FRACTION = (PISTOL_GRIP.x - STOCK.x) / (SIGHT.x - STOCK.x);
 
 export type RifleBody = {
   hips: Vector3; chest: Vector3; head: Vector3;
@@ -28,13 +30,8 @@ export class RaiderRifleDrop {
   private readonly muzzle;
   private readonly gun;
   private readonly mounts;
-  private readonly points = CONTACTS.map(local => ({
-    local, start: new Vector3(), kick: new Vector3(), p: new Vector3(), prev: new Vector3(), render: new Vector3(),
-  }));
-  private readonly edges = this.points.map((a, i) => {
-    const b = this.points[(i + 1) % 3]!;
-    return { a, b, length: a.local.distanceTo(b.local) };
-  });
+  private readonly points;
+  private readonly edges;
   private readonly pose = new Matrix4();
   private readonly inverse = new Matrix4();
   private readonly gunOffset = new Matrix4();
@@ -47,7 +44,7 @@ export class RaiderRifleDrop {
   private readonly trigger = new Vector3(-.771, -.125, .045);
   private readonly dip = new Quaternion();
   private readonly recoil: number;
-  private readonly grip = new Vector3();
+  private readonly kneeProbe: Vector3 | undefined;
   private readonly probe = new Vector3();
   private readonly axis = new Vector3();
   private readonly delta = new Vector3();
@@ -58,6 +55,17 @@ export class RaiderRifleDrop {
     private readonly ground: Ground, private readonly releaseS: number) {
     this.muzzle = model.getObjectByName("MuzzleSocket");
     this.gun = model.getObjectByName("Raider_Rifle");
+    // Snapshot the interrupted reload before calculating the rigid links.
+    // A replay must use the original contacts even after the rig resets.
+    const empty = this.gun?.userData.magazineOut === true;
+    this.kneeProbe = empty ? undefined : new Vector3();
+    this.points = [STOCK, SIGHT, empty ? PISTOL_GRIP : MAGAZINE].map(local => ({
+      local, start: new Vector3(), kick: new Vector3(), p: new Vector3(), prev: new Vector3(), render: new Vector3(),
+    }));
+    this.edges = this.points.map((a, i) => {
+      const b = this.points[(i + 1) % 3]!;
+      return { a, b, length: a.local.distanceTo(b.local) };
+    });
     // A shoulder falling away from the stock stops supporting the barrel
     // while the wrist is still carrying the grip.
     const bore = this.x.set(1, 0, 0);
@@ -129,14 +137,14 @@ export class RaiderRifleDrop {
       this.frame++;
     }
     // Reconstruct one rigid orientation for both the model and its socket.
-    const [stock, sight, magazine] = this.points;
+    const [stock, sight, lower] = this.points;
     for (const point of this.points) point.render.copy(point.p).lerp(point.prev, frame - sample);
     this.x.subVectors(sight!.render, stock!.render).normalize();
-    this.y.subVectors(stock!.render, magazine!.render);
+    this.y.subVectors(stock!.render, lower!.render);
     this.z.crossVectors(this.x, this.y).normalize();
     this.y.crossVectors(this.z, this.x);
     this.pose.makeBasis(this.x, this.y, this.z);
-    this.pose.setPosition(this.x.copy(CONTACTS[1]).applyMatrix4(this.pose).negate().add(sight!.render));
+    this.pose.setPosition(this.x.copy(SIGHT).applyMatrix4(this.pose).negate().add(sight!.render));
     muzzle.parent!.updateWorldMatrix(true, false);
     this.pose.premultiply(this.inverse.copy(muzzle.parent!.matrixWorld).invert());
     this.pose.decompose(muzzle.position, muzzle.quaternion, muzzle.scale);
@@ -197,13 +205,13 @@ export class RaiderRifleDrop {
   /** Project one anatomical sphere out of the stock-to-sight capsule.
    * Move all contacts together to prevent adding a false angular impulse. */
   private avoid(center: Vector3, radius: number, grip?: Vector3): void {
-    const [stock, sight, magazine] = this.points;
+    const [stock, sight, lower] = this.points;
     const local = this.y.subVectors(center, this.travel);
     this.axis.subVectors(sight!.p, stock!.p);
     const distance = this.delta.subVectors(local, stock!.p).dot(this.axis);
     const t = Math.max(0, Math.min(1, distance / Math.max(.0001, this.axis.lengthSq())));
     this.delta.copy(stock!.p).addScaledVector(this.axis, t).sub(local);
-    this.axis.subVectors(magazine!.p, local);
+    this.axis.subVectors(lower!.p, local);
     if (this.axis.lengthSq() < this.delta.lengthSq()) this.delta.copy(this.axis);
     if (grip) {
       this.axis.subVectors(grip, local);
@@ -240,9 +248,9 @@ export class RaiderRifleDrop {
       this.avoid(this.probe.lerpVectors(shoulder, elbow, .5), .125);
       this.avoid(this.probe.lerpVectors(elbow, hand, .5), .082);
     }
-    // A bent knee can catch the pistol grip below the receiver, in the
-    // gap between the stock and magazine contacts.
-    const grip = this.grip.lerpVectors(this.points[0]!.p, this.points[2]!.p, .6);
+    // Only the loaded rifle needs an extra knee probe between the stock
+    // and magazine. Otherwise the grip is already the third contact.
+    const grip = this.kneeProbe?.lerpVectors(this.points[0]!.p, this.points[2]!.p, .6);
     for (const { hip, knee, foot } of body.legs) {
       this.avoid(this.probe.lerpVectors(hip, knee, .5), .135);
       this.avoid(knee, .13, grip);
@@ -273,7 +281,7 @@ export class RaiderRifleDrop {
     // Move both samples equally so a pinned knee cannot keep adding speed.
     const blocked = MathUtils.clamp(-this.travel.dot(normal), 0, depth);
     for (const point of this.points) {
-      if (deflect) point.prev.addScaledVector(normal, (CONTACTS[1].x - point.local.x) * yaw * 1.3);
+      if (deflect) point.prev.addScaledVector(normal, (SIGHT.x - point.local.x) * yaw * 1.3);
       point.p.addScaledVector(along, blocked);
       point.prev.addScaledVector(along, blocked - slide);
     }
@@ -325,6 +333,15 @@ export class RaiderRifleDrop {
     // Resist the rotation induced by the first tip contact. A point mass
     // on its own would lever the opposite end off the ground repeatedly.
     if (impact) {
+      const [stock, sight, lower] = this.points;
+      if (lower!.local === PISTOL_GRIP) {
+        // The shorter grip can roll through the barrel line as the stock
+        // lands. Pass the stop to the faster descending part of the pair.
+        const receiver = MathUtils.lerp(stock!.p.y - stock!.prev.y, sight!.p.y - sight!.prev.y, GRIP_FRACTION);
+        const difference = receiver - (lower!.p.y - lower!.prev.y);
+        if (difference > 0) lower!.prev.y -= difference;
+        else stock!.prev.y += difference;
+      }
       for (const { p, prev } of this.points) {
         if (p.y > prev.y) prev.y += .8 * (p.y - prev.y);
       }

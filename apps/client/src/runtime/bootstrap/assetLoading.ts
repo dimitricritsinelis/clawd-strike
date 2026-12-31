@@ -11,10 +11,11 @@ import type { RuntimeWarmupAssets } from "../warmup";
 import type { RuntimeFloorQuality, RuntimeUrlParams } from "../utils/UrlParams";
 
 export async function loadRuntimeMaterials({
-  runtimeParams, mobile, warmupAssets, mapAssets,
+  runtimeParams, mobile, warmupAssets, mapAssets, headlessAgent = false,
   qaAssetPlan, qaAssetTracker, effectiveFloorQuality, appendWarning, signal,
 }: {
   runtimeParams: RuntimeUrlParams;
+  headlessAgent?: boolean;
   mobile: boolean;
   warmupAssets: Pick<RuntimeWarmupAssets, "floorMaterials" | "wallMaterials" | "models"> | null;
   mapAssets: RuntimeMapAssets;
@@ -54,7 +55,7 @@ export async function loadRuntimeMaterials({
         })));
         for (const requestId of qaFloorRequestIds) qaAssetTracker.complete(requestId);
       } else if (!floorMaterials) {
-        floorMaterials = await FloorMaterialLibrary.load(FLOOR_MANIFEST_URL);
+        floorMaterials = await FloorMaterialLibrary.load(FLOOR_MANIFEST_URL, { headlessAgent });
         signal?.throwIfAborted();
         await floorMaterials.preloadAllTextures(effectiveFloorQuality, {
           materialIds: new Set(plannedFloorMaterialIds(mapAssets, null)),
@@ -111,7 +112,7 @@ export async function loadRuntimeMaterials({
         })));
         for (const requestId of qaWallRequestIds) qaAssetTracker.complete(requestId);
       } else if (!wallMaterials) {
-        wallMaterials = await WallMaterialLibrary.load(WALL_MANIFEST_URL);
+        wallMaterials = await WallMaterialLibrary.load(WALL_MANIFEST_URL, { headlessAgent });
         signal?.throwIfAborted();
         await wallMaterials.preloadAllTextures(wallQuality, {
           materialIds: new Set(plannedWallMaterialIds(mapAssets, null)),
@@ -156,6 +157,7 @@ export async function loadRuntimeMaterials({
       signal?.throwIfAborted();
       propModels = await PropModelLibrary.load(PROP_MANIFEST_URL, {
         modelIds: new Set(plannedPropModelIds(mapAssets, !mobile)),
+        headlessAgent,
         concurrency: mobile ? 1 : 2,
         ...(signal ? { signal } : {}),
       });
@@ -188,6 +190,7 @@ export async function loadRuntimeMaterials({
       signal?.throwIfAborted();
       facadeModels = await PropModelLibrary.load(FACADE_MANIFEST_URL, {
         modelIds: facadeIds,
+        headlessAgent,
         concurrency: mobile && !qaAssetTracker ? 2 : 4,
         ...(signal ? { signal } : {}),
         ...(qaAssetTracker ? { requestObserver: qaAssetTracker.observer } : {}),

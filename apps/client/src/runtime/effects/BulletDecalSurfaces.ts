@@ -14,7 +14,7 @@ import {
   type Object3D,
   type Texture,
 } from "three";
-import { createBvhTriangleHit, GeometryBvh, type BvhTriangleHit } from "./decalSurfaceBvh";
+import { createBvhTriangleHit, GeometryBvh, type BvhInput, type BvhData, type BvhTriangleHit } from "./decalSurfaceBvh";
 import type { ImpactSurface } from "./ImpactParticle";
 
 /**
@@ -191,10 +191,13 @@ export class BulletDecalSurfaces {
   private readonly supportEntries: SurfaceEntry[] = [];
   private readonly bvhs = new Map<BufferGeometry, GeometryBvh | null>();
   private readonly pendingGeometries: BufferGeometry[] = [];
+  private worker: Worker | null = null;
+  private stopped = false;
+  private readonly inFlight: BufferGeometry[] = [];
   private readonly textureSamples = new Map<Texture, SampledTexture>();
   private sampleCanvas: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null | undefined;
 
-  constructor(roots: readonly Object3D[]) {
+  constructor(roots: readonly Object3D[], private readonly backgroundBuild = false) {
     this.roots = roots;
     for (const root of roots) {
       root.updateMatrixWorld(true);
@@ -210,8 +213,7 @@ export class BulletDecalSurfaces {
       seen.add(entry.geometry);
       this.pendingGeometries.push(entry.geometry);
     }
-    // Biggest geometries first: they are the most likely to be struck and the
-    // most expensive to build on demand.
+    // Both builders consume from the end, grouping small meshes together.
     this.pendingGeometries.sort((a, b) => triangleCountOf(b) - triangleCountOf(a));
   }
 
@@ -269,6 +271,69 @@ export class BulletDecalSurfaces {
     if (impacts.some(impact => impact !== null && impact !== "foliage")) this.entries.push(entry);
   }
 
+  /** Transfer private copies only. The renderer and synchronous shot path
+   * keep using the original attributes while a single batch is in flight. */
+  private prepareBatch(budgetMs: number): boolean {
+    if (this.stopped || typeof Worker === "undefined" || !this.pendingGeometries.length) return false;
+    if (this.inFlight.length) return true;
+    try {
+      if (!this.worker) {
+        const worker = new Worker(new URL("./decalBvh.worker.ts", import.meta.url), { type: "module" });
+        this.worker = worker;
+        worker.onmessage = ({ data }: MessageEvent<Array<BvhData | null>>) => {
+          if (worker !== this.worker) return;
+          if (!Array.isArray(data) || data.length !== this.inFlight.length) return this.stopWorker();
+          for (const [i, result] of data.entries()) {
+            const geometry = this.inFlight[i]!;
+            // The player can hit this mesh before the worker finishes.
+            if (!this.bvhs.has(geometry)) this.bvhs.set(geometry, result && GeometryBvh.fromData(result));
+          }
+          this.pendingGeometries.length -= data.length;
+          this.inFlight.length = 0;
+          if (!this.pendingGeometries.length) this.stopWorker();
+        };
+        worker.onerror = event => { event.preventDefault(); this.stopWorker(); };
+        worker.onmessageerror = () => this.stopWorker();
+      }
+      const start = performance.now();
+      const inputs: Array<BvhInput | null> = [];
+      const transfer: ArrayBuffer[] = [];
+      let triangles = 0;
+      for (let i = this.pendingGeometries.length - 1; i >= 0; i--) {
+        const geometry = this.pendingGeometries[i]!;
+        this.inFlight.push(geometry);
+        const input = this.bvhs.has(geometry) ? null : GeometryBvh.copyInput(geometry);
+        inputs.push(input);
+        if (input) {
+          transfer.push(input.positions.buffer as ArrayBuffer, input.triangleVertices.buffer as ArrayBuffer);
+          triangles += input.triangleVertices.length / 3;
+        }
+        if (triangles >= 65_536 || performance.now() - start >= budgetMs) break;
+      }
+      this.worker.postMessage(inputs, transfer);
+      return true;
+    } catch {
+      // Keep the pending queue intact for the ordinary synchronous builder.
+      this.stopWorker();
+      return false;
+    }
+  }
+
+  private stopWorker(): void {
+    this.stopped = true;
+    if (this.worker) {
+      this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null;
+      this.worker.terminate();
+      this.worker = null;
+    }
+    this.inFlight.length = 0;
+  }
+
+  dispose(): void {
+    this.stopWorker();
+    this.pendingGeometries.length = 0;
+  }
+
   private bvhFor(geometry: BufferGeometry): GeometryBvh | null {
     let bvh = this.bvhs.get(geometry);
     if (bvh === undefined) {
@@ -283,6 +348,7 @@ export class BulletDecalSurfaces {
    * rarely stall a shot. Returns true once every geometry is ready.
    */
   prebuild(budgetMs: number): boolean {
+    if (this.backgroundBuild && this.prepareBatch(budgetMs)) return false;
     const start = performance.now();
     while (this.pendingGeometries.length > 0) {
       const geometry = this.pendingGeometries.pop()!;

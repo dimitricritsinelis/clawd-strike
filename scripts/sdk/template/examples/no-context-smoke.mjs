@@ -41,6 +41,7 @@ function hasRequiredSkillsText(skillsText) {
   const normalized = skillsText.toLowerCase();
   return [
     "[data-testid=\"agent-mode\"]",
+    "#info-btn",
     "[data-testid=\"play\"]",
     "[data-testid=\"agent-name\"]",
     "[data-testid=\"play-again\"]",
@@ -115,8 +116,9 @@ try {
     await applyAction(page, {
       moveX: step % 60 < 30 ? 0.25 : -0.2,
       moveZ: 1,
-      lookYawDelta: step % 2 === 0 ? 1.35 : -0.7,
-      fire: step % 10 === 0,
+      lookYawDelta: 0,
+      lookPitchDelta: 0,
+      fire: false,
     });
     await advance(page, STEP_MS);
   }

@@ -89,6 +89,8 @@ export type ColliderShotHit = {
 };
 
 export type BulletHoleManagerOptions = {
+  /** Only interactive clients with the desktop preparation window use a worker. */
+  backgroundBuild?: boolean;
   onAtlasTexture?: (texture: DataTexture) => void;
   /** Render roots of the static world (blockout, facades, props). */
   getSurfaceRoots?: () => readonly Object3D[];
@@ -389,12 +391,17 @@ export class BulletHoleManager {
   private resolveSurfaces(): BulletDecalSurfaces | null {
     if (!this.options.getSurfaceRoots) return null;
     const roots = this.options.getSurfaceRoots();
-    if (roots.length === 0) return null;
+    if (roots.length === 0) {
+      this.surfaces?.dispose();
+      this.surfaces = null;
+      return null;
+    }
     const current = this.surfaces;
     if (current && current.roots.length === roots.length && current.roots.every((root, i) => root === roots[i])) {
       return current;
     }
-    this.surfaces = new BulletDecalSurfaces([...roots]);
+    current?.dispose();
+    this.surfaces = new BulletDecalSurfaces([...roots], this.options.backgroundBuild);
     return this.surfaces;
   }
 
@@ -576,6 +583,8 @@ export class BulletHoleManager {
   }
 
   dispose(scene: Scene): void {
+    this.surfaces?.dispose();
+    this.surfaces = null;
     this.atlasWorker?.terminate();
     this.atlasWorker = null;
     scene.remove(this.mesh);

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { Euler, Group, MathUtils, Mesh, MeshStandardMaterial, Quaternion, Ray, SkinnedMesh, Texture, Vector3 } from "three";
+import { Euler, Group, MathUtils, Mesh, MeshStandardMaterial, Quaternion, Ray, SkinnedMesh, Texture, Triangle, Vector3, type BufferGeometry } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { WorldColliders } from "../sim/collision/WorldColliders";
 import { SquadRifle } from "./SquadRifle";
 import { SquadUniform } from "./SquadUniform";
 import { RaiderAnimation } from "./RaiderAnimation";
+import { RAIDER_CROUCH_DROP_M } from "./enemyDimensions";
+import { isEnemyHeadHeight } from "../combat/enemyHitZone";
 
 async function loadRig() {
   // Exercise the installed rig and rigid soles. Only texture decoding and
@@ -28,6 +30,47 @@ async function loadRig() {
   const spineBind = root.getObjectByName("Spine")!.getWorldQuaternion(new Quaternion());
   return { root, animation: new RaiderAnimation(scene, animations), joints, spineBind };
 }
+
+test("the assault stance bends the installed knees over planted soles and lifts both boots during a jump", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const point = (name: string) => root.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const muzzle = root.getObjectByName("MuzzleSocket")!;
+  const grips = joints.slice(2).map(({ tip }) => muzzle.worldToLocal(point(tip.name)));
+  const pose = { engaged: true, distance: 8, aimPitch: 0, aimYaw: 0, crouch: 0, jump: 0 };
+  for (const hz of [30, 60, 120]) {
+    root.position.set(0, 0, 0);
+    animation.reset();
+    for (let i = -hz / 2; i <= hz * 1.5; i++) {
+      const s = i / hz;
+      pose.crouch = MathUtils.smoothstep(s, 0, .16) * (1 - MathUtils.smoothstep(s, .65, .84));
+      pose.jump = Math.max(0, (s - 1) * 2);
+      root.position.y = 2.5 * pose.jump * (1 - pose.jump);
+      const drop = RAIDER_CROUCH_DROP_M * pose.crouch;
+      pose.aimPitch = Math.atan2(drop - root.position.y, pose.distance);
+      const airborne = root.position.y > 0;
+      animation.update(root.position, 0, 1 / hz, !airborne, undefined, 8, pose);
+      if (i < 0) continue;
+      assert.ok(!animation.stepped, "no phantom footsteps from a stationary crouch or in midair");
+      const headY = point("Head").y + .095;
+      assert.ok(isEnemyHeadHeight(headY, root.position.y, drop));
+      assert.ok(headY < root.position.y + 1.8 - drop);
+      for (const [index, { tip, hinge, bind }] of joints.entries()) {
+        assert.ok(hinge().angleTo(bind) < .001);
+        if (index >= 2) assert.ok(muzzle.worldToLocal(point(tip.name)).distanceTo(grips[index - 2]!) < .001);
+      }
+      for (const leg of animation["legs"]) {
+        const low = Math.min(...leg.solePoints.map(v => v.clone().applyMatrix4(leg.foot.matrixWorld).y));
+        if (!airborne) assert.ok(Math.abs(low) < .001, "rolling heel kept its toe planted");
+        else if (pose.jump > .44 && pose.jump < .54) assert.ok(low > root.position.y + .06);
+      }
+      if (s > .28 && s < .65) {
+        const ray = new Ray(point(muzzle.name), new Vector3(1, 0, 0).applyQuaternion(muzzle.getWorldQuaternion(new Quaternion())));
+        assert.ok(ray.distanceToPoint(new Vector3(0, 1.5, -8)) < .06);
+      }
+    }
+  }
+});
 
 test("knees and elbows flex on their bind hinges while aiming, carrying and changing direction", async t => {
   const { root, animation, joints } = await loadRig();
@@ -604,9 +647,7 @@ test("the fitted carrier resists a pivot while the scout's slung roll trails and
   }
 });
 
-test("forward gaits roll without slipping, snapping a hinge or hitching across the solved loop", async t => {
-  const { root, animation, joints, spineBind } = await loadRig();
-  t.after(() => animation.dispose());
+function watchSoles(root: Group, joints: Awaited<ReturnType<typeof loadRig>>["joints"]) {
   // Measure the rigid sole independently of the solver's contact flags.
   const boots = joints.slice(0, 2).map(({ tip }) => {
     const points: Vector3[] = [];
@@ -627,6 +668,236 @@ test("forward gaits roll without slipping, snapping a hinge or hitching across t
     return { tip, points, previous: tip.matrixWorld.clone(), planted: false };
   });
   const up = new Vector3(0, 1, 0), local = new Vector3(), current = new Vector3(), last = new Vector3();
+  return (first: boolean, label: string) => {
+    let slip = 0;
+    for (const boot of boots) {
+      const { tip, points } = boot;
+      const toe = local.copy(up).applyQuaternion(tip.quaternion);
+      const ankle = MathUtils.radToDeg(Math.asin(-toe.y));
+      assert.ok(ankle > -45 && ankle < 30, label + " " + tip.name + " ankle bend " + ankle);
+      local.copy(up).applyQuaternion(tip.getWorldQuaternion(new Quaternion()).invert());
+      const pivot = points.reduce((a, b) => a.dot(local) < b.dot(local) ? a : b);
+      current.copy(pivot).applyMatrix4(tip.matrixWorld);
+      assert.ok(current.y > -.0001, label + " buried " + tip.name);
+      const planted = current.y < .0001;
+      if (!first && planted && boot.planted) {
+        last.copy(pivot).applyMatrix4(boot.previous);
+        slip = Math.max(slip, Math.hypot(last.x - current.x, last.z - current.z));
+      }
+      boot.planted = planted;
+      boot.previous.copy(tip.matrixWorld);
+    }
+    return slip;
+  };
+}
+
+test("both glove meshes meet the installed magazine and return to the original fore-end", async t => {
+  const { root, animation } = await loadRig();
+  t.after(() => animation.dispose());
+  const muzzle = root.getObjectByName("MuzzleSocket")!;
+  const gun = root.getObjectByName("Raider_Rifle");
+  assert.ok(gun instanceof Mesh && gun.material instanceof MeshStandardMaterial);
+  const rifle = new SquadRifle(gun, muzzle), kit = new SquadUniform(root, "Hawk");
+  const wrist = () => muzzle.worldToLocal(root.getObjectByName("Hand_L")!.getWorldPosition(new Vector3()));
+  const foreEnd = wrist(), point = new Vector3(), nearest = new Vector3();
+  for (const squad of ["raiders", "british", "brazilian"] as const) {
+    animation.reset();
+    animation.setSquad(squad);
+    kit.setSquad(squad);
+    rifle.setSquad(squad);
+    const pose = { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 };
+    const tick = (i: number) => animation.update(root.position, 0, 1/60, true, undefined, 4,
+      { ...pose, reloadPhase: Math.max(0, i / 120) });
+    for (let i = -30; i <= 60; i++) tick(i);
+    assert.ok(wrist().y < -.45, squad + " missed the draw toward the vest");
+    for (let i = 61; i <= 79; i++) tick(i);
+    root.updateMatrixWorld(true);
+    // The two magazines have different curves. Check actual surface
+    // contact at the base, independently of the authored wrist target.
+    const inverse = muzzle.matrixWorld.clone().invert();
+    const mount = inverse.clone().multiply(gun.matrixWorld);
+    const { index, attributes } = gun.geometry;
+    const vertex = (i: number) => new Vector3().fromBufferAttribute(attributes.position!, index?.getX(i) ?? i).applyMatrix4(mount);
+    const base: Triangle[] = [];
+    for (let i = 0; i < (index?.count ?? attributes.position!.count); i += 3) {
+      const tri = new Triangle(vertex(i), vertex(i+1), vertex(i+2));
+      tri.getMidpoint(point);
+      if (point.y < -.16 && point.x > -.58 && point.x < -.38) base.push(tri);
+    }
+    for (const tier of ["High", "Low"]) {
+      const mesh = root.getObjectByName("Raider_" + tier) as SkinnedMesh;
+      mesh.skeleton.update();
+      const { skinIndex, skinWeight } = mesh.geometry.attributes;
+      const hand = mesh.skeleton.bones.findIndex(b => b.name === "Hand_L");
+      let gap = Infinity;
+      for (let i = 0; i < skinIndex!.count; i++) {
+        if (skinIndex!.getX(i) !== hand || skinWeight!.getX(i) < .75) continue;
+        mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld).applyMatrix4(inverse);
+        if (Math.abs(point.z) > .025) continue;
+        for (const tri of base) gap = Math.min(gap, tri.closestPointToPoint(point, nearest).distanceTo(point));
+      }
+      assert.ok(gap < .005, squad + " " + tier + " glove gap " + gap);
+    }
+    for (let i = 80; i <= 120; i++) tick(i);
+    assert.ok(wrist().distanceTo(foreEnd) < .001);
+  }
+});
+
+test("the palm clears the magazine well before casting out and returns straight from below", async t => {
+  const { root, animation } = await loadRig();
+  t.after(() => animation.dispose());
+  const muzzle = root.getObjectByName("MuzzleSocket")!, hand = root.getObjectByName("Hand_L")!;
+  const anchor = new Vector3(), current = new Vector3(), previous = new Vector3();
+  for (const squad of ["raiders", "british", "brazilian"] as const) {
+    animation.reset();
+    animation.setSquad(squad);
+    root.position.setScalar(0);
+    const base = squad === "british" ? new Vector3(-.512, -.21, 0) : new Vector3(-.45, -.20, 0);
+    for (let i = 0; i <= 130; i++) {
+      root.position.z -= squad === "raiders" ? 0 : .026;
+      animation.update(root.position, 0, .01, true, undefined, 5, {
+        engaged: squad !== "brazilian", distance: 5, aimYaw: .18, aimPitch: -.14, reloadPhase: i / 200,
+      });
+      if (i < 60) continue;
+      // Track a point rigidly attached to the glove, including any
+      // rotation or wrist correction from the moving actor.
+      if (i === 60) hand.worldToLocal(muzzle.localToWorld(anchor.copy(base)));
+      muzzle.worldToLocal(hand.localToWorld(current.copy(anchor))).sub(base);
+      if (i <= 72 || i >= 122) {
+        assert.ok(Math.hypot(current.x, current.z) < .001, squad + " sideways drag on frame " + i);
+      }
+      if (i === 72 || i === 122) assert.ok(current.y < -.05 && current.y > -.06, squad + " clearance");
+      if (i === 76) {
+        assert.ok(current.x > previous.x && current.z < previous.z && current.y < previous.y,
+          squad + " did not release forward, out and down");
+      }
+      if (i === 100) assert.ok(current.z < -.12 && current.y < -.10, squad + " missed the spare");
+      if (i >= 122) assert.ok(current.y > previous.y, squad + " reversed during insertion");
+      if (i === 130) assert.ok(current.length() < .005, squad + " did not seat");
+      previous.copy(current);
+    }
+  }
+});
+
+test("reloading preserves the live trigger grip, stride, planted soles and footfalls", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const watch = watchSoles(root, joints);
+  const muzzle = root.getObjectByName("MuzzleSocket")!;
+  const grip = () => muzzle.worldToLocal(root.getObjectByName("Hand_R")!.getWorldPosition(new Vector3()));
+  const trigger = grip(), last = new Vector3(), active = new Vector3();
+  const hand = root.getObjectByName("Hand_L")!;
+  for (const [squad, hz, seconds, speed] of [
+    ["raiders", 30, 2.8, 0], ["british", 60, 2, 1.1], ["brazilian", 120, 1.6, 3],
+  ] as const) {
+    animation.setSquad(squad);
+    const run = (reload: boolean) => {
+      animation.reset();
+      const contacts: number[] = [];
+      for (let i = -hz; i <= seconds * hz; i++) {
+        root.position.z = -speed * i / hz;
+        const phase = i / (seconds * hz);
+        animation.update(root.position, 0, 1 / hz, true, undefined, 5, {
+          distance: 5, engaged: true, aimPitch: .16, aimYaw: .22, reloadPhase: reload && i >= 0 ? phase : undefined,
+        });
+        if (i < 0) continue;
+        if (animation.stepped) contacts.push(i);
+        assert.ok(watch(i === 0, squad) < .0001, squad + " sliding boot");
+        assert.ok(grip().distanceTo(trigger) < .001, squad + " trigger slipped");
+        hand.getWorldPosition(active);
+        if (i) assert.ok(active.distanceTo(last) * hz < 6, squad + " jumping wrist");
+        last.copy(active);
+      }
+      return { contacts, phase: animation.motion.phase, muzzle: muzzle.getWorldPosition(new Vector3()) };
+    };
+    const reference = run(false), reloaded = run(true);
+    assert.deepEqual(reloaded.contacts, reference.contacts);
+    assert.equal(reloaded.phase, reference.phase);
+    assert.ok(reloaded.muzzle.distanceTo(reference.muzzle) < .001, squad + " lost aim on return");
+  }
+});
+
+test("an interrupted reload hands off to the radio or the fall without a pose reset", async t => {
+  const { root, animation } = await loadRig();
+  t.after(() => animation.dispose());
+  const pos = (name: string) => root.getObjectByName(name)!.getWorldPosition(new Vector3());
+  const muzzle = root.getObjectByName("MuzzleSocket")!, hand = root.getObjectByName("Hand_L")!;
+  const rest = muzzle.worldToLocal(pos(hand.name));
+  const pose = { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0 };
+  for (const end of ["cancel", "radio", "death"]) {
+    animation.reset();
+    for (let i = 0; i <= 60; i++) animation.update(root.position, 0, 1/60, true, undefined, 5,
+      { ...pose, reloadPhase: i / 120 });
+    const previous = pos(hand.name), wrist = hand.quaternion.clone();
+    assert.ok(muzzle.worldToLocal(previous.clone()).distanceTo(rest) > .3);
+    if (end === "death") {
+      animation.die(1, 0, false);
+      assert.ok(previous.distanceTo(pos(hand.name)) < .0001);
+    }
+    for (let i = 1; i <= 30; i++) {
+      if (end === "death") animation.updateFall(i / 60);
+      else animation.update(root.position, 0, 1/60, true, undefined, 5, {
+        ...pose, radioPhase: end === "radio" ? i / 75 : 0,
+      });
+      const next = pos(hand.name);
+      assert.ok(next.distanceTo(previous) < .14 && wrist.angleTo(hand.quaternion) < .25, end + " snap on frame " + i);
+      previous.copy(next);
+      wrist.copy(hand.quaternion);
+    }
+    if (end === "radio") assert.ok(pos(hand.name).distanceTo(pos("Head")) < .31);
+    if (end === "death") {
+      animation.updateFall(1.25);
+      assert.ok(pos(muzzle.name).y < .12);
+    }
+    if (end !== "cancel") animation.reset();
+    assert.ok(muzzle.worldToLocal(pos(hand.name)).distanceTo(rest) < .001);
+  }
+});
+
+test("a curved run loads the outside hip while the head stays level and the soles roll through a stop", async t => {
+  const { root, animation, joints } = await loadRig();
+  t.after(() => animation.dispose());
+  const sample = watchSoles(root, joints);
+  const pose = { engaged: true, distance: 6, aimPitch: 0, aimYaw: 0 };
+  const up = new Vector3(0, 1, 0), rotation = new Quaternion();
+  const turns = ["Spine", "Head", "Pelvis"].map(name => {
+    const node = root.getObjectByName(name)!;
+    const bind = node.getWorldQuaternion(new Quaternion()).invert();
+    return (yaw: number) => {
+      node.getWorldQuaternion(rotation).multiply(bind);
+      const v = new Vector3(0, 1, 0).applyQuaternion(rotation).applyAxisAngle(up, -yaw);
+      return Math.atan2(v.x, v.y);
+    };
+  });
+  const [spine, head, pelvis] = turns;
+  for (const hz of [30, 60, 120]) for (const side of [-1, 0, 1]) {
+    animation.reset();
+    root.position.setScalar(0);
+    let waist = 0, gaze = 0, hips = 0;
+    for (let i = 0; i < hz * 3; i++) {
+      const time = i / hz, yaw = side * time * 1.72;
+      const speed = side ? 3 : Math.max(0, Math.min(3.75, (time - .25) * 10, (2 - time) * 14));
+      root.rotation.y = Math.PI / 2 + yaw;
+      root.position.x -= speed * Math.sin(yaw) / hz;
+      root.position.z -= speed * Math.cos(yaw) / hz;
+      animation.update(root.position, yaw, 1 / hz, true, undefined, 5, pose);
+      const label = `${hz} Hz, side ${side}, frame ${i}`;
+      assert.ok(sample(i === 0, label) < .0001, label + " slipping sole");
+      if (i < hz || !side) continue;
+      waist -= side * spine!(yaw) / (2 * hz);
+      gaze -= side * head!(yaw) / (2 * hz);
+      hips += side * pelvis!(yaw) / (2 * hz);
+    }
+    if (!side) continue;
+    assert.ok(waist > .07 && waist < .13 && hips > .008, "outside hip must counter the bank");
+    assert.ok(Math.abs(gaze) < waist * .45, "head follows too much of the bank");
+  }
+});
+
+test("forward gaits roll without slipping, snapping a hinge or hitching across the solved loop", async t => {
+  const { root, animation, joints, spineBind } = await loadRig();
+  t.after(() => animation.dispose());
+  const sample = watchSoles(root, joints);
   const pose = { engaged: false, distance: 6, aimPitch: 0, aimYaw: 0 };
   const bones = joints.flatMap(({ tip, joint }) => [joint.parent!, joint, tip]);
   const spine = root.getObjectByName("Spine")!, head = root.getObjectByName("Head")!;
@@ -655,23 +926,7 @@ test("forward gaits roll without slipping, snapping a hinge or hitching across t
           lean -= angle.setFromQuaternion(delta, "YXZ").x;
           headTravel = Math.max(headTravel, gaze.angleTo(head.getWorldQuaternion(new Quaternion())));
         }
-        for (const boot of boots) {
-          const { tip, points } = boot;
-          const toe = local.copy(up).applyQuaternion(tip.quaternion);
-          const ankle = MathUtils.radToDeg(Math.asin(-toe.y));
-          assert.ok(ankle > -45 && ankle < 30, label + " " + tip.name + " ankle bend " + ankle);
-          local.copy(up).applyQuaternion(tip.getWorldQuaternion(new Quaternion()).invert());
-          const pivot = points.reduce((a, b) => a.dot(local) < b.dot(local) ? a : b);
-          current.copy(pivot).applyMatrix4(tip.matrixWorld);
-          assert.ok(current.y > -.0001, label + " buried " + tip.name);
-          const planted = current.y < .0001;
-          if (frame && planted && boot.planted) {
-            last.copy(pivot).applyMatrix4(boot.previous);
-            slip = Math.max(slip, Math.hypot(last.x - current.x, last.z - current.z));
-          }
-          boot.planted = planted;
-          boot.previous.copy(tip.matrixWorld);
-        }
+        slip = Math.max(slip, sample(frame === 0, label));
         for (const [i, bone] of bones.entries()) {
           if (frame) peak = Math.max(peak, previous[i]!.angleTo(bone.quaternion) / dt);
           else start[i]!.copy(bone.quaternion);
@@ -689,7 +944,7 @@ test("forward gaits roll without slipping, snapping a hinge or hitching across t
   }
 });
 
-test("carry, radio and firing keep elbow, knee and wrist angles within the fitted limits", async t => {
+test("carry, radio, firing and reload keep elbow, knee and wrist angles within the fitted limits", async t => {
   const { root, animation, joints } = await loadRig();
   t.after(() => animation.dispose());
   const axis = new Vector3(), delta = new Quaternion();
@@ -697,14 +952,15 @@ test("carry, radio and firing keep elbow, knee and wrist angles within the fitte
     animation.setSquad(squad);
     animation.reset();
     root.position.setScalar(0);
-    for (let i = 0; i <= 600; i++) {
+    for (let i = 0; i <= 792; i++) {
       const elapsed = i / 120;
       const engaged = elapsed >= 2.5;
       const radioPhase = MathUtils.clamp((elapsed - 2.5) / 1.25, 0, 1);
-      if (elapsed > 4 && i % 12 === 0) animation.shoot();
+      if (elapsed > 4 && elapsed <= 5 && i % 12 === 0) animation.shoot();
       root.position.z -= (elapsed < 1 ? 1.1 : elapsed < 2.5 ? 3.75 : 0) / 120;
       animation.update(root.position, 0, 1 / 120, true, undefined, 5, {
         engaged, radioPhase, distance: 5, aimPitch: .29 * Math.sin(elapsed * 4), aimYaw: .48 * Math.cos(elapsed * 3),
+        reloadPhase: elapsed > 5 ? (elapsed - 5) / 1.6 : undefined,
       });
       for (const { tip, joint, rest } of joints) {
         const leg = tip.name.startsWith("Foot");
@@ -727,12 +983,17 @@ test("aiming through a lateral reversal and backing out of a stop do not pop the
   const previous = joints.map(({ joint }) => joint.quaternion.clone());
   // These trajectories put a single near-stationary sample in a sidestep
   // and release an extended knee on the mixed walk and run contact.
-  for (const hz of [30, 60, 120]) for (const move of ["strafe", "retreat", "investigate"]) {
+  for (const hz of [30, 60, 120]) for (const move of ["strafe", "retreat", "investigate", "cut"]) {
     animation.reset("Dune");
     root.position.setScalar(0);
     for (let i = 0; i <= hz * 3; i++) {
       const s = i / hz;
-      if (move === "strafe") root.position.x += 2.25 * Math.sin(2.4 * s) / hz;
+      if (move === "cut") {
+        // A changing diagonal drives the outside knee close to full
+        // extension without slowing the root to a stop.
+        root.position.x += 1.9 * Math.sin(3.2 * s) / hz;
+        root.position.z -= 3.75 * Math.cos(3.2 * s) / hz;
+      } else if (move === "strafe") root.position.x += 2.25 * Math.sin(2.4 * s) / hz;
       else {
         const speed = move === "investigate" ? 2.6 : s < 1.75
           ? MathUtils.clamp((1.3 - s) * 14, 0, 3.75)
@@ -747,5 +1008,73 @@ test("aiming through a lateral reversal and backing out of a stop do not pop the
         previous[j]!.copy(joint.quaternion);
       }
     }
+  }
+});
+
+test("two actual magazines clear the well, follow the glove and fall independently of a moving rifle", async t => {
+  const { root, animation } = await loadRig();
+  const hand = root.getObjectByName("Hand_L")!, muzzle = root.getObjectByName("MuzzleSocket")!;
+  const gun = root.getObjectByName("Raider_Rifle");
+  assert.ok(gun instanceof Mesh && gun.material instanceof MeshStandardMaterial);
+  const rifle = new SquadRifle(gun, muzzle);
+  t.after(() => { animation.dispose(); rifle.dispose(); });
+  for (const [squad, hz, seconds, speed] of [
+    ["raiders", 30, 1.6, 0], ["british", 60, 2, 1.75], ["brazilian", 120, 2.8, 3],
+  ] as const) {
+    animation.reset();
+    animation.setSquad(squad);
+    rifle.setSquad(squad);
+    const source: BufferGeometry = gun.geometry;
+    const count = (squad === "british" ? 136 : 306) * 3;
+    const grip: Vector3[] = [];
+    const world = new Vector3(), previous = new Vector3();
+    let air = 0, both = 0, withdrawing = 0, inserting = 0;
+    for (let i = -hz / 2; i <= seconds * hz; i++) {
+      const phase = Math.max(0, i / (seconds * hz));
+      root.position.z = -speed * i / hz;
+      animation.update(root.position, 0, 1/hz, true, undefined, phase < .47 ? 3 : 18, {
+        engaged: true, distance: 5, aimYaw: .15, aimPitch: .1, reloadPhase: phase,
+      });
+      rifle.reload(phase, animation.magazineDraw, 1/hz, root.position);
+      if (phase <= .31 || phase >= .95) {
+        assert.equal(gun.geometry, source);
+        continue;
+      }
+      assert.equal(gun.userData.magazineOut, phase < .65, squad + " well state on frame " + i);
+      if (phase >= .65) continue;
+      const { index, attributes, drawRange }: BufferGeometry = gun.geometry;
+      const end = index!.count - count;
+      const held = phase < .38 || (phase >= .51 && phase <= .61);
+      const vertex = (j: number, v: Vector3) => v.fromBufferAttribute(attributes.position!, index!.getX(j)).applyMatrix4(gun.matrixWorld);
+      if (held) {
+        const inverse = hand.matrixWorld.clone().invert();
+        for (let j = 0; j < count; j += 9) {
+          const v = vertex((phase < .38 ? 0 : end) + j, world).applyMatrix4(inverse);
+          if (!grip[j]) grip[j] = v.clone();
+          assert.ok(grip[j]!.distanceTo(v) < .0002, squad + " magazine slipped in the glove");
+        }
+        if (phase < .38) withdrawing++;
+        else inserting++;
+      }
+      if (phase >= .47 && phase <= .53) {
+        assert.equal(drawRange.start, 0);
+        assert.equal(drawRange.count, index!.count);
+        const local = muzzle.matrixWorld.clone().invert();
+        for (let j = count; j < end; j++) {
+          const p = vertex(j, world).applyMatrix4(local);
+          assert.ok(p.y > -.115 || p.x < -.60 || p.x > -.36, "magazine still welded to receiver");
+        }
+        assert.ok(vertex(0, previous).distanceTo(vertex(end, world)) > .14, "identical magazine poses");
+        both++;
+      }
+      if (phase >= .395 && phase <= .465) {
+        vertex(0, world);
+        if (air) assert.ok(world.y < previous.y, squad + " spent magazine moved back up in free flight");
+        previous.copy(world);
+        air++;
+      }
+    }
+    assert.ok(withdrawing >= 2 && inserting >= 3 && both >= 2 && air >= 3, squad + " missed swap");
+    assert.ok(!gun.userData.magazineOut);
   }
 });

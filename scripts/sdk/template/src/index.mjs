@@ -219,6 +219,7 @@ export async function gotoAgentRuntimeViaUi(page, options = {}) {
   const { baseUrl = PUBLIC_AGENT_CANONICAL_HOST, agentName = DEFAULT_AGENT_NAME } = options;
   await page.goto(new URL("/", baseUrl).toString(), { waitUntil: "domcontentloaded" });
   await page.locator(PUBLIC_AGENT_STABLE_SELECTORS.agentMode).click();
+  await page.locator(PUBLIC_AGENT_STABLE_SELECTORS.info).click();
   await page.locator(PUBLIC_AGENT_STABLE_SELECTORS.play).click();
   const agentNameInput = page.locator(PUBLIC_AGENT_STABLE_SELECTORS.agentName);
   await agentNameInput.fill(trimAgentName(agentName));

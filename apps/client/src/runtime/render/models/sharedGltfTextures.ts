@@ -9,6 +9,7 @@ import {
 } from "three";
 import { FACADE_TEXTURE_NAME, FACADE_TEXTURES, MOBILE_FACADE_TEXTURES } from "../../assetManifests";
 import { isMobileDevice } from "../../input/MobileDetect";
+import { modelImages } from "../../sceneAssets";
 
 // glTF images referenced by URL. Installed facade GLBs point every finish at a
 // content-addressed file under facades/textures/, so one image is shared by
@@ -53,6 +54,14 @@ function loadSource(requestedUrl: string): Promise<Source<unknown>> {
   return pending;
 }
 
+/** Only the current loader slots may start decodes. The parser still owns
+ * errors and image selection, including the original image retry. */
+export function preloadModelImages(model: string): void {
+  const packed = sceneAssetUrl(model);
+  if (packed === model || typeof DecompressionStream === "undefined") return;
+  for (const url of modelImages[packed] ?? []) void loadSource(url).catch(() => {});
+}
+
 // Facade normal upgrades and GLTFLoader share the same unflipped image. Three
 // keys GPU uploads by Source and sampler, so don't dirty the shared Source.
 export async function loadGltfTexture(url: string): Promise<Texture> {
@@ -65,7 +74,7 @@ export async function loadGltfTexture(url: string): Promise<Texture> {
 
 class SharedImageTextureLoader {
   readonly isImageBitmapLoader = false;
-  constructor(private readonly signal: AbortSignal) {}
+  constructor(private readonly signal: AbortSignal, private readonly headlessAgent: boolean) {}
 
   load(
     url: string,
@@ -73,6 +82,12 @@ class SharedImageTextureLoader {
     _onProgress?: unknown,
     onError?: (error: unknown) => void,
   ): void {
+    // Keep Three's material, alpha, UV and sampler parsing. Only the external
+    // pixels are omitted, and this Texture never enters the shared image cache.
+    if (this.headlessAgent) {
+      onLoad(new Texture());
+      return;
+    }
     loadGltfTexture(url).then(onLoad, (error) => {
       // GLTFLoader logs every rejected image, including navigation aborts.
       // Only the discarded parser may finish empty so its resources can be
@@ -88,11 +103,11 @@ class SharedImageTextureLoader {
  * cache and reports every item to the default manager, which the boot gate
  * watches.
  */
-export function createSharedTextureLoadingManager(): LoadingManager {
+export function createSharedTextureLoadingManager(headlessAgent = false): LoadingManager {
   const manager = new LoadingManager();
   manager.itemStart = (url) => DefaultLoadingManager.itemStart(url);
   manager.itemEnd = (url) => DefaultLoadingManager.itemEnd(url);
   manager.itemError = (url) => DefaultLoadingManager.itemError(url);
-  manager.addHandler(IMAGE_URI, new SharedImageTextureLoader(manager.abortController.signal) as unknown as TextureLoader);
+  manager.addHandler(IMAGE_URI, new SharedImageTextureLoader(manager.abortController.signal, headlessAgent) as unknown as TextureLoader);
   return manager;
 }

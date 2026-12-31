@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { GAMEPLAY_PROFILE_IDENTITIES } from "../apps/shared/gameplayProfile.js";
+import { issueHumanTicket } from "./highScoreEvidence.js";
 import { handleSharedChampionRequest } from "./highScoreApi.js";
 import { handleSharedChampionRunFinishRequest } from "./highScoreRunApi.js";
 import {
@@ -87,6 +89,7 @@ test("a cross-origin run-finish rejection writes no audit row", async () => {
 
   assert.equal(response.status, 403);
   assert.deepEqual(recording.auditEvents, [], "pre-auth rejections must not write to the database");
+  assert.equal(recording.championReads, 0);
 });
 
 test("a wrong-content-type run-finish rejection writes no audit row", async () => {
@@ -184,15 +187,17 @@ test("run-finish honours the shared database rate limiter", async () => {
   const response = await handleSharedChampionRunFinishRequest(
     runFinishRequest(
       { "content-type": "application/json", origin: "https://example.test" },
-      { runToken: "abc", summary: validSummary() },
+      { runToken: issueHumanTicket(), summary: validSummary(), ...GAMEPLAY_PROFILE_IDENTITIES["desktop-human"] },
     ),
     recording.store,
   );
 
   assert.equal(response.status, 429);
+  assert.equal(response.headers.get("retry-after"), "60");
   assert.equal(seenKeys.length, 1);
   assert.match(seenKeys[0]!, /^run-finish:/);
   assert.equal(recording.auditEvents.length, 0);
+  assert.equal(recording.championReads, 0);
 });
 
 // Direct champion writes are retired. The POST branch only refuses, so it must

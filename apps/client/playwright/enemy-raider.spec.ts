@@ -709,3 +709,70 @@ test("live raiders maintain body separation while hunting the player", async ({ 
   expect(samples.closePairs).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });
+
+test("the live magazine exchange keeps one rifle draw and a fatal hit leaves the well empty", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.route("**/magazine-check", route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+  await page.goto("/magazine-check");
+  const result = await page.evaluate(async () => {
+    const visualUrl = "/src/runtime/enemies/EnemyVisual.ts";
+    const threeUrl = "/node_modules/.vite/deps/three.js";
+    const loaderUrl = "/node_modules/three/examples/jsm/loaders/GLTFLoader.js";
+    const { EnemyVisual, preloadEnemyVisualAssets } = await import(visualUrl);
+    const { Scene, PerspectiveCamera, WebGLRenderer, Vector3 } = await import(threeUrl);
+    const { GLTFLoader } = await import(loaderUrl);
+    const scene = new Scene(), renderer = new WebGLRenderer(), camera = new PerspectiveCamera(45, 1, .05, 20);
+    camera.position.set(-2, 1.3, -1.6);
+    camera.lookAt(0, 1.2, -.4);
+    renderer.setSize(280, 280);
+    await preloadEnemyVisualAssets();
+    const actor = new EnemyVisual("Hawk", scene, new GLTFLoader());
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const rifle = scene.getObjectByName("Raider_Rifle");
+    const reports = [];
+    for (const squad of ["raiders", "british", "brazilian"]) {
+      actor.reset();
+      actor.setSquad(squad);
+      const original = rifle.geometry;
+      const read = () => {
+        renderer.render(scene, camera);
+        return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
+          textures: renderer.info.memory.textures, programs: renderer.info.programs.length };
+      };
+      const tick = (i: number) => actor.update(0, 0, 0, 0, true, 1/60, true, undefined, 3,
+        { engaged: true, distance: 5, aimYaw: 0, aimPitch: 0, reloadPhase: i / 120 });
+      for (let i = 0; i <= 34; i++) tick(i);
+      const idle = read();
+      for (let i = 35; i <= 60; i++) tick(i);
+      const open = read(), empty = rifle.userData.magazineOut;
+      const { geometry } = rifle;
+      const vertex = () => new Vector3().fromBufferAttribute(geometry.attributes.position, geometry.index.getX(0))
+        .applyMatrix4(rifle.matrixWorld);
+      const spent = vertex();
+      actor.startDeathFade();
+      actor.updateDeathFade(.05);
+      read();
+      const dropping = vertex().y < spent.y;
+      actor.updateDeathFade(.9);
+      read();
+      const settled = geometry.drawRange.count;
+      const retained = rifle.geometry === geometry && rifle.userData.magazineOut;
+      actor.reset();
+      reports.push({ squad, idle, open, empty, dropping, retained, settled, restored: rifle.geometry === original });
+    }
+    actor.dispose(scene);
+    renderer.dispose();
+    return reports;
+  });
+  for (const row of result) {
+    expect(row.open.calls).toBe(row.idle.calls);
+    expect(row.open.triangles - row.idle.triangles).toBe(row.squad === "british" ? 136 : -2);
+    expect(row.open.textures).toBe(row.idle.textures);
+    expect(row.open.programs).toBe(row.idle.programs);
+    expect(row.empty && row.dropping && row.retained && row.restored).toBe(true);
+    expect(row.settled / 3).toBe(row.squad === "british" ? 2556 : 3186);
+  }
+  expect(errors).toEqual([]);
+});

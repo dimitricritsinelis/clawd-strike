@@ -9,6 +9,7 @@ import {
 } from "../../../shared/highScore";
 
 import type { BuffType, BuffUsageSummary } from "../../../shared/buffUsage.js";
+import { CHECKPOINT_KILLS, MAX_RUN_SPLITS, SPLIT_INTERVAL_MS, type HumanRunSplit } from "../../../shared/humanRunEvidence.js";
 import { RunBuffUsage } from "./runBuffUsage.js";
 
 type SharedChampionCompetitiveTelemetry = Readonly<{
@@ -26,6 +27,7 @@ export type SharedChampionRunCompletion<TSession> = Readonly<{
   activeTimeS: number;
   telemetry: SharedChampionCompetitiveTelemetry;
   buffUsage: BuffUsageSummary;
+  splits?: HumanRunSplit[];
   sessionPromise: Promise<TSession | null>;
 }>;
 
@@ -52,6 +54,7 @@ export function createSharedChampionRunSummary<TSession>(
     kills: telemetry.kills,
     extraKills: telemetry.extraKills,
     ...(completion ? { buffUsage: completion.buffUsage } : {}),
+    ...(completion?.splits ? { splits: completion.splits } : {}),
     headshots: telemetry.headshots,
     headshotsPerWave,
     shotsFired: telemetry.shotsFired,
@@ -64,7 +67,14 @@ export function createSharedChampionRunSummary<TSession>(
   };
 }
 
+type SendCheckpoint<T> = (session: T, split: HumanRunSplit) => void;
+
 type RunEpisode<TSession> = {
+  evidence?: {
+    send?: SendCheckpoint<TSession>;
+    splits: HumanRunSplit[];
+    intervalMs: number;
+  };
   generation: number;
   activeTimeS: number;
   sessionReady: boolean;
@@ -97,11 +107,15 @@ export class SharedChampionRunLifecycle<TSession> {
   begin(
     startSession: () => Promise<TSession | null>,
     activeBuffs?: () => readonly { type: BuffType }[],
+    checkpoint?: SendCheckpoint<TSession>,
   ): number {
     this.cancelCurrent();
 
     const episode: RunEpisode<TSession> = {
       generation: ++this.nextGeneration,
+      ...(checkpoint && this.identity.profileId !== "desktop-agent" ? {
+        evidence: { send: checkpoint, splits: [], intervalMs: SPLIT_INTERVAL_MS },
+      } : {}),
       activeTimeS: 0,
       sessionReady: false,
       activeFrame: false,
@@ -160,7 +174,37 @@ export class SharedChampionRunLifecycle<TSession> {
   }
 
   endActiveFrame(): void {
-    if (this.current) this.current.activeFrame = false;
+    const episode = this.current;
+    if (!episode?.activeFrame) return;
+    episode.activeFrame = false;
+    const evidence = episode.evidence;
+    if (!evidence) return;
+    const ms = Math.round(episode.activeTimeS * 1000);
+    const due = ms >= (evidence.splits.length + 1) * evidence.intervalMs;
+    const crossed = evidence.send && episode.telemetry.kills >= CHECKPOINT_KILLS;
+    if (!due && !crossed) return;
+    const split = this.split(episode);
+    if (evidence.send && crossed) {
+      const send = evidence.send;
+      delete evidence.send;
+      // The client owns the response promise. Never await it on a gameplay frame.
+      void episode.sessionPromise.then(session => {
+        if (session && !episode.canceled) send(session, split);
+      }).catch(() => {});
+    }
+    if (due) {
+      evidence.splits.push(split);
+      // Preserve evenly-spaced evidence for multi-hour runs with bounded storage.
+      if (evidence.splits.length === MAX_RUN_SPLITS) {
+        evidence.splits = evidence.splits.filter((_, i) => i % 2 === 1);
+        evidence.intervalMs *= 2;
+      }
+    }
+  }
+
+  private split(episode: RunEpisode<TSession>): HumanRunSplit {
+    const t = episode.telemetry;
+    return [Math.round(episode.activeTimeS * 1000), t.kills, t.headshots, t.shotsFired, t.shotsHit, t.extraKills];
   }
 
   // Walk-over pickups and expiry resolve just after endActiveFrame at the same timestamp.
@@ -208,7 +252,14 @@ export class SharedChampionRunLifecycle<TSession> {
     if (!episode || episode.completed || episode.canceled) {
       return null;
     }
+    this.endActiveFrame();
     episode.completed = true;
+    const splits = episode.evidence?.splits;
+    if (splits) {
+      const last = this.split(episode);
+      if (splits.at(-1)?.[0] === last[0]) splits.pop();
+      splits.push(last);
+    }
     episode.activeFrame = false;
     this.current = null;
     return Object.freeze({
@@ -216,6 +267,7 @@ export class SharedChampionRunLifecycle<TSession> {
       generation: episode.generation,
       activeTimeS: episode.activeTimeS,
       buffUsage: episode.buffs.finish(episode.activeTimeS),
+      ...(splits && { splits }),
       telemetry: Object.freeze({
         kills: episode.telemetry.kills,
         extraKills: episode.telemetry.extraKills,
@@ -236,6 +288,13 @@ export class SharedChampionRunLifecycle<TSession> {
 
   getCurrentGeneration(): number | null {
     return this.current?.generation ?? null;
+  }
+
+  async whenCurrentSessionReady(): Promise<boolean> {
+    const episode = this.current;
+    if (!episode) return false;
+    await episode.sessionPromise;
+    return this.current === episode && episode.sessionReady;
   }
 
   getIsCurrentSessionReady(): boolean {

@@ -1,7 +1,8 @@
 // Run from a clean checkout with authenticated gh and cf CLIs. Check the
 // candidate before promotion so a bad build never takes traffic.
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 const origin = "https://play.clawdstrike.workers.dev";
@@ -27,20 +28,25 @@ function liveVersion() {
 }
 
 async function checkRevision(base) {
-  for (const path of ["/", "/api/high-score", "/api/agent", "/agent.mjs"]) {
+  for (const path of ["/", "/api/high-score", "/api/agent/course", "/api/agent", "/agent.mjs"]) {
     // Newly issued routes can briefly return stale headers or lack DNS.
-    const deadline = Date.now() + 90_000;
+    const deadline = Date.now() + 130_000;
     for (;;) {
       const response = await fetch(base + path, { redirect: "error", signal: AbortSignal.timeout(10000) })
         .catch(() => null);
       if (response?.ok && response.headers.get("x-clawd-revision") === sha) {
-        if (path === "/api/agent") {
+        if (path === "/api/agent/course") {
+          const course = await response.json();
+          if (response.headers.has("set-cookie") || !Number.isSafeInteger(course.seed)
+            || course.seed < 1 || course.seed > 0xffffffff || !/^\d{4}-\d{2}-\d{2}$/.test(course.day)) {
+            throw new Error("Invalid anonymous training course");
+          }
+        } else if (path === "/api/agent") {
           const board = await response.json();
           if (!Array.isArray(board.top) || !/^\d{4}-\d{2}-\d{2}$/.test(board.day)) throw new Error("Invalid agent board");
         } else if (path === "/api/high-score") {
           if (!Object.hasOwn(await response.json(), "champion")) throw new Error("Invalid leaderboard");
         } else if (path === "/agent.mjs") {
-          const { readFile } = await import("node:fs/promises");
           const expected = await readFile("apps/client/public/agent.mjs", "utf8");
           if (await response.text() !== expected) throw new Error("Ranked launcher mismatch");
         } else await response.body?.cancel();
@@ -49,6 +55,21 @@ async function checkRevision(base) {
       await response?.body?.cancel();
       if (Date.now() >= deadline) throw new Error("Revision check failed for " + base + path);
       await delay(3000);
+    }
+  }
+  if (!demoR2) return;
+  // Verify both R2 objects before promotion without downloading two whole movies.
+  for (const file of ["agent-demo.1440.mp4", "agent-demo.1440.av1.mp4"]) {
+    const data = await readFile("apps/client/public/" + file);
+    const etag = '"' + createHash("sha256").update(data).digest("hex") + '.mp4"';
+    const clip = await fetch(base + "/" + file, {
+      headers: { range: "bytes=0-31" }, redirect: "error", signal: AbortSignal.timeout(10000),
+    });
+    if (clip.status !== 206 || clip.headers.get("x-clawd-revision") !== sha ||
+        clip.headers.get("content-range") !== "bytes 0-31/" + data.length ||
+        clip.headers.get("etag") !== etag || clip.headers.get("content-type") !== "video/mp4" ||
+        !Buffer.from(await clip.arrayBuffer()).equals(data.subarray(0, 32))) {
+      throw new Error("Check the private R2 upload for " + file);
     }
   }
 }
@@ -60,6 +81,11 @@ if (ci !== "success") throw new Error("Wait for successful main CI before releas
 const previous = liveVersion();
 // Follow the current Worker's binding. Never switch databases based on a label alone.
 const active = JSON.parse(output("cf", "workers", "versions", "get", previous, "--worker", "play"));
+const media = active.bindings.find(binding => binding.name === "DEMO_MEDIA");
+if (media && (media.type !== "r2_bucket" || media.bucket_name !== "clawd-strike-media")) {
+  throw new Error("Check the current DEMO_MEDIA binding before releasing");
+}
+const demoR2 = !!media || process.env.DEMO_R2 === "1";
 const scores = active.bindings.find(binding => binding.type === "hyperdrive" && binding.name === "SCORES");
 if (!scores?.id) throw new Error("Missing production SCORES binding");
 const database = JSON.parse(output("cf", "hyperdrive", "get", scores.id));
@@ -69,7 +95,7 @@ if (database.name !== "clawd-strike-production" || database.caching?.disabled !=
 }
 console.log("Current version", previous, "candidate tag", tag);
 execFileSync("pnpm", ["cloudflare:build"], {
-  stdio: "inherit", env: { ...process.env, HYPERDRIVE_ID: scores.id },
+  stdio: "inherit", env: { ...process.env, HYPERDRIVE_ID: scores.id, DEMO_R2: demoR2 ? "1" : "0" },
 });
 const upload = ["workers", "versions", "create", "--prebuilt", "--tag", tag];
 execFileSync("cf", [...upload, "--dry-run"], { stdio: "inherit" });

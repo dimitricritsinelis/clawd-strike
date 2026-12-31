@@ -1,6 +1,7 @@
 import type { LoadingScreenInitialNameEntry, LoadingScreenMode, RuntimeLaunchSelection } from "./types";
 import { prepareNameplate } from "./assets";
 import { createAgentPrompt } from "./agentPrompt";
+import { createDemoVideo } from "./demoVideo";
 import { isMobileDevice } from "../runtime/input/MobileDetect";
 import {
   clampPlayerNameInput,
@@ -9,6 +10,7 @@ import {
 } from "../../../shared/playerName";
 
 type LoadingScreenUICallbacks = {
+  onPauseAudio: () => void;
   onWarmupAudio: () => void;
   onMuteToggle: () => void;
   onPreviewMode: (mode: LoadingScreenMode, ranked?: boolean) => void;
@@ -166,7 +168,12 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   const singlePlayerBtn = getRequiredEl<HTMLButtonElement>("#single-player-btn");
   const multiPlayerBtn = getRequiredEl<HTMLButtonElement>("#multi-player-btn");
   const infoBtn = getRequiredEl<HTMLButtonElement>("#info-btn");
-  const starter = getRequiredEl<HTMLButtonElement>("#watch-starter");
+  const watchDemo = getRequiredEl<HTMLButtonElement>("#watch-starter");
+  const demo = getRequiredEl<HTMLDialogElement>("#agent-demo");
+  const video = getRequiredEl<HTMLVideoElement>("#agent-demo video");
+  const demoStatus = getRequiredEl<HTMLElement>("#agent-demo [role=status]");
+  const demoVideo = createDemoVideo();
+  const train = getRequiredEl<HTMLButtonElement>("#start-live-training");
   const copyAgentPromptBtn = getRequiredEl<HTMLButtonElement>("#copy-agent-prompt");
   const agentHelp = getRequiredEl<HTMLElement>("#agent-help");
   const defaultAgentHelp = agentHelp.textContent;
@@ -285,6 +292,8 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     }
     nameEntrySurfacePromise = prepareNameplate().then((image) => {
       nameplate = image;
+      // Reuse the decoded nameplate as enamel grain on both menus.
+      if (image) start.style.setProperty("--lobby-grain", `url("${image.src}")`);
       const ready = image !== null;
       start.dataset.nameEntryReady = ready ? "true" : "false";
       if (!ready) {
@@ -308,7 +317,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   }
 
   function onWarmupAudio() {
-    if (disposed) return;
+    if (disposed || demo.open) return;
     callbacks.onWarmupAudio();
   }
 
@@ -326,7 +335,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     if (!allowNativeSelection(event.target)) {
       clearDocumentSelection();
     }
-    callbacks.onWarmupAudio();
+    onWarmupAudio();
   }
 
   function onStartSelectStart(event: Event) {
@@ -368,8 +377,6 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
     // Display the exact decoded element, including with the browser cache disabled.
     if (nameplate && !nameplate.isConnected) {
       nameEntry.prepend(nameplate);
-      // Use the decoded nameplate for the enamel grain, including the PNG fallback.
-      start.style.setProperty("--lobby-grain", `url("${nameplate.src}")`);
     }
     pendingMode = mode;
     callbacks.onPreviewMode(mode);
@@ -447,7 +454,6 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   function onBack() {
     if (pendingMode === "agent") {
       onSelectAgent();
-      enterAgentModeBtn.focus();
     } else {
       const cameFromAgent = start.dataset.agentSubmenu === "true";
       resetToPrimaryButtons();
@@ -486,6 +492,7 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       return;
     }
     callbacks.onPreviewMode("agent", true);
+    demoVideo.prepare();
     agentHelp.textContent = defaultAgentHelp;
     cancelPendingSurfaceReveal();
     pendingMode = null;
@@ -535,11 +542,61 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       return;
     }
     if (disposed || token !== surfaceRequestToken) return;
-    agentHelp.textContent = "Copied. Paste into your coding agent to start. Add a callsign or a tactic if you like.";
+    agentHelp.textContent = "Prompt copied. Paste it into your coding agent to get started.";
   }
 
-  function onWatchStarter() {
+  function onWatchDemo() {
     if (disposed || !agentModeSupported || start.dataset.transitioning === "true") return;
+    cancelPendingSurfaceReveal();
+    callbacks.onPauseAudio();
+    demo.showModal();
+    demoStatus.textContent = "Loading demo…";
+    video.muted = muteToggleBtn.ariaPressed === "true";
+    // Leave the movie off the lobby's loading path, even on repeat visits.
+    const captions = document.createElement("track");
+    captions.kind = "captions";
+    captions.srclang = "en";
+    captions.label = "English";
+    captions.src = "/agent-demo.vtt";
+    video.replaceChildren(captions);
+    playDemo(demoVideo.choose(video));
+  }
+
+  function playDemo(source: string) {
+    video.src = source;
+    void video.play().catch(error => {
+      if (demo.open && error.name === "NotAllowedError") demoStatus.textContent = "Press play to watch.";
+    });
+  }
+
+  function onDemoPlaying() {
+    demoStatus.textContent = "";
+  }
+
+  function onDemoError() {
+    if (!demo.open) return;
+    const fallback = demoVideo.retry(video);
+    if (fallback) return playDemo(fallback);
+    demoStatus.textContent = "Demo unavailable. You can still start live training.";
+  }
+
+  function releaseDemo() {
+    video.pause();
+    video.removeAttribute("src");
+    video.replaceChildren();
+    video.load();
+  }
+
+  function onDemoClose() {
+    if (disposed || demo.open) return;
+    releaseDemo();
+    watchDemo.focus({ preventScroll: true });
+    onWarmupAudio();
+  }
+
+  function onStartTraining() {
+    if (disposed || !agentModeSupported || start.dataset.transitioning === "true") return;
+    video.pause();
     let name = "";
     try { name = localStorage.getItem("clawd-strike:starter-name") ?? ""; } catch { /* Optional */ }
     if (!/^Rook[0-9]{4}$/.test(name)) {
@@ -547,7 +604,8 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       try { localStorage.setItem("clawd-strike:starter-name", name); } catch { /* Per visit */ }
     }
     // A canonical URL prevents diagnostic flags from carrying into a ranked life.
-    location.assign("/?" + new URLSearchParams({ autostart: "agent", name, pilot: "1" }));
+    const query = new URLSearchParams({ autostart: "agent", name, pilot: "1" });
+    location.assign("/?" + query);
   }
 
   function onEnterAgentMode() {
@@ -556,12 +614,13 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       showBanner("Agent mode is available on desktop only");
       return;
     }
+    toggleInfoScreen();
     callbacks.onPreviewMode("agent");
     void revealNameEntryWhenReady("agent");
   }
 
   function onGlobalKeyDown(event: KeyboardEvent) {
-    if (disposed || promptDialog.open || start.dataset.transitioning === "true" || event.key !== "Escape") return;
+    if (disposed || promptDialog.open || demo.open || start.dataset.transitioning === "true" || event.key !== "Escape") return;
     event.preventDefault();
     if (start.dataset.infoVisible === "true") toggleInfoScreen();
     else if (start.dataset.agentSubmenu === "true") onBack();
@@ -581,7 +640,11 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
   singlePlayerBtn.addEventListener("click", onSelectHuman);
   multiPlayerBtn.addEventListener("click", onSelectAgent);
   copyAgentPromptBtn.addEventListener("click", onCopyAgentPrompt);
-  starter.addEventListener("click", onWatchStarter);
+  watchDemo.addEventListener("click", onWatchDemo);
+  demo.addEventListener("close", onDemoClose);
+  video.addEventListener("playing", onDemoPlaying);
+  video.addEventListener("error", onDemoError);
+  train.addEventListener("click", onStartTraining);
   enterAgentModeBtn.addEventListener("click", onEnterAgentMode);
   playerNameInput.addEventListener("input", onNameInput);
   playerNameInput.addEventListener("keydown", onNameInputKeyDown);
@@ -653,7 +716,15 @@ export function createLoadingScreenUI(callbacks: LoadingScreenUICallbacks): Load
       singlePlayerBtn.removeEventListener("click", onSelectHuman);
       multiPlayerBtn.removeEventListener("click", onSelectAgent);
       copyAgentPromptBtn.removeEventListener("click", onCopyAgentPrompt);
-      starter.removeEventListener("click", onWatchStarter);
+      watchDemo.removeEventListener("click", onWatchDemo);
+      demo.removeEventListener("close", onDemoClose);
+      video.removeEventListener("playing", onDemoPlaying);
+      video.removeEventListener("error", onDemoError);
+      train.removeEventListener("click", onStartTraining);
+      if (demo.open) {
+        demo.close();
+        releaseDemo();
+      }
       enterAgentModeBtn.removeEventListener("click", onEnterAgentMode);
       enterGameBtn.removeEventListener("click", submitPendingModeSelection);
       playerNameInput.removeEventListener("input", onNameInput);

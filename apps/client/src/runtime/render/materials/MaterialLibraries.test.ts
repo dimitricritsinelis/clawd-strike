@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { Texture, TextureLoader } from "three";
+import { MeshStandardMaterial, RGBAFormat, RGFormat, Texture, TextureLoader } from "three";
 import { resolveAuthoredWallShaderProfile, resolveWallShaderProfile } from "../../map/walls/wallShaderProfiles";
 import {
   FloorMaterialLibrary,
@@ -11,6 +11,7 @@ import {
   resolveFloorTextureSetForQuality,
 } from "./FloorMaterialLibrary";
 import {
+  compactWallMasks,
   parseWallMaterialManifest,
   resolveWallTextureSetForQuality,
 } from "./WallMaterialLibrary";
@@ -73,9 +74,56 @@ test("all floor finishes keep ARM occlusion and roughness without sampling metal
     const material = floors.createStandardMaterial(id, "2k");
     assert.ok(material.aoMap, id);
     assert.equal(material.roughnessMap, material.aoMap, id);
+    assert.equal(material.aoMap.format, RGFormat, id);
+    assert.equal(material.map?.format, RGBAFormat, id);
+    assert.equal(material.normalMap?.format, RGBAFormat, id);
     assert.equal(material.metalness, 0, id);
     assert.equal(material.metalnessMap, null, id);
   }
+});
+
+test("a floor image reused across roles cannot narrow its normal or color sampler", async t => {
+  const url = new URL("https://assets.test/floor-alias/materials.json");
+  Object.assign(globalThis, { window: { location: url } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+  const channels = { albedo: "one.png", normal: "one.png", arm: "one.png" };
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    materials: [floorEntry({ textures: { "1k": channels } })],
+  }));
+  t.mock.method(TextureLoader.prototype, "loadAsync", async () => new Texture());
+  const floors = await FloorMaterialLibrary.load(url.href);
+  const early: Texture[] = [];
+  await floors.preloadAllTextures("1k", { onTexture: texture => early.push(texture) });
+  const material = floors.createStandardMaterial("test_floor", "1k");
+  assert.equal(early.length, 3);
+  assert.equal(material.aoMap?.format, RGFormat);
+  assert.equal(material.normalMap?.format, RGBAFormat);
+  assert.equal(material.map?.format, RGBAFormat);
+  assert.notEqual(material.map?.colorSpace, material.normalMap?.colorSpace);
+  assert.equal(early.includes(material.aoMap!), true);
+});
+
+test("wall finishes share RG8 only when every consumer can discard blue and alpha", () => {
+  const wall = (mask: Texture) => {
+    const material = new MeshStandardMaterial({ aoMap: mask, roughnessMap: mask, metalnessMap: mask, metalness: 0 });
+    material.userData.wallAlbedoBoost = 1;
+    return material;
+  };
+  const matte = new Texture(), mixed = new Texture(), normal = new Texture(), cutout = new Texture();
+  const first = wall(matte), second = wall(matte), metal = wall(mixed), stone = wall(mixed);
+  const aliased = wall(normal), clipped = wall(cutout);
+  metal.metalness = .01;
+  const other = new MeshStandardMaterial({ normalMap: normal, map: cutout });
+  compactWallMasks(new Set([metal, first, second, stone, aliased, clipped, other]));
+  assert.equal(first.aoMap?.format, RGFormat);
+  assert.equal(first.aoMap?.source, matte.source);
+  assert.equal(first.aoMap, second.roughnessMap);
+  assert.equal(first.aoMap, second.metalnessMap);
+  assert.equal(matte.format, RGBAFormat, "keep the original available to a later metallic wall");
+  assert.equal(aliased.aoMap, normal);
+  assert.equal(clipped.aoMap, cutout);
+  assert.equal(stone.aoMap, mixed);
+  assert.equal(metal.metalnessMap?.format, RGBAFormat);
 });
 
 test("production manifests expose truthful 1k QA variants and distinct facade families", () => {

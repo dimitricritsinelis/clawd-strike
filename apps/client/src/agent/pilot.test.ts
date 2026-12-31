@@ -4,10 +4,15 @@ import { getGameplayProfileIdentity } from "../../../shared/gameplayProfile";
 import { AgentTurnBudget, packControl } from "../../../shared/agentRanked";
 import type { PublicAgentObserveState } from "../runtime/bootstrap/runtimeState";
 import { describeKit, ORIGINAL_KIT } from "../runtime/combat/CombatKit";
-import { createPilot } from "./pilot";
+import { createNavigator, createPilot } from "./pilot";
+import { controllerView } from "./observation";
+import type { ScreenPerception } from "./sight";
 
-const target = { id: "near", size: "medium" as const, yawOffsetDeg: 3, pitchOffsetDeg: -3.2 };
-function observe(changes: Partial<PublicAgentObserveState["perception"]> = {}): PublicAgentObserveState {
+const screen = { width: 113, height: 63, verticalFovDeg: 75 };
+const target = { id: "near", x: 58, y: 33 };
+const rad = Math.PI / 180;
+const horizontal = Math.atan(4 * Math.tan(75 * rad / 2) / screen.height) / rad;
+function observe(changes: Partial<ScreenPerception> = {}): PublicAgentObserveState {
   return {
     apiVersion: 1, contract: "public-agent-v1", mode: "runtime",
     profile: getGameplayProfileIdentity("desktop-agent"), kit: describeKit(ORIGINAL_KIT),
@@ -17,29 +22,64 @@ function observe(changes: Partial<PublicAgentObserveState["perception"]> = {}): 
     sharedChampion: null, lastRunSummary: null,
     feedback: { episodeId: 1, recentEvents: [] }, activeBuffs: [],
     perception: {
-      visibleTargets: [], movementBlocked: false, visibleOrbs: [], ...changes,
+      screen, visibleTargets: [], movementBlocked: false, visibleOrbs: [], ...changes,
     },
   };
 }
 
-test("the pilot uses rough visible scale and still works without it", () => {
+test("the standalone starter shoots at the coarse cell without a head prediction", () => {
   const pilot = createPilot();
   const torso = pilot.decide(observe({ visibleTargets: [target] }));
   assert.equal(torso.fire, true);
-  assert.equal(torso.lookYawDelta, target.yawOffsetDeg);
-  assert.ok(Math.abs(torso.lookPitchDelta!) < .25);
-  const legacy = pilot.decide(observe({ visibleTargets: [{ id: "other", yawOffsetDeg: 1, pitchOffsetDeg: -3 }] }));
-  assert.equal(legacy.lookPitchDelta, -3);
-  const lost = pilot.decide(observe());
-  assert.equal(lost.fire, false);
+  assert.ok(Math.abs(torso.lookYawDelta! - horizontal) < 1e-8);
+  assert.ok(Math.abs(torso.lookPitchDelta! + horizontal) < 1e-8);
+  assert.equal(pilot.decide(observe()).fire, false);
+  const legacy = observe();
+  legacy.perception = { visibleTargets: [{ id: "old", yawOffsetDeg: 0, pitchOffsetDeg: 0 }], movementBlocked: false };
+  assert.equal(pilot.decide(legacy).fire, false);
 });
 
-test("a visible caller wins a close decision and a wide turn never fires early", () => {
+test("navigation never steers the crosshair to a reported target or pickup", () => {
+  const withTarget = (x: number, y: number) => createNavigator().decide(observe({
+    visibleTargets: [{ ...target, x, y, callingBackup: true }], visibleOrbs: [{ x, y }],
+  }));
+  assert.deepEqual(withTarget(4, 19), withTarget(109, 42));
+  assert.deepEqual(withTarget(56, 31), withTarget(4, 19));
+  assert.equal(withTarget(56, 31).fire, false);
+  const noPickup = createNavigator().decide(observe());
+  assert.deepEqual(withTarget(56, 31), noPickup);
+  assert.deepEqual(createNavigator().decide(observe({ visibleOrbs: [target] })), noPickup);
+  assert.equal(noPickup.fire, false);
+});
+
+test("custom navigation gives the same actions despite enemies, hearing, pitch and a different hunt", () => {
+  const a = observe({ visibleTargets: [target], visibleOrbs: [{ x: 20, y: 50 }], view: ["#*"] });
+  const b = observe();
+  const exits = [-40, 32].map((bearingDeg, i) => ({ to: "area" + i, bearingDeg, x: i, z: i, distance: 4 }));
+  b.navigation = { zone: "SPICE_STREET", headingDeg: 20, x: 2, z: 3, pitchDeg: 0, exits };
+  a.navigation = { ...b.navigation, pitchDeg: 14 };
+  a.assault = { stage: 2, remainingS: 90, enemiesAlive: 10, callRemainingS: 0, hunt: {
+    zone: "area0", label: "Garden", x: 20, z: 12, bearingDeg: -40, remainingS: 10,
+    kills: 1, goal: 3, inside: false, reward: 200,
+  } };
+  a.feedback = { episodeId: 1, recentEvents: [{ id: 1, type: "gunshot", direction: "back-right" }] };
+  const first = createNavigator(), second = createNavigator();
+  for (let i = 0; i < 22; i++) assert.deepEqual(first.decide(a), second.decide(b));
+  const view = controllerView(a);
+  assert.deepEqual(view.perception, { movementBlocked: false, view: ["#*"] });
+  assert.ok(view.navigation && !("pitchDeg" in view.navigation));
+  assert.equal(JSON.stringify(view).includes("target-"), false);
+  a.gameplay.alive = false;
+  assert.deepEqual(controllerView(a).perception.view, []);
+});
+
+test("the starter leaves caller priorities to the agent and never fires early on a wide turn", () => {
   const pilot = createPilot();
-  const caller = { ...target, id: "caller", callingBackup: true as const, yawOffsetDeg: -6 };
+  const caller = { ...target, id: "caller", callingBackup: true as const, x: 51 };
   const first = pilot.decide(observe({ visibleTargets: [target, caller] }));
-  assert.ok(first.lookYawDelta! < 0);
-  const far = pilot.decide(observe({ visibleTargets: [{ ...caller, yawOffsetDeg: 50 }] }));
+  assert.equal(first.lookYawDelta, horizontal);
+  assert.equal(pilot.decide(observe({ visibleTargets: [caller, target] })).lookYawDelta, horizontal);
+  const far = pilot.decide(observe({ visibleTargets: [{ ...caller, x: 107 }] }));
   assert.ok(far.lookYawDelta! > 0 && far.lookYawDelta! < 16);
   assert.equal(far.fire, false);
 });
@@ -71,7 +111,7 @@ test("audible contacts prompt one search, never an implicit target or a shot thr
     assert.ok(Math.abs(pilot.decide(obs).lookYawDelta!) <= 5);
     const contact = observe({ visibleTargets: [target] });
     contact.feedback = { episodeId: 1, recentEvents: [{ type, direction: "left", id: 2 }] };
-    assert.equal(pilot.decide(contact).lookYawDelta, target.yawOffsetDeg);
+    assert.equal(pilot.decide(contact).lookYawDelta, horizontal);
     assert.deepEqual(pilot.decide({ ...obs, feedback: { episodeId: 2 } }), createPilot().decide(observe()));
   }
 });
@@ -86,7 +126,7 @@ test("the starter settles before firing a clipped flick and never shoots on a pa
   assert.equal(blocked.fire, false);
   bank.spend(0);
   const restored = pilot.decide(contact, bank);
-  assert.ok(restored.lookYawDelta! >= target.yawOffsetDeg);
+  assert.ok(restored.lookYawDelta! >= horizontal);
   assert.equal(restored.fire, true);
 });
 
@@ -100,9 +140,23 @@ test("when a backstep is blocked the pilot changes escape direction, then resume
   assert.ok(free.at(-1)!.moveZ! > 0);
 });
 
+test("a low obstacle between the pilot and the room center triggers a sideways detour", () => {
+  const pilot = createPilot();
+  const obs = observe({ movementBlocked: true, nearWall: { left: false, front: false, right: false } });
+  obs.navigation = {
+    zone: "INDIGO_YARD", x: 61, z: 30, headingDeg: 90, pitchDeg: 0, exits: [],
+    map: [{ id: "INDIGO_YARD", label: "Indigo Yard", x: 66, z: 30, lane: "east", exits: [] }],
+  };
+  pilot.decide(obs);
+  delete obs.navigation.map;
+  const moves = Array.from({ length: 12 }, () => pilot.decide(obs));
+  assert.ok(moves[0]!.moveZ! > .9);
+  assert.ok(moves.some(move => Math.abs(move.moveX!) > .9 && Math.abs(move.moveZ!) < .15));
+});
+
 test("the pilot collects visible buffs, abandons wasted shots and releases held fire", () => {
   const pilot = createPilot();
-  const orb = { yawOffsetDeg: 0, pitchOffsetDeg: -3 };
+  const orb = { x: 56, y: 33 };
   const obs = observe({ visibleOrbs: [orb] });
   assert.equal(pilot.decide(obs).fire, true);
   assert.ok(Array.from({ length: 10 }, () => pilot.decide(obs)).some(a => !a.fire));
@@ -144,10 +198,26 @@ test("a wall cue turns toward the open direction without shooting or persisting 
   }
 });
 
-test("a more aggressive and precise pilot actually changes movement and sight placement", () => {
+test("aggression and precision change movement but never reveal a headshot solution", () => {
   const cautious = createPilot({ aggression: .1, precision: .1 });
   const hunter = createPilot({ aggression: .9, precision: .9 });
   assert.ok(hunter.decide(observe()).moveZ! > cautious.decide(observe()).moveZ!);
   const duel = observe({ visibleTargets: [target] });
-  assert.ok(hunter.decide(duel).lookPitchDelta! > cautious.decide(duel).lookPitchDelta!);
+  const a = hunter.decide(duel), b = cautious.decide(duel);
+  assert.equal(a.lookPitchDelta, -horizontal);
+  assert.equal(b.lookPitchDelta, -horizontal);
+  assert.equal(a.moveX, 0);
+  assert.ok(Math.abs(b.moveX!) > 0);
+});
+
+test("an external pitch override does not leave the starter looking up when a contact disappears", () => {
+  const pilot = createPilot();
+  pilot.decide(observe({ visibleTargets: [target] }));
+  const empty = observe();
+  empty.navigation = { zone: "SPICE_STREET", x: 27, z: 23, headingDeg: 180, pitchDeg: 43, exits: [] };
+  assert.equal(pilot.decide(empty).lookPitchDelta, -7);
+  empty.navigation.pitchDeg = 1.5;
+  assert.equal(pilot.decide(empty).lookPitchDelta, -1.5);
+  empty.navigation.pitchDeg = 0;
+  assert.equal(Math.abs(pilot.decide(empty).lookPitchDelta!), 0);
 });

@@ -217,14 +217,19 @@ export class Ak47Motion {
     // Work in stride phase so a speed change cannot skip the follow-through.
     const follow = this.stepPhase - bob.followRad;
     const kickPitch = this.pitch.value + this.sustainPitch.value;
+    // Match the impulse velocities in metres. The faster stock spring
+    // unloads before the barrel returns. The difference gives a delayed
+    // lift, even through a burst, without another oscillator or timer.
+    const yieldM = (this.pitch.value * kick.backVelocity / kick.pitchVelocity - this.back.value) * kick.shoulderYield;
+    const load = this.reducedMotion ? 0 : this.movement.velocity;
     const arm = this.armPose;
     arm.x = stride * bob.x * move + this.lookYaw.value * sway.yawToX + this.side.value
       + this.strafe.value * bob.strafeX;
-    arm.y = bounce * bob.y * move + this.landing.value + kickPitch * kick.pitchToLift;
+    arm.y = bounce * bob.y * move + this.landing.value + kickPitch * kick.pitchToLift + yieldM;
     arm.z = this.back.value + this.sustainBack.value
-      + move * (bob.moveZ + transfer * bob.compressionZ);
+      + move * (bob.moveZ + transfer * bob.compressionZ) + load * bob.loadZ;
     arm.pitch = kickPitch + this.lookPitch.value
-      + move * bob.movePitch + Math.cos(follow * 2) * bob.pitch * move + this.retreat.value * bob.retreatPitch
+      + move * bob.movePitch + load * bob.loadPitch + Math.cos(follow * 2) * bob.pitch * move + this.retreat.value * bob.retreatPitch
       + this.landing.value * landing.pitchPerMetre;
     arm.yaw = this.yaw.value + this.sustainYaw.value + this.lookYaw.value
       + this.strafe.velocity * bob.strafeYawPerRate;

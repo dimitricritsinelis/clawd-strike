@@ -344,6 +344,7 @@ test("keeps name-entry hidden until the nameplate art is ready for both human an
 
   await runNameEntryDelayScenario(async () => {
     await page.getByTestId("agent-mode").click();
+    await page.locator("#info-btn").click();
     await page.getByTestId("play").click();
   });
 
@@ -376,6 +377,7 @@ test("suppresses native loading-screen selection while preserving name-entry flo
 
   await page.click("#info-btn");
   await page.getByTestId("agent-mode").click();
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
 
   const agentNameInput = page.getByTestId("agent-name");
@@ -389,6 +391,7 @@ test("suppresses native loading-screen selection while preserving name-entry flo
   await expect(page.locator("#single-player-btn")).toBeFocused();
 
   await page.getByTestId("agent-mode").click();
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
   await expect(agentNameInput).toBeFocused();
   await agentNameInput.fill("SelectGuard");
@@ -429,6 +432,7 @@ test("requires a valid agent name before start and marks invalid input in red", 
   await page.waitForSelector("#start[data-assets-ready=\"true\"]");
 
   await page.getByTestId("agent-mode").click();
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
 
   const agentNameInput = page.getByTestId("agent-name");
@@ -679,6 +683,7 @@ test("supports the documented no-context death and retry loop", async ({ page },
   const skillsText = (await page.textContent("body")) ?? "";
   for (const requiredSnippet of [
     "[data-testid=\"agent-mode\"]",
+    "#info-btn",
     "[data-testid=\"play\"]",
     "[data-testid=\"agent-name\"]",
     "[data-testid=\"play-again\"]",

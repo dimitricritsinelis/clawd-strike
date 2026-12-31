@@ -8,6 +8,7 @@ import {
   EnemyManager,
   type EnemyKillCallback,
   type EnemyManagerDebugSnapshot,
+  type VisibleTarget,
 } from "../enemies/EnemyManager";
 import type { OverlapsHud } from "../enemies/EnemyNameplate";
 import type { WeaponAudio } from "../audio/WeaponAudio";
@@ -23,7 +24,7 @@ import {
 import { designYawDegToWorldYawRad } from "../map/world/coordinateTransforms";
 import type { WallDetailPlacementStats } from "../map/architecture/architecture";
 import type { FloorMaterialLibrary } from "../render/materials/FloorMaterialLibrary";
-import type { WallMaterialLibrary } from "../render/materials/WallMaterialLibrary";
+import { compactWallMasks, type WallMaterialLibrary } from "../render/materials/WallMaterialLibrary";
 import type { PropModelLibrary } from "../render/models/PropModelLibrary";
 import type { RuntimeAnchorsSpec, RuntimeBlockoutSpec, RuntimeMapAssets } from "../map/spec/types";
 import {
@@ -51,6 +52,9 @@ import { RecoilRecovery } from "./RecoilRecovery";
 import { ViewPunch } from "./ViewPunch";
 import { raycastFirstHit, type RaycastAabbHit } from "../sim/collision/raycastAabb";
 import type { ViewModelLighting } from "../weapons/viewModelLighting";
+import { AgentCourse, spiceStreetStart } from "./AgentCourse";
+import { agentScreen, type ScreenPerception } from "../../agent/sight";
+import type { SceneView } from "../../agent/sceneView";
 
 const DEFAULT_FOV = 75;
 const LOOK_SENSITIVITY = 0.002;
@@ -145,12 +149,14 @@ const DETAIL_METAL_ENVIRONMENT_INTENSITY = 0.20;
 const PROP_MODEL_ENVIRONMENT_INTENSITY = 0.18;
 
 function applyStaticMaterialRenderBudget(root: Object3D): void {
+  const finishes = new Set<MeshStandardMaterial>();
   root.traverse((object) => {
     const mesh = object as Object3D & { isMesh?: boolean; material?: unknown };
     if (!mesh.isMesh) return;
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const candidate of materials) {
       if (!candidate || typeof candidate !== "object") continue;
+      if (candidate instanceof MeshStandardMaterial) finishes.add(candidate);
       const material = candidate as {
         transparent?: boolean;
         side?: number;
@@ -162,6 +168,7 @@ function applyStaticMaterialRenderBudget(root: Object3D): void {
       material.needsUpdate = true;
     }
   });
+  compactWallMasks(finishes);
 }
 
 function applyKitEnvironmentResponse(root: Object3D, environment: Texture): void {
@@ -260,6 +267,7 @@ export type WeaponShotPayload = Ak47ShotEvent;
 
 type GameOptions = {
   simulationOnly?: boolean;
+  headlessAgent?: boolean;
   desktopFinishes?: boolean;
   gameplayTuning: GameplayTuning;
   controlMode: RuntimeControlMode;
@@ -316,6 +324,8 @@ export class Game {
     distance: 0, point: new Vector3(), normal: new Vector3(), colliderId: "", colliderKind: "wall",
   };
   private controlMode: RuntimeControlMode = "human";
+  private rankedSeed: number | null = null;
+  course: AgentCourse | null = null;
   private readonly pressedKeys = new Set<string>();
   private readonly lookDirection = new Vector3();
   private readonly cameraForward = new Vector3();
@@ -536,7 +546,7 @@ export class Game {
 
     if (!options.simulationOnly) this.setupLighting();
     this.setupInitialView();
-    this.enemyManager = new EnemyManager(this.scene, this.gameplayTuning, options.simulationOnly);
+    this.enemyManager = new EnemyManager(this.scene, this.gameplayTuning, options.simulationOnly, options.headlessAgent);
 
     const weaponSeed = resolveRuntimeSeed(this.mapId, this.seedOverride);
     this.weapon = new Ak47Weapon({
@@ -680,10 +690,23 @@ export class Game {
     return { left: sample(-angle), front: sample(0), right: sample(angle) };
   }
 
-  getPublicPerception(enhanced = false) {
+  getPublicPerception(enhanced = false, image?: SceneView): ScreenPerception | {
+    visibleTargets: VisibleTarget[]; movementBlocked: boolean;
+    screen?: never; visibleOrbs?: never; nearWall?: never;
+  } {
+    if (enhanced) {
+      const screen = agentScreen(this.camera);
+      image?.begin(this.camera, this.worldColliders);
+      const sight: ScreenPerception = {
+        screen, visibleOrbs: [],
+        visibleTargets: this.getIsDead() ? [] : this.enemyManager?.getVisibleTargets(this.camera, screen, image) ?? [],
+        movementBlocked: !this.getIsDead() && this.playerController.getMovementBlocked(),
+        ...(!this.getIsDead() ? { nearWall: this.steeringClearance() } : {}),
+      };
+      return sight;
+    }
     return {
-      ...(enhanced && !this.getIsDead() ? { nearWall: this.steeringClearance() } : {}),
-      visibleTargets: this.getIsDead() ? [] : this.enemyManager?.getVisibleTargets(this.camera, enhanced) ?? [],
+      visibleTargets: this.getIsDead() ? [] : this.enemyManager?.getVisibleTargets(this.camera) ?? [],
       movementBlocked: !this.getIsDead() && this.playerController.getMovementBlocked(),
     };
   }
@@ -1310,6 +1333,7 @@ export class Game {
   }
 
   applyAgentAction(action: AgentAction): void {
+    this.course?.choosePursuit(action.pursuit === true);
     if (action.moveX !== undefined) {
       this.agentMoveX = action.moveX;
     }
@@ -1348,10 +1372,22 @@ export class Game {
   /** Select combat streams independently of the installed map and its collision geometry. */
   setAgentSeed(seed: number): void {
     if (this.controlMode !== "agent") throw new Error("Agent combat seeds require Agent Mode");
+    this.rankedSeed = seed;
     this.enemyManager?.setAgentSeed(seed);
     this.weapon.setAgentSeed(seed);
     this.viewPunch.reseed(deriveSubSeed(seed, "view-punch"));
     this.damageShakeRng = new DeterministicRng(deriveSubSeed(seed, "damage-shake"));
+  }
+
+  updateHunt(): void {
+    if (this.course) this.enemyManager?.setHuntZone(this.course.defendedZone.id);
+  }
+
+  private startCourse(spec: RuntimeBlockoutSpec): void {
+    if (this.rankedSeed === null) return;
+    this.course = new AgentCourse(spec, this.rankedSeed);
+    this.spawnPoseCache = spiceStreetStart(spec);
+    this.restorePlayerToSpawn();
   }
 
   restartRun(): void {
@@ -1372,34 +1408,14 @@ export class Game {
     this.recoilRecovery.reset();
     this.viewPunch.reset();
 
-    if (this.blockoutSpec && this.worldColliders && this.enemyManager) {
-      const spawnPose = this.selectSpawnPose(this.blockoutSpec, this.spawn);
-      this.spawnPoseCache = spawnPose;
-      this.playerController.setSpawn(
-        spawnPose.x,
-        spawnPose.y,
-        spawnPose.z,
-      );
-      this.setLookAngles(spawnPose.yawRad, 0);
-      this.enemyManager.fullDispose(this.scene);
-      this.enemyManager.setTacticalContext(this.blockoutSpec, this.anchorsSpec ?? null);
-      this.enemyManager.spawn(this.worldColliders, {
-        mode: "initial",
-        playerPos: {
-          x: spawnPose.x,
-          y: spawnPose.y,
-          z: spawnPose.z,
-        },
-        playerSpawnId: this.spawn,
-      });
-    } else if (this.blockoutSpec) {
-      buildNow(this.rebuildWorld());
+    if (this.blockoutSpec) {
+      if (!this.worldColliders || !this.enemyManager) buildNow(this.rebuildWorld());
+      if (this.rankedSeed === null) {
+        this.spawnPoseCache = this.selectSpawnPose(this.blockoutSpec, this.spawn);
+        this.restorePlayerToSpawn();
+      }
       this.spawnEnemies();
-    }
-
-    if (!this.restorePlayerToSpawn()) {
-      this.updateCameraFromPlayer();
-    }
+    } else this.updateCameraFromPlayer();
   }
 
   private setupLighting(): void {
@@ -1967,9 +1983,10 @@ export class Game {
    * finish before its download or retry. */
   spawnEnemies(): void {
     const blockoutSpec = this.blockoutSpec;
+    if (blockoutSpec) this.startCourse(blockoutSpec);
     const spawnPose = this.spawnPoseCache;
     if (!this.worldColliders || !blockoutSpec || !spawnPose) throw new Error("Cannot spawn before map assembly");
-    this.enemyManager?.fullDispose(this.scene);
+    this.enemyManager?.resetForRun(this.scene);
     this.enemyManager?.setTacticalContext(blockoutSpec, this.anchorsSpec ?? null);
     this.enemyManager?.spawn(this.worldColliders, {
       mode: "initial",
@@ -1978,8 +1995,9 @@ export class Game {
         y: spawnPose.y,
         z: spawnPose.z,
       },
-      playerSpawnId: this.spawn,
+      ...(!this.course ? { playerSpawnId: this.spawn } : {}),
     });
+    this.updateHunt();
     if (!this.freezeInput) {
       this.updateCameraFromPlayer();
     }

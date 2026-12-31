@@ -1,6 +1,6 @@
 import {
   BufferGeometry, Color, Float32BufferAttribute,
-  Mesh, MeshStandardMaterial, Vector3,
+  Mesh, MeshStandardMaterial, Uint8BufferAttribute, Vector3,
 } from "three";
 
 
@@ -19,6 +19,7 @@ export class KitSurfaces {
   constructor(
     private readonly coatings?: Readonly<Record<number, readonly [number, number]>>,
     private readonly bevelNormals: "flat" | "rolled" = "flat",
+    private readonly mapping: "uv" | "triplanar" = "uv",
   ) {}
 
   private paint(hex: number) {
@@ -36,12 +37,18 @@ export class KitSurfaces {
     this.xyz.push(x * .001, y * .001, z * .001);
     this.normals.push(nx, ny, nz);
     if (this.coatings) {
-      this.profiles.push(edge > 1 ? Math.min(1, (edge - 1) * 2.25) : 0, this.coating[0], this.coating[1]);
+      const wear = edge > 1 ? Math.min(1, (edge - 1) * 2.25) : 0;
+      if (this.mapping === "triplanar") {
+        // Four-byte alignment. The roughness multiplier spans [0, 2].
+        this.profiles.push(Math.round(wear * 255), Math.round(this.coating[0] * 255), Math.round(this.coating[1] * 127.5), 0);
+      } else this.profiles.push(wear, this.coating[0], this.coating[1]);
       edge = Math.min(edge, 1.06);
     }
     this.colours.push(colour.r * edge, colour.g * edge, colour.b * edge);
-    const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
-    this.uv.push((ax > Math.max(ay, az) ? z : x) / 96, (ay > Math.max(ax, az) ? z : y) / 96);
+    if (this.mapping === "uv") {
+      const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+      this.uv.push((ax > Math.max(ay, az) ? z : x) / 96, (ay > Math.max(ax, az) ? z : y) / 96);
+    }
     return this.xyz.length / 3 - 1;
   }
 
@@ -245,6 +252,37 @@ export class KitSurfaces {
     }
   }
 
+  /** A seated head on the left wall. Turn the rim, then cut back into
+   * the face. The socket floor sits behind the lip even at grazing angles. */
+  insetHead(rim: number, face: number, recess: number, x: number, y: number, z: number, r: number, hex: boolean): void {
+    const sides = 24;
+    let last = -1;
+    const ring = (paint: number, radius: number, depth: number, tilt: number, wear: number, socket = false) => {
+      this.paint(paint);
+      const first = this.xyz.length / 3;
+      const axial = -Math.sqrt(1 - tilt * tilt);
+      for (let i = 0; i < sides; i++) {
+        const a = i * Math.PI / 12, u = Math.cos(a), v = Math.sin(a);
+        const length = radius * r * (socket && hex ? .8660254 / Math.cos(((i % 4) - 2) * Math.PI / 12) : 1);
+        this.vertex(x + u * length, y + v * length, z - depth - (last < 0 ? 0 : hex ? .97 : .36), tilt * u, tilt * v, axial, wear);
+        if (last >= 0) {
+          const j = (i + 1) % sides;
+          this.quad(last + i, first + i, first + j, last + j);
+        }
+      }
+      last = first;
+    };
+    ring(recess, 1.13, -1.5, .94, .67);
+    ring(face, 1.08, .15, .37, .97);
+    ring(rim, .94, .29, .75, 1.12);
+    ring(rim, .87, .52, .17, 1.38);
+    ring(face, .73, .54, 0, 1);
+    ring(face, hex ? .53 : .29, .52, -.15, 1.14, true);
+    ring(recess, hex ? .45 : .17, .28, -.90, .69, true);
+    ring(recess, hex ? .44 : .14, hex ? -.32 : .17, 0, .50, true);
+    for (let i = 2; i < sides; i++) this.indices.push(last, last + i, last + i - 1);
+  }
+
   /** Rounded set head over a punched hole, seen from the exposed left wall. */
   rivet(paint: number, x: number, y: number, z: number, r: number, depth: number): void {
     this.paint(paint);
@@ -271,11 +309,12 @@ export class KitSurfaces {
   finish(name: string, material: MeshStandardMaterial): Mesh<BufferGeometry, MeshStandardMaterial> {
     const geometry = new BufferGeometry();
     geometry.setIndex(this.indices);
-    if (this.coatings) geometry.setAttribute("surfaceProfile", new Float32BufferAttribute(this.profiles, 3));
+    if (this.coatings) geometry.setAttribute("surfaceProfile", this.mapping === "triplanar"
+      ? new Uint8BufferAttribute(this.profiles, 4, true) : new Float32BufferAttribute(this.profiles, 3));
     geometry.setAttribute("position", new Float32BufferAttribute(this.xyz, 3));
     geometry.setAttribute("normal", new Float32BufferAttribute(this.normals, 3));
     geometry.setAttribute("color", new Float32BufferAttribute(this.colours, 3));
-    geometry.setAttribute("uv", new Float32BufferAttribute(this.uv, 2));
+    if (this.uv.length) geometry.setAttribute("uv", new Float32BufferAttribute(this.uv, 2));
     const mesh = new Mesh(geometry, material);
     mesh.name = name;
     mesh.frustumCulled = false;

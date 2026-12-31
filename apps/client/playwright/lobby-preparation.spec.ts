@@ -71,6 +71,7 @@ test("switching to agent cancels a parked human scene and keeps the lobby API", 
   await page.getByTestId("agent-mode").click();
   await expect(page.locator("#runtime-root")).toHaveCount(0);
   expect((await readDocumentedAgentState(page)).mode).toBe("loading-screen");
+  await page.locator("#info-btn").click();
   await page.getByTestId("play").click();
   await page.locator("#player-name-input").fill("AgentProbe");
   await page.locator("#player-name-input").press("Enter");

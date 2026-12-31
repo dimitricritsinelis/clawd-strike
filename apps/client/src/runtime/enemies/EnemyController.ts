@@ -1,5 +1,6 @@
 import type { Steering } from "./RaiderFormation";
-import { ENEMY_HEIGHT_M } from "./enemyDimensions";
+import { ENEMY_EYE_HEIGHT_M, ENEMY_HALF_WIDTH_M, ENEMY_HEIGHT_M, RAIDER_CROUCH_DROP_M } from "./enemyDimensions";
+import { AssaultTactics, ASSAULT_JUMP_MPS } from "./AssaultTactics";
 import { clamp01 } from "../utils/math";
 import { Vector3 } from "three";
 import { AabbCollisionSolver, type MotionResult, type MutablePosition } from "../sim/collision/Solver";
@@ -16,8 +17,7 @@ import { createLineOfSightScratch, hasLineOfSight } from "./enemyLineOfSight";
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
-export const ENEMY_HALF_WIDTH_M = 0.3;
-export const ENEMY_EYE_HEIGHT_M = 1.5;
+export { ENEMY_HALF_WIDTH_M, ENEMY_EYE_HEIGHT_M };
 const ENEMY_ROTATE_SPEED_MPS = 3.15;
 const ENEMY_INVESTIGATE_SPEED_MPS = 2.6;
 const ENEMY_HOLD_SPEED_MPS = 1.1;
@@ -485,6 +485,8 @@ export class EnemyController {
   private firingThisFrame = false;
   private velocityY = 0;
   private grounded = false;
+  private jumping = false;
+  private tactics: AssaultTactics | undefined;
   private reactionTimerS = 0;
   private reacquireTimerS = 0;
   private lineOfSightBreakTimerS = 0;
@@ -605,6 +607,9 @@ export class EnemyController {
     this.firingThisFrame = false;
     this.velocityY = 0;
     this.grounded = false;
+    this.jumping = false;
+    this.tactics = undefined;
+    this.solver.setHeight(ENEMY_HEIGHT_M);
     this.reactionTimerS = 0;
     this.reacquireTimerS = 0;
     this.lineOfSightBreakTimerS = 0;
@@ -656,6 +661,7 @@ export class EnemyController {
     onEnemyShot: EnemyShotCallback | null,
     onPerception?: (event: EnemyPerceptionEvent) => void,
     steering?: Steering,
+    managedDuel = false,
   ): void {
     if (this.dead) return;
 
@@ -758,6 +764,22 @@ export class EnemyController {
     if (!visibleTarget && this.mag <= ENEMY_RELOAD_DECISION_MAG) this.startReload();
 
     const turnTarget = this.applyDirectiveMovement(directive, visibleTarget);
+    if (managedDuel || this.tactics) {
+      const tactics = this.tactics ??= new AssaultTactics(this.rng.fork("assault-movement"));
+      const free = managedDuel && !this.reloading && this.state !== "RELOAD"
+        && this.state !== "FALLBACK" && this.state !== "ROTATE";
+      tactics.step(clampedDt, this, directive, free ? visibleTarget : null, worldColliders, steering);
+      this.solver.setHeight(this.getHeightM());
+      if (free && tactics.steering) {
+        this.desiredVX = tactics.x;
+        this.desiredVZ = tactics.z;
+        if (tactics.launch && visibleTarget) {
+          this.velocityY = ASSAULT_JUMP_MPS;
+          this.grounded = false;
+          this.jumping = true;
+        }
+      }
+    }
     if (turnTarget) {
       this.turnTowardPoint(turnTarget.x, turnTarget.z, tierProfile.maxTurnDegPerS, clampedDt);
     } else {
@@ -879,6 +901,7 @@ export class EnemyController {
       if (this.position.z > pb.maxZ - hw) this.position.z = pb.maxZ - hw;
     }
 
+    if (this.grounded) this.jumping = false;
     const movedDistanceM = Math.hypot(this.position.x - preX, this.position.z - preZ);
     const desiredSpeedMps = Math.hypot(this.velX, this.velZ);
     const movementSettleS = this.gameplayTuning.enemy.combat.postMovementSettleSByTier[
@@ -953,9 +976,10 @@ export class EnemyController {
   private clipRaiderMotion(delta: number, axis: "x" | "z", bodies: readonly EnemyAabb[]): number {
     const otherAxis = axis === "x" ? "z" : "x";
     const separation = ENEMY_HALF_WIDTH_M * 2;
+    const top = this.position.y + this.getHeightM();
     for (const body of bodies) {
       if (body.id === this.id || body.id === "player") continue;
-      if (this.position.y >= body.maxY || this.position.y + ENEMY_HEIGHT_M <= body.minY) continue;
+      if (this.position.y >= body.maxY || top <= body.minY) continue;
       const centerX = (body.minX + body.maxX) * 0.5;
       const centerZ = (body.minZ + body.maxZ) * 0.5;
       const center = axis === "x" ? centerX : centerZ;
@@ -977,7 +1001,7 @@ export class EnemyController {
     this.aabb.minY = this.position.y;
     this.aabb.minZ = this.position.z - ENEMY_HALF_WIDTH_M;
     this.aabb.maxX = this.position.x + ENEMY_HALF_WIDTH_M;
-    this.aabb.maxY = this.position.y + ENEMY_HEIGHT_M;
+    this.aabb.maxY = this.position.y + this.getHeightM();
     this.aabb.maxZ = this.position.z + ENEMY_HALF_WIDTH_M;
     return this.aabb;
   }
@@ -1010,6 +1034,10 @@ export class EnemyController {
   getReloadElapsedS(): number { return this.reloadTimer; }
   hasDirectSight(): boolean { return this.directSight; }
   isGrounded(): boolean { return this.grounded; }
+  getJumpProgress(): number { return this.jumping ? clamp01(.5 - .5 * this.velocityY / ASSAULT_JUMP_MPS) : 0; }
+  getCrouchProgress(): number { return this.tactics?.crouch ?? 0; }
+  getHeightM(): number { return ENEMY_HEIGHT_M - RAIDER_CROUCH_DROP_M * this.getCrouchProgress(); }
+  getEyeHeightM(): number { return ENEMY_EYE_HEIGHT_M - RAIDER_CROUCH_DROP_M * this.getCrouchProgress(); }
   getTeam(): EnemyTeam { return this.team; }
   getPosition(): Readonly<MutablePosition> { return this.position; }
   getYaw(): number { return this.yaw; }
@@ -1042,7 +1070,7 @@ export class EnemyController {
       this.motionResult,
     );
 
-    if (worldColliders.hasTraversalSurfaces) {
+    if (worldColliders.hasTraversalSurfaces && !this.jumping) {
       const surface = worldColliders.traversalSurfaces.sample(this.position.x, this.position.z, this.position.y);
       if (surface && Math.abs(surface.elevationM - this.position.y) <= ENEMY_MAX_STEP_M) {
         this.position.y = surface.elevationM;
@@ -1342,6 +1370,9 @@ export class EnemyController {
 
     this.shootTimer -= deltaSeconds;
     if (this.shootTimer > 0) return;
+    // The initial visibility sample preceded this tick's stance and step.
+    // A shoulder dropping behind cover cannot spend a round from above it.
+    if (this.tactics && !this.hasLineOfSight(visibleTarget.position, visibleTarget.aimHeightM, world, enemyAabbs)) return;
     this.shootTimer = directive.tierProfile.shotIntervalS;
 
     const spreadDeg = resolveEnemyShotSpreadDeg(
@@ -1420,7 +1451,7 @@ export class EnemyController {
   ): boolean {
     return hasLineOfSight(
       this.position,
-      ENEMY_EYE_HEIGHT_M,
+      this.getEyeHeightM(),
       targetPos,
       targetAimHeightM,
       world,
@@ -1446,7 +1477,7 @@ export class EnemyController {
     }
 
     const eyeX = this.position.x;
-    const eyeY = this.position.y + ENEMY_EYE_HEIGHT_M;
+    const eyeY = this.position.y + this.getEyeHeightM();
     const eyeZ = this.position.z;
 
     const targetEyeX = target.position.x;

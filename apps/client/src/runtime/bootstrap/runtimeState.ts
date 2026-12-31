@@ -2,6 +2,8 @@ import type { describeKit } from "../combat/CombatKit";
 import type { HitDirection } from "../../../../shared/agentAssault";
 import type { PublicBuffCaption } from "../../../../shared/publicAgentContract";
 import type { Game } from "../game/Game";
+import type { AgentCourse, PursuitStatus } from "../game/AgentCourse";
+import type { CacheOffer } from "../buffs/BuffManager";
 import type { RuntimeControlMode } from "../utils/UrlParams";
 import type { RuntimeLaunchSelection } from "../../loading-screen/types";
 import type { GameplayProfileIdentity } from "../../../../shared/gameplayProfile";
@@ -329,6 +331,17 @@ export type PublicAgentRunSummary = {
   bestScore: number;
   deathCause?: "enemy-fire" | "unknown";
   endReason?: "death" | "time-up";
+  sprintScore?: number;
+  overtime?: number;
+  hunts?: number;
+  overtimeKills?: number;
+  overtimeGoal?: number;
+  pursuitsTried?: number;
+  pursuitsWon?: number;
+  cacheShots?: number;
+  cacheWalks?: number;
+  huntResults?: readonly { zone: string; atS: number; kills: number; points: number }[];
+  pace?: readonly number[];
 };
 
 export type PublicAgentObserveState = {
@@ -358,12 +371,18 @@ export type PublicAgentObserveState = {
   };
   sharedChampion: SharedChampion | null;
   lastRunSummary: PublicAgentRunSummary | null;
-  assault?: { stage: number; remainingS: number; enemiesAlive: number; callRemainingS: number };
+  navigation?: ReturnType<AgentCourse["navigation"]>;
+  assault?: {
+    stage: number; remainingS: number; enemiesAlive: number; callRemainingS: number;
+    hunt?: ReturnType<AgentCourse["hunt"]>;
+    cache?: CacheOffer | null;
+    pursuit?: PursuitStatus;
+    overtime?: number; overtimeKills?: number; overtimeGoal?: number; overtimeTarget?: number;
+    sprintScore?: number | null;
+  };
   activeBuffs?: PublicBuffCaption[];
   feedback?: PublicAgentFeedback | null;
-  perception: ReturnType<Game["getPublicPerception"]> & {
-    visibleOrbs?: { yawOffsetDeg: number; pitchOffsetDeg: number }[];
-  };
+  perception: ReturnType<Game["getPublicPerception"]>;
 };
 
 export type RuntimeHandle = {

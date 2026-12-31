@@ -96,9 +96,9 @@ class BritishKit {
   private pad(base: Point, normal: Point, up: Point, width: number, height: number, depth: number,
     material: number, edge = material, taper = 0): void {
     const n = vec(normal).normalize(), x = vec(up).cross(n).normalize(), y = n.clone().cross(x);
-    const shape: Profile[] = this.near
+    const shape: Profile[] = this.near && Math.min(width, height) > 48
       ? [[-1,-.7],[-.95,-.9],[-.77,-1],[.77,-1],[.95,-.9],[1,-.7],[1,.7],[.95,.9],[.77,1],[-.77,1],[-.95,.9],[-1,.7]]
-      : Math.min(width,height)<112 ? [[-1,-1],[1,-1],[1,1],[-1,1]]
+      : !this.near && Math.min(width,height)<112 ? [[-1,-1],[1,-1],[1,1],[-1,1]]
         : [[-1,-.72],[-.75,-1],[.75,-1],[1,-.72],[1,.72],[.75,1],[-.75,1],[-1,.72]];
     const flap = material === CORDURA && width > 100 && height < 110;
     const pouch = material === POUCH && base[1] > 1050;
@@ -227,9 +227,12 @@ class BritishKit {
         if (t<.17) this.bind("Shoulder"+suffix,upper,smoothstep(t,0,.17));
         else if(t<.82) this.bind(upper,fore,smoothstep(t,.48,.655));
         else this.bind(fore,hand,smoothstep(t,.85,1));
-        const crease = Math.sin(i*2+2.6*Math.cos(angle*2+i*.31)+angle)*Math.sin(i*.86-angle);
-        const roll = Math.sin(i*1.8+Math.cos(angle*3+t*.7)*2);
-        const ripple = (8*crease + 4*roll)*smoothstep(t,.12,.36)*(1.-smoothstep(t,.79,.96));
+        // Diagonal tension lines converge on the crook of the arm. The
+        // outer shoulder stays taut beneath the stitched unit flash.
+        const bend = smoothstep(t,.26,.54)*(1-smoothstep(t,.61,.92));
+        const crease = Math.sin(t*53+2.6*Math.cos(angle*2+t*7)+angle)*Math.sin(t*21-angle);
+        const roll = Math.sin(t*51+1.8*Math.cos(angle+side*t*6));
+        const ripple = (7*crease+6*roll)*bend + 3*crease*smoothstep(t,.12,.35);
         if (this.near) p.lerp(vec(path[i]!.slice(0,3) as Point),-ripple/path[i]![3]);
         const d = (this.near ? 4 : 2) * crease * smoothstep(t,.21,.45);
         p.addScaledVector(normal, d*Math.cos(angle));
@@ -241,7 +244,7 @@ class BritishKit {
           p.y += drape * 20;
           p.z += drape * 7;
         }
-        return 9+5*crease-4*smoothstep(t,.88,1);
+        return 9+1.7*crease+3*roll*bend-4*smoothstep(t,.88,1);
       });
       this.bind(fore,hand,.63);
       const cuff = end.clone().lerp(middle,.15);
@@ -404,58 +407,71 @@ class BritishKit {
     this.bind("Head");
     // A shaped knitted face sock fits the cheek weld. The lower edge turns
     // into the standing collar, leaving space behind the trigger thumb.
-    const mask: Section[] = [[163,1445,90,99,91],[192,1471,105,110,84],[205,1498,111,108,82],
-      [215,1512,111,127,85],[226,1532,113,131,92],[230,1547,116,126,98],[230,1559,116,128,101],
-      [229,1576,116,124,104],[225,1591,115,126,106],[223,1601,114,125,106],[213,1647,109,135,108],
+    const mask: Section[] = [[163,1445,90,94,86],[192,1471,105,101,76],[205,1498,111,108,73],
+      [215,1512,111,122,80],[226,1532,113,124,87],[230,1547,116,123,94],[230,1559,116,122,99],
+      [229,1576,116,121,102],[225,1591,115,123,106],[223,1601,114,125,106],[213,1647,109,135,108],
       [208,1684,110,131,113],[206,1733,110,106,91]];
     this.loft(this.near ? mask : [0,1,3,4,6,9,10,11,12].map(i=>mask[i]!),KNIT, this.near ? 28 : 18,[.993,0,.12],.92,
       (_,a,p)=>{
         const y=p.y, s=Math.sin(a), c=Math.max(0,Math.cos(a));
-        const bridge=smoothstep(y,1550,1591)*(1-smoothstep(y,1591,1647));
+        const bridge=smoothstep(y,1541,1583)*(1-smoothstep(y,1591,1637));
         const cheek=smoothstep(y,1494,1534)*(1-smoothstep(y,1578,1601));
-        const tension=cheek*Math.sin(.21*y-6*Math.abs(s)+1.2*s);
-        p.x+=27*bridge*c**25 + 6*cheek*c**6 + 3*tension*c;
-        p.z+=s*(4*tension-7*cheek*c);
+        const tension=cheek*Math.sin(.20*y-5*Math.abs(s)+1.2*s);
+        p.x+=24*bridge*c**22 + 7*cheek*c**9 + 4*tension*c;
+        p.z+=s*(5*tension-5*cheek*c);
         p.y+=3*Math.sin(3*a+y*.05)+14*s*s*(1-smoothstep(y,1498,1559));
         return y<1498 ? 3 : 9;
       },true);
     const shell: Section[] = this.near
-      ? [[223,1632,111,161,114],[224,1645,111,189,139],[223,1663,111,188,139],
+      ? [[223,1641,111,154,108],[224,1649,111,186,136],[223,1663,111,188,139],
         [220,1707,111,170,134],[214,1743,111,150,123],[210,1768,111,117,101],
         [209,1788,111,77,64],[207,1796,111,39,36]]
       : [[223,1638,111,160,110],[224,1645,111,191,145],[218,1725,111,171,130],
         [210,1782,111,102,91],[207,1796,111,44,39]];
     const form = (_:number, angle:number, p:Vector3) => {
       const lower = 1-smoothstep(p.y,1659,1719);
-      p.y+=lower*(20*Math.cos(angle) + 18*Math.sin(angle)**2);
-      p.x+=lower*25*Math.max(0,Math.cos(angle))**2;
+      // Raise the sides over the ear seals and tuck the leading rim back
+      // above the lens. The rear lip remains over the nape.
+      p.y+=lower*(19*Math.cos(angle) + 29*Math.sin(angle)**4);
+      p.x+=lower*21*Math.max(0,Math.cos(angle))**2;
       return 10-4*lower;
     };
     this.loft(shell,CAMO,36,[.993,0,.12],.9,form,true);
     if (this.near) {
       this.loft([[223,1632,111,162,115],[224,1644,111,191,142],[223,1654,111,190,142]],
         RUBBER,26,[.993,0,.12],.90,form,true);
-      this.loft([[223,1676,111,187,141],[220,1695,111,180,140]],
+      this.loft([[223,1671,111,190,144],[220,1695,111,182,141]],
         SLING,26,[.993,0,.12],.90,form,true);
-      this.pad([391,1711,134],[.93,.35,.12],UP,82,81,17,POLYMER,RUBBER,.24);
-      this.pad([401,1715,135],[.93,.35,.12],UP,38,49,18,HARD,RUBBER);
-      this.pad([413,1719,136],[.93,.35,.12],UP,24,21,7,RUBBER,EDGE);
+      this.pad([391,1711,134],[.90,.41,.12],UP,82,81,17,POLYMER,RUBBER,.29);
+      this.pad([403,1715,135],[.90,.41,.12],UP,43,51,17,HARD,RUBBER,.14);
+      this.pad([419,1719,137],[.90,.41,.12],UP,26,24,7,RUBBER,EDGE);
+      for (const side of [-1,1]) {
+        this.pad([403-4*side,1707,135+29*side],[.90,.41,.12],UP,9,24,7,RUBBER,HARD,.19);
+      }
       this.pad([101,1667,93],[-1,0,-.12],UP,133,67,68,PATCH,SLING);
     }
     this.visor();
     for(const side of [-1,1]) {
       const out: Point = [-.12*side,0,side];
       const base = vec([200,1612,113+93*side]);
-      this.pad(base.toArray(),out,UP,117,127,40,EDGE,RUBBER,.08);
+      if (this.near) {
+        // An oval seal compressed against the head, with a recessed
+        // channel below the rigid outer cup.
+        this.loft([[200,1612,113+82*side,53,53],[199,1612,113+100*side,70,63],
+          [197,1612,113+115*side,69,62],[196,1612,113+122*side,61,55],
+          [195,1612,113+132*side,64,58]],RUBBER,16,UP,.77,
+          i=>[3,9,8,4,8][i]!);
+      } else this.pad(base.toArray(),out,UP,117,127,40,EDGE,RUBBER,.08);
       this.pad(base.clone().addScaledVector(vec(out),36).toArray(),out,UP,106,113,25,POLYMER,EDGE,.12);
       if(this.near) {
-        this.pad(base.clone().addScaledVector(vec(out),59).toArray(),out,UP,80,87,10,HARD,EDGE,.12);
-        this.pad([201,1698,111+126*side],out,UP,185,39,20,POLYMER,RUBBER);
+        this.pad(base.clone().addScaledVector(vec(out),59).toArray(),out,UP,83,89,10,HARD,EDGE,.22);
+        this.pad([201,1698,111+126*side],out,UP,173,39,20,POLYMER,RUBBER,.1);
         this.pad([208,1695,111+143*side],out,UP,111,16,9,STRAPS,EDGE);
         for(const k of [-1,1]) {
           const a=187+41*k;
-          this.tubing([[a,1693,111+146*side],[a+3,1655,111+155*side],[a+4,1602,111+153*side]],5,HARD,FORWARD);
-          this.pad([a+4,1604,111+151*side],out,UP,21,20,13,RUBBER,EDGE);
+          this.tubing([[a,1693,111+145*side],[a+1,1662,111+152*side],
+            [a+4,1633,111+161*side],[a+4,1602,111+158*side]],4,POLYMER,FORWARD);
+          this.pad([a+4,1604,111+151*side],out,UP,21,20,14,RUBBER,EDGE);
         }
       }
     }
@@ -465,7 +481,7 @@ class BritishKit {
   }
 
   private visor(): void {
-    const n = this.near ? 40 : 14;
+    const n = this.near ? 36 : 14;
     for (const lens of [false,true]) {
       let previous: number[] = [];
       const rows = lens ? (this.near ? [-1,-.59,.12,.68,1] : [-1,0,1]) : [-1.16,-.95,1,1.16];
@@ -473,13 +489,13 @@ class BritishKit {
         const row = [];
         for (let i=0;i<=n;i++) {
           const u=i*2/n-1;
-          const a=u*(lens?1.032:1.29), c=Math.cos(a), s=Math.sin(a);
-          const nose=1-smoothstep(Math.abs(u),.04,.33);
-          const m=lens?1.014:Math.abs(t)>1 ? .83 : 1;
-          const curve = 1.-.57*smoothstep(Math.abs(u),.58,1.);
-          const wrap = 1.-.08*t*t;
-          const point=new Vector3(223+(154+4*(1.-t*t)-3*t)*m*c,1621+(lens?21:30)*t*curve+
-            Math.max(0,-t)*(lens?18:23)*nose+9*s*s,111+120*m*s*wrap+18*c);
+          const a=u*(lens?1.064:1.36), c=Math.cos(a), s=Math.sin(a);
+          const nose=1-smoothstep(Math.abs(u),.028,.31);
+          const m=lens?1.015:Math.abs(t)>1 ? .86 : 1;
+          const curve = 1.-.48*smoothstep(Math.abs(u),.63,1.);
+          const wrap = 1.-.062*t*t;
+          const point=new Vector3(223+(154+5*(1.-t*t)-3*t)*m*c,1620+(lens?23:30)*t*curve+
+            Math.max(0,-t)*(lens?19:22)*nose+9*s*s-3*nose,111+120*m*s*wrap+18*c);
           row.push(this.point(point,lens?LENS:RUBBER,u,t));
         }
         if (previous.length) this.bridge(row,previous,false);
@@ -604,10 +620,10 @@ export function buildBritish(mesh: SkinnedMesh): BufferGeometry {
 // streaking on the outside of a flexed sleeve and the crown of the helmet.
 const CLOTH = /* glsl */ `
   varying vec3 vFace;
-  float printAt(vec3 p) {
+  vec4 printAt(vec3 p) {
     vec3 w = vFace*vFace;
     w /= max(.001, w.x+w.y+w.z);
-    return dot(w, vec3(texture2D(uLeaves,p.zy).r, texture2D(uLeaves,p.xz).r,texture2D(uLeaves,p.xy).r));
+    return w.x*texture2D(uLeaves,p.zy) + w.y*texture2D(uLeaves,p.xz) + w.z*texture2D(uLeaves,p.xy);
   }
 `;
 
@@ -628,16 +644,15 @@ const WEAVE = /* glsl */ `
   vec2 uv = vMapUv*4096.;
   vec2 local = (uv-vec2(2278.,1830.))/vec2(74.,-74.);
   vec3 field = p + vec3(.13,.43,.07)*uSquad.y;
-  float fleck = printAt(field*vec3(5.7,10.6,7.2));
-  float branch = printAt(field*vec3(3.81,4.53,3.86)+fleck*.052);
-  float shrub = printAt(field*vec3(1.88,2.63,1.95)+branch*.09+fleck*.047);
-  vec3 printColor = mix(vec3(.028,.042,.016),vec3(.072,.079,.043),smoothstep(.40,.51,shrub));
+  vec4 fabric = printAt(field*vec3(1.86,2.78,1.94));
+  float shrub = fabric.r, branch = fabric.g, fleck = fabric.b;
+  vec3 printColor = mix(vec3(.023,.037,.021),vec3(.078,.078,.042),smoothstep(.38,.55,shrub+.128*(branch-.5)));
   printColor = mix(printColor,vec3(.124,.090,.053),smoothstep(.55,.62,branch-.23*shrub));
   printColor = mix(printColor,vec3(.068,.043,.020),smoothstep(.76,.84,branch-.11*shrub));
   printColor = mix(printColor,vec3(.012,.019,.009),1.0-smoothstep(.23,.31,branch+.18*shrub));
-  printColor = mix(printColor,vec3(.24,.205,.134),smoothstep(.86,.92,fleck+.15*shrub-.08*branch));
+  printColor = mix(printColor,vec3(.216,.184,.121),smoothstep(.86,.94,fleck+.15*shrub-.08*branch));
   vec3 khaki = mix(vec3(.055,.064,.037),vec3(.138,.113,.062),.2+.52*uSquad.y);
-  float mottled = .79 + .25*branch + .15*fleck;
+  float mottled = .74 + .21*branch + .14*fleck + .15*fabric.a;
   float faded = .88 + .12*tone;
   if(region<.5){
     if (p.y<.25) {
@@ -703,7 +718,7 @@ const WEAVE = /* glsl */ `
 
       float pass = smoothstep(1.528,1.54,p.y)*(1.-smoothstep(1.578,1.593,p.y));
       float cheek = abs(p.z-.129);
-      float seam = cheek-.044-(p.y-1.57)*.24-.023*smoothstep(1.57,1.604,p.y);
+      float seam = cheek-.045-(p.y-1.57)*.29-.021*smoothstep(1.57,1.604,p.y);
       vec2 cells=vec2(p.z*132.,(p.y-.25*cheek)*136.);
       cells.x+=.5*mod(floor(cells.y),2.);
       float vent = (1.-smoothstep(.12,.27,length(fract(cells)-.5))) * (1.-smoothstep(.35,.78,fwidth(cells.y)));
@@ -715,7 +730,18 @@ const WEAVE = /* glsl */ `
       albedo *= .62 + .38*smoothstep(.0,.008,chin) + .14*smoothstep(.015,.04,chin);
       albedo *= 1.+.14*sin(301.*gather)*smoothstep(.027,.077,cheek);
       detail = .58 + 17.*grain;
-    } else if(region<12.5) { albedo = vec3(.044,.041,.029); detail = .84+grain*8.; }
+    } else if(region<12.5) {
+      vec2 panelUv = abs((uv-vec2(2136.,172.))/126.);
+      float hem = max(panelUv.x,panelUv.y);
+      float recess = smoothstep(.68,.75,hem);
+      albedo = vec3(.044,.041,.029)*(.76+.32*recess-.43*(1.-smoothstep(.0,.055,abs(hem-.70))));
+      detail = .84+grain*8.;
+      if(p.x>.19 || p.x<-.25) {
+        // Two short sewn identification tabs on the plate and pack.
+        float tab = max(abs(panelUv.x-.45)-.114,panelUv.y-.39);
+        albedo += vec3(.084,.072,.047)*(1.-smoothstep(.0,.06,tab));
+      }
+    }
     else if(region<13.5) {
       albedo = vec3(.069,.065,.048);
       detail = .76+grain*9.;
@@ -821,7 +847,7 @@ const GLASS = /* glsl */ `
     vec3 r = inverseTransformDirection(reflect(-viewDir, nonPerturbedNormal),viewMatrix);
     // Reflect a broad strip of sky above a warmer street. The glass is
     // shaded by its frame along the true curved edge, including the nose.
-    float horizon = smoothstep(-.075,.11,r.y);
+    float horizon = smoothstep(-.065,.06,r.y);
     float rim = pow(1.-clamp(dot(viewDir,nonPerturbedNormal),0.,1.),3.);
     float shade = smoothstep(.0,.12,abs(r.y-.54-.25*r.x));
     horizon *= .47+.53*shade;
@@ -829,13 +855,15 @@ const GLASS = /* glsl */ `
     float underBrim = smoothstep(1.603,1.641,p.y);
     outgoingLight -= reflectedLight.directSpecular * (.41+.43*underBrim);
     float skylight = clamp(25.*length(reflectedLight.indirectDiffuse)+12.*length(reflectedLight.directDiffuse),.48,1.);
-    vec3 coating = mix(vec3(.019,.040,.058),vec3(.050,.037,.021),uSquad.y);
-    float glare = 1.-smoothstep(.018,.18,abs(r.y-.25+.10*r.x));
-    outgoingLight += skylight*coating*(.12+horizon+1.5*rim+.57*glare);
-    outgoingLight += skylight*vec3(.045,.029,.016)*(1.-smoothstep(.02,.11,abs(r.y+.058)))*(.45+.6*rim);
+    vec3 coating = mix(vec3(.027,.060,.087),vec3(.068,.045,.024),uSquad.y);
+    float glare = 1.-smoothstep(.022,.14,abs(r.y-.25+.10*r.x));
+    outgoingLight += skylight*coating*(.12+horizon+1.3*rim+.68*glare);
+    outgoingLight += skylight*vec3(.061,.039,.022)*(1.-smoothstep(.018,.055,abs(r.y+.062)))*(.58+.62*rim);
     vec2 visor = abs((uv-vec2(216.,1384.))/14.);
-    float gasket = smoothstep(.73,.98,max(visor.x,visor.y));
-    outgoingLight *= 1.-.60*gasket;
+    float edge = max(visor.x,visor.y);
+    float lip = 1.-smoothstep(.01,.069+fwidth(edge),abs(edge-.91));
+    outgoingLight *= 1.-.73*smoothstep(.66,.94,edge);
+    outgoingLight += coating*lip*skylight*.72;
   }
   #include <opaque_fragment>
 `;

@@ -137,6 +137,30 @@ test("a decoded floor can upload before any model arrives and queued work respec
   assert.deepEqual(uploaded, [floor]);
 });
 
+test("separately decoded maps yield between submissions to keep the driver queue moving", async t => {
+  let time = 0;
+  t.mock.method(performance, "now", () => time);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "scheduler");
+  const yields: number[] = [];
+  Object.defineProperty(globalThis, "scheduler", {
+    configurable: true, value: { postTask: async () => { yields.push(time); } },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "scheduler", previous);
+    else Reflect.deleteProperty(globalThis, "scheduler");
+  });
+  let finish!: () => void;
+  const complete = new Promise<void>(resolve => { finish = resolve; });
+  const queue = prepareModelTextures({
+    initTexture() { time += 2; if (time === 10) finish(); },
+  } as unknown as WebGLRenderer);
+  for (let i = 0; i < 5; i++) queue.enqueueSurface(new Texture());
+  assert.equal(time, 0);
+  await complete;
+  queue.dispose();
+  assert.deepEqual(yields, [0, 2, 4, 6, 8]);
+});
+
 test("hidden uploads flush new large textures without flushing their cached reuses", async t => {
   const map = new Texture();
   map.image = { width: 1024, height: 1024 };

@@ -2,6 +2,7 @@ import {
   DataTexture, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping,
   type BufferGeometry, type MeshStandardMaterial,
 } from "three";
+import type { WeaponId } from "../combat/CombatKit";
 import { DeterministicRng } from "../utils/Rng";
 
 function mipmapped(bytes: Uint8Array, width: number, height: number) {
@@ -60,8 +61,55 @@ export function makeMetalGrain() {
 // contact shadows under hardware and discontinuous wear on proud edges. The
 // moving bolt, magazine and hands stay out of this static receiver bake.
 const W = 1024, H = 320;
-export function receiverRelief(geometries: readonly BufferGeometry[]) {
-  const depth = new Float32Array(W * H);
+
+// Rub paths in receiver millimetres. A wide stroke softens the oxide.
+// Narrow ones mark the sliding faces. Each row gives both ends, radius
+// and strength. Bake into the spare alpha channel once per receiver.
+const CONTACT_RUNS = {
+  ak47: [
+    [-212, 79, 30, 80, 8, .46], [-165, 80.4, -38, 80.4, 1.15, .86],
+    [-106, 39, 50, 44, 6, .45], [-37, 43, 9, 46, 12, .53], [51, 71, 61, 69, 9, .56],
+    [-137, 103, -135, 115, 4, .65], [-64, 103, -62, 115, 4, .65], [9, 103, 11, 115, 4, .65],
+  ],
+  m4: [
+    [-190, 105, 33, 105, 7, .54], [-131, 120, -119, 125, 13, .53],
+    [-184, 50, -161, 51, 14, .67], [-68, 71, -61, 53, 15, .64],
+    [-176, 58, -87, 58, 2.1, .82], [-68, 8, 5, 15, 5, .79], [-212, 95, -218, 95, 8, .62],
+  ],
+  smg: [
+    [-201, 61, -201, 102, 6, .58], [-184, 53, -163, 46, 12, .68],
+    [-157, 117, -139, 119, 8, .61], [-185, 81, -55, 81, 6, .45],
+    [-182, 78.75, -58, 78.75, 1.05, 1], [-166, 83.25, -57, 83.25, 1.15, .97],
+  ],
+} as const;
+
+function polish(bytes: Uint8Array, id: WeaponId) {
+  for (const [x, y, x2, y2, radius, amount] of CONTACT_RUNS[id]) {
+    const dx = x2 - x, dy = y2 - y, inverse = 1 / (dx * dx + dy * dy);
+    const lo = Math.max(0, Math.floor(480 + 2 * (Math.min(x, x2) - radius)));
+    const hi = Math.min(W, Math.ceil(480 + 2 * (Math.max(x, x2) + radius)));
+    const bottom = Math.max(0, Math.floor(2 * (Math.min(y, y2) - radius)));
+    const top = Math.min(H, Math.ceil(2 * (Math.max(y, y2) + radius)));
+    for (let row = bottom; row < top; row++) {
+      const v = row * .5 + .25 - y;
+      for (let col = lo; col < hi; col++) {
+        const k = 4 * (row * W + col);
+        if (!bytes[k]) continue;
+        const u = col * .5 - 239.75 - x;
+        const t = Math.max(0, Math.min(1, (u * dx + v * dy) * inverse));
+        const a = u - dx * t, b = v - dy * t;
+        const p = 1 - (a * a + b * b) / (radius * radius);
+        if (p > 0) bytes[k + 3] = Math.max(bytes[k + 3]!, 255 * amount * p * p);
+      }
+    }
+  }
+}
+
+export function receiverRelief(geometries: readonly BufferGeometry[], id: WeaponId = "ak47") {
+  // A zero border around the longest (8 mm) tap keeps the stock from
+  // sampling the opposite end of the handguard across a row boundary.
+  const pitch = W + 32, origin = 16 * pitch + 16;
+  const depth = new Float32Array(pitch * (H + 32));
   for (const geometry of geometries) {
     const pos = geometry.getAttribute("position"), index = geometry.index;
     const count = index?.count ?? pos.count;
@@ -81,36 +129,41 @@ export function receiverRelief(geometries: readonly BufferGeometry[]) {
           const dx = x + .5 - ax, dy = y + .5 - ay;
           const u = (dx * ev - dy * eu) / det, v = (dy * du - dx * dv) / det;
           if (u < 0 || v < 0 || u + v > 1) continue;
-          const k = y * W + x;
+          const k = origin + y * pitch + x;
           depth[k] = Math.max(depth[k]!, za + u * (zb - za) + v * (zc - za));
         }
       }
     }
   }
   const bytes = new Uint8Array(W * H * 4);
-  const directions = [1, -1, W, -W, W - 1, W + 1, -W - 1, 1 - W];
-  for (let k = 0; k < depth.length; k++) {
-    const z = depth[k]!;
+  const directions = [1, -1, pitch, -pitch, pitch - 1, pitch + 1, -pitch - 1, 1 - pitch];
+  for (let k = 0; k < W * H; k++) {
+    const index = origin + k + 32 * Math.floor(k / W);
+    const z = depth[index]!;
     if (z <= 0) continue;
     let cavity = 0, edge = 0;
     for (const d of directions) {
-      const lip = (depth[k + d] ?? 0) - z;
-      const slope = Math.max(lip * 1.8, ((depth[k + 5 * d] ?? 0) - z) * .41,
-        ((depth[k + 16 * d] ?? 0) - z) * .115);
+      const lip = depth[index + d]! - z;
+      const slope = Math.max(lip * 1.8, (depth[index + 5 * d]! - z) * .41,
+        (depth[index + 16 * d]! - z) * .115);
       cavity += Math.min(1, Math.max(0, slope - .09));
       edge += Math.min(1, Math.max(0, -lip - .25));
     }
     bytes[4 * k] = z * 4;
     bytes[4 * k + 1] = Math.min(255, cavity * 58);
     bytes[4 * k + 2] = Math.min(255, edge * 101);
-    bytes[4 * k + 3] = 255;
   }
   // Average only the contact channel. Preserve the narrow chipped lip.
-  for (let k = W + 1; k < depth.length - W - 1; k++) {
-    const b = 4 * k + 1;
-    depth[k] = (bytes[b]! * 4 + bytes[b - 4]! + bytes[b + 4]! + bytes[b + 4 * W]! + bytes[b - 4 * W]!) / 8;
+  for (let y = 1; y < H - 1; y++) {
+    for (let k = y * W + 1; k < (y + 1) * W - 1; k++) {
+      const b = 4 * k + 1;
+      depth[k] = (bytes[b]! * 4 + bytes[b - 4]! + bytes[b + 4]! + bytes[b + 4 * W]! + bytes[b - 4 * W]!) / 8;
+    }
   }
-  for (let k = W + 1; k < depth.length - W - 1; k++) bytes[4 * k + 1] = depth[k]!;
+  for (let y = 1; y < H - 1; y++) {
+    for (let k = y * W + 1; k < (y + 1) * W - 1; k++) bytes[4 * k + 1] = depth[k]!;
+  }
+  polish(bytes, id);
   return mipmapped(bytes, W, H);
 }
 
@@ -149,31 +202,19 @@ const SHADING = /* glsl */ `
   // Keep wear concentrated on the charging path, hand contact and exposed
   // shoulders. Polymer has an irregular mould grain, never a silver bevel.
   float polymer = 1. - smoothstep(.24,.68,millPart.y);
-  // Only the bearing faces, proud folds and handled edges polish through.
-  // Break the strip at changes of finish instead of outlining every bevel.
-  #ifdef FORGED_CARBINE
-    float mount = smoothstep(103.,108.,p.y) * (1. - smoothstep(110.,115.,p.y));
-    float catchPad = 1. - smoothstep(2.,16.,length(p.xy - vec2(-66.,65.)));
-    float handling = max(catchPad, mount * .67);
-  #elif defined(ROLLED_COMPACT)
-    float runner = 1. - smoothstep(3.,8.,abs(p.y - 81.));
-    float channel = (1. - smoothstep(63.,72.,abs(p.x + 119.))) * smoothstep(19.,21.,-p.z);
-    channel *= 1. - smoothstep(21.,22.,-p.z);
-    float handling = max(channel * runner, 1. - smoothstep(0.,5.,abs(p.x + 201.)));
-  #else
-    float folded = 1. - smoothstep(.7,5.8,abs(p.y - 81.));
-    float handling = max(folded, 1. - smoothstep(0.,7.,abs(p.y - 41.)));
-  #endif
+  // Project only onto the visible seat. The sliding parts keep their
+  // own local grain without carrying a second copy of a polished track.
+  float handling = face * relief.a * (1. - polymer);
   float rubbed = smoothstep(.39,.71,field.b*.69 + fine.b*.31 + grain*.21);
   float chip = smoothstep(.56,.79,oil + .59 * (fine.r - .5));
-  float buffed = edge * (.015 + (.22 + .58 * handling) * exposed * (.16 + .84 * rubbed) + .49 * chip);
-  buffed *= 1. - .81 * polymer;
+  float buffed = edge * (.026 + (.32 + .75 * handling) * exposed * (.24 + .76 * rubbed) + .42 * chip);
+  buffed *= 1. - .84 * polymer;
   float tooth = (fine.r - .5) * (1. + .36 * (field.b - .5));
-  float wear = min(.84,(buffed * .79 + scoring * (.13 + .88 * exposed) * (.48 + .52 * rubbed)) * millPart.y);
-  wear *= (1. - polymer);
-  float grounded = smoothstep(.35,.92,-localN.z) * smoothstep(9.,22.,p.y) * smoothstep(-237.,-225.,p.x);
-  float cavity = max(face * relief.g, .68 * grounded * relief.g *
-    (1. - smoothstep(1.,8.,abs(p.z + relief.r * 63.75))));
+  float cut = scoring * (.16 + .84 * exposed);
+  float polished = handling * (.27 + .73 * rubbed);
+  float wear = min(.83, (.75 * buffed + cut * (.49 + .71 * rubbed) + .16 * polished) * millPart.y);
+  wear *= 1. - polymer;
+  float cavity = face * relief.g;
   // The near-side depth bake cannot see under the shoulder of the rail
   // or the curved crown. Keep that bounce out of the fixed joints too.
   #ifdef FORGED_CARBINE
@@ -188,15 +229,13 @@ const SHADING = /* glsl */ `
     float cap = (1. - smoothstep(0.,5.,abs(p.x + 202.))) * smoothstep(63.,75.,p.y);
     cavity = max(cavity,.84 * max(underSight,cap));
   #endif
-  float seam = smoothstep(.01,.8,edge) * (.44 + .56*exposed);
-  float cut = clamp(seam * .14 + scoring, 0., 1.);
   vec3 baseSteel = diffuseColor.rgb * (1.0 + .55 * grain + (oil - .5) * 1.37);
   baseSteel *= 1. + polymer * (.62 * tooth + .32 * (fine.b - .5));
-  diffuseColor.rgb = mix(baseSteel,vec3(.29,.308,.319),wear);
+  diffuseColor.rgb = mix(baseSteel,vec3(.31,.321,.315),wear);
   float graze = pow(1. - clamp(dot(normal, normalize(vViewPosition)),0.,1.), 3.);
   float steel = smoothstep(.76,.94,millPart.y);
   roughnessFactor = clamp(roughnessFactor * millPart.z + (oil - .5) * .39 + grain * .23
-                   - .145 * buffed - .10 * cut + .10 * cavity
+                   - .145 * buffed - .13 * cut - .16 * polished + .10 * cavity
                    + .08 * graze * (1. - rubbed) - .10 * graze * steel * rubbed,.25,.93);
   metalnessFactor = mix(metalnessFactor * millPart.y,.97,wear);
   // Perturb the normal in a stable local frame. A weak longitudinal grain
@@ -208,16 +247,16 @@ const SHADING = /* glsl */ `
     float forging = smoothstep(.77,.88,millPart.y) * (1. - smoothstep(.97,1.,millPart.y));
     float lower = forging * (1. - smoothstep(56.,61.,p.y));
     diffuseColor.rgb *= mix(vec3(.8,.86,.88),vec3(1.07,1.03,.89),lower) + .23 * polymer;
-    roughnessFactor = mix(roughnessFactor, .355 + .17 * lower + .25 * grain
-                    + .25 * (oil - .5) - .085 * buffed, .69 * forging);
+    roughnessFactor = mix(roughnessFactor, .39 + .13 * lower + .19 * grain
+                    + .29 * (oil - .5) - .085 * buffed - .10 * polished, .69 * forging);
     slope.y += .071 * (fine.g - .5) * forging;
   #elif defined(ROLLED_COMPACT)
     float drawn = (1. - polymer) * smoothstep(58.,73.,p.y) * (1. - smoothstep(99.,112.,p.y));
-    diffuseColor.rgb *= mix(vec3(.84,.83,.81),vec3(.69,.77,.88),drawn);
-    roughnessFactor = mix(roughnessFactor, .354 + .27 * grain + .21 * (oil - .5), .69 * drawn);
+    diffuseColor.rgb *= mix(vec3(.90,.88,.84),vec3(.78,.84,.89),drawn);
+    roughnessFactor = mix(roughnessFactor, .397 + .22 * grain + .31 * (oil - .5) - .15 * polished, .69 * drawn);
     slope.x += .092 * (fine.g - .5) * drawn;
     // A narrow bright witness strip sits inside the recessed slide.
-    float track = channel * (1. - smoothstep(.15,1.15,abs(abs(p.y - 81.) - 2.32)));
+    float track = smoothstep(.53,.96,handling) * (1. - smoothstep(21.,22.,-p.z));
     diffuseColor.rgb += track * (.04 + .18 * rubbed) * (1. - polymer);
     roughnessFactor -= .07 * track;
     // Light catches the raised ribs on the pull, even when the channel
@@ -227,8 +266,8 @@ const SHADING = /* glsl */ `
     diffuseColor.rgb += vec3(.024,.022,.018) * pull * rib * polymer;
   #else
     float stamp = smoothstep(78.,94.,p.y);
-    float gloss = stamp * (.18 + .82 * rubbed);
-    diffuseColor.rgb *= mix(vec3(1.04,1.06,1.10), vec3(.82,.89,.97), stamp);
+    float gloss = stamp * (.16 + .84 * rubbed);
+    diffuseColor.rgb *= mix(vec3(1.1,1.13,1.16), vec3(.88,.92,.96), stamp);
     roughnessFactor = clamp(roughnessFactor - gloss * .11 + .06 * (1. - stamp), .25, .89);
     #ifdef STAMPED_COVER
       // Preserve the soft shoulders of the three pressed ribs. Light catches
@@ -240,7 +279,7 @@ const SHADING = /* glsl */ `
       float rib = smoothstep(100.5,106.,p.y) * (1. - smoothstep(1.5,3.7,abs(nearest)));
       float roll = rib * (1. - smoothstep(.4,1.6,abs(abs(nearest)-1.1)));
       cavity = max(cavity, .47 * rib * smoothstep(1.35,2.24,abs(nearest)));
-      diffuseColor.rgb += vec3(.094,.098,.11) * roll * (.15 + .85 * exposed);
+      diffuseColor.rgb += vec3(.064,.067,.075) * roll * (.09 + .91 * exposed);
       roughnessFactor = max(.27, roughnessFactor - .08 * roll);
       slope.x += .22 * nearest * roll;
     #endif
@@ -270,11 +309,11 @@ export function installMetal(material: MeshStandardMaterial, grain: DataTexture,
     shader.uniforms.millGrain = { value: grain };
     shader.uniforms.millRelief = { value: relief };
     const varyings = "varying vec3 millPoint, millNormal, millPart;\n";
-    shader.vertexShader = varyings + (built ? "attribute vec3 surfaceProfile;\n" : "") + shader.vertexShader.replace(
+    shader.vertexShader = varyings + (built ? "attribute vec4 surfaceProfile;\n" : "") + shader.vertexShader.replace(
       "#include <begin_vertex>", `#include <begin_vertex>
       millPoint = position;
       millNormal = normal;
-      millPart = ${built ? "surfaceProfile" : "vec3(0.,1.,1.)"};`);
+      millPart = ${built ? "surfaceProfile.xyz * vec3(1.,1.,2.)" : "vec3(0.,1.,1.)"};`);
     shader.fragmentShader = define + varyings + "uniform sampler2D millGrain, millRelief; uniform mat3 normalMatrix;\n" + shader.fragmentShader
       .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n" + SHADING)
       .replace("#include <opaque_fragment>", "outgoingLight *= 1. - .76 * cavity;\n#include <opaque_fragment>");
@@ -320,7 +359,7 @@ export function installWalnut(material: MeshStandardMaterial, grain: DataTexture
       float rubbed = burnish * smoothstep(.22,.87,dry + wave * .88 + rings * .14);
       float scuff = lip * smoothstep(.56,.81,pores.b + rings * .68) + .42 * pores.a;
       diffuseColor.rgb = pow(diffuseColor.rgb,vec3(1.08,1.14,1.15))
-        * vec3(.91,.94,.88) * (.39 + .61 * seam) * (.77 + .43 * dry + .3 * rings)
+        * vec3(.88,.92,.87) * (.35 + .65 * seam) * (.72 + .5 * dry + .4 * rings)
         * (1. - .12 * endGrain + .1 * burnish + .08 * crown);
       diffuseColor.rgb = mix(diffuseColor.rgb * (1. - .24 * rubbed), vec3(.41,.212,.086), .49 * scuff);
       roughnessFactor = clamp(.49 + .16 * dry + wave * .22 + rings * .1 + .11 * endGrain

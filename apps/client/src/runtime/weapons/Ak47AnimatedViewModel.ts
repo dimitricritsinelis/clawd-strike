@@ -3,9 +3,9 @@ import type { BuffType } from "../buffs/BuffTypes";
 import { loadSceneModel } from "../render/sceneDelivery";
 import {
   AdditiveBlending, AmbientLight, AnimationMixer, CanvasTexture, Color,
-  DirectionalLight, Group, HemisphereLight, LatheGeometry,
+  DirectionalLight, Group, HemisphereLight,
   LoopOnce, Mesh, MeshStandardMaterial, PerspectiveCamera, PointLight,
-  Quaternion, Scene, ShaderChunk, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3,
+  Quaternion, Scene, ShaderChunk, Sprite, SpriteMaterial, SRGBColorSpace, Vector3,
   type AnimationAction, type DirectionalLightShadow, type IUniform, type Object3D, type SkinnedMesh, type Texture,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -18,11 +18,12 @@ import { AK47_RELOAD_DURATION_S, AK47_RELOAD_MARKS } from "./ak47ReloadMarks";
 import { WEAPONS, type WeaponId } from "../combat/CombatKit";
 import { installMetal, installWalnut, makeMetalGrain, receiverRelief } from "./WeaponMetal";
 import { makePrimary, makeSlateHardware } from "./KitModels";
-import { KitReload } from "./KitReload";
+import { KitReload, loadShoulder } from "./KitReload";
 import { ViewModelArm } from "./ViewModelArm";
 import { ak47FeelTuning } from "./ak47FeelTuning";
 import type { ViewModelLighting } from "./viewModelLighting";
 import { StreetReflections } from "./StreetReflections";
+import { casingGeometry, SHOT_EFFECTS, stepBrass, stepSmoke } from "./WeaponShotEffects";
 
 type WeaponAlignmentSnapshot = {
   loaded: boolean;
@@ -77,14 +78,14 @@ const MOUNTS = {
 } as const;
 const BASE_ROLL = -.065;
 const VIEWMODEL_SCALE = .90;
-/** A shot's flash spans about three 60 Hz frames: full, then two fading. */
-const FLASH_SECONDS = .06;
 const FLASH_VARIANTS = 4;
 /** Playtest: the flash read about a third too big. Scales the whole group, so it stays seated on the muzzle. */
 const FLASH_SIZE = .7;
 const CASING_LIFE_S = .9;
+// Once clear of the port, brass can remain in the light's wider frustum
+// for most of its flight. Retire that shadow before the next rapid shot.
+const CASING_CONTACT_S = .05;
 const SMOKE_LIFE_S = .55;
-const GRAVITY_MPS2 = 9.81;
 const RAD_TO_DEG = 180 / Math.PI;
 /**
  * Normalised window in which the left hand is off the handguard, so the idle
@@ -250,15 +251,6 @@ function smokeTexture(variant: number): CanvasTexture {
   });
 }
 
-/** 7.62x39 case: rim, extractor groove, tapered body, shoulder and neck (metres, axis +Y). */
-function casingGeometry(): LatheGeometry {
-  const profile = [
-    [0, 0], [.00560, 0], [.00560, .0015], [.00470, .0019], [.00470, .0038], [.00560, .0045],
-    [.00500, .0300], [.00440, .0325], [.00430, .0387], [.00385, .0387], [0, .0387],
-  ].map(([r, y]) => new Vector2(r!, y! - .0194));
-  return new LatheGeometry(profile, 12);
-}
-
 class Ak47AnimatedViewModel implements WeaponViewModel {
   readonly viewModelScene = new Scene();
   readonly viewModelCamera = new PerspectiveCamera(54, 1, .01, 10);
@@ -299,12 +291,12 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private readonly flashGlow = new Sprite(this.flashGlowMaterial);
   private readonly flash = new Group();
   private readonly flashLight = new PointLight(0xffb565, 0, .65, 2);
-  private readonly caseGeometry = casingGeometry();
-  private readonly caseMaterial = new MeshStandardMaterial({ color: 0xc19a52, metalness: .85, roughness: .34 });
+  private caseGeometry = casingGeometry("ak47");
+  private readonly caseMaterial = new MeshStandardMaterial({ color: 0xc38e44, metalness: .86, roughness: .29, vertexColors: true });
   private readonly smokeMaps = Array.from({ length: 3 }, (_, i) => smokeTexture(i));
   /** Casings and smoke live in the world-oriented scene, not on the camera, so turning never drags them. */
   private readonly cases = Array.from({ length: 10 }, () => ({
-    mesh: new Mesh(this.caseGeometry, this.caseMaterial), velocity: new Vector3(), spin: new Vector3(), age: CASING_LIFE_S,
+    mesh: new Mesh(this.caseGeometry, this.caseMaterial), velocity: new Vector3(), spin: new Vector3(), rate: 0, age: CASING_LIFE_S,
   }));
   private readonly smoke = Array.from({ length: 8 }, (_, i) => ({
     sprite: new Sprite(new SpriteMaterial({ map: this.smokeMaps[i % this.smokeMaps.length]!, transparent: true, depthWrite: false, opacity: 0 })),
@@ -336,6 +328,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
   private readonly cameraDelta = new Vector3();
   private hasCameraPosition = false;
   private model: Object3D | null = null;
+  private readonly magazines: Object3D[] = [];
+  private magazinesWarmed = false;
   private muzzle: Object3D | null = null;
   private ejection: Object3D | null = null;
   private mixer: AnimationMixer | null = null;
@@ -412,7 +406,17 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.viewModelScene.add(this.key, this.key.target, this.fill, this.edge, this.hemi, this.ambient);
     // The world caches its shadows. This separate scene contains moving hands
     // and attachments, whose contact shadows must follow every rendered pose.
-    this.viewModelScene.onBeforeRender = (renderer) => { renderer.shadowMap.needsUpdate = true; };
+    this.viewModelScene.onBeforeRender = (renderer) => {
+      renderer.shadowMap.needsUpdate = true;
+      // The clip parks one magazine at 0.05% scale. Keep both for the
+      // warmup draw, then skip the parked one in both shadow and colour.
+      if (this.magazinesWarmed) {
+        for (const mag of this.magazines) mag.visible = mag.scale.x > .001;
+      }
+    };
+    // The bare sky alone makes a rotating case look like a solid yellow
+    // tube. Borrow the receiver's baked street light as it tumbles.
+    this.street.install(this.caseMaterial);
     for (const item of this.cases) {
       item.mesh.visible = false;
       item.mesh.castShadow = true;
@@ -463,6 +467,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
         }
       });
       const finish = applyFirstPersonFinish(gltf.scene);
+      this.magazines.push(gltf.scene.getObjectByName("Magazine")!, gltf.scene.getObjectByName("MagazineSpare")!);
+      gltf.scene.getObjectByName("MagazineSpare_Surfaces")!.onAfterRender = () => { this.magazinesWarmed = true; };
       const solid = gltf.scene.getObjectByName("AK47_Rig_Surfaces")!;
       const hardware = makeSlateHardware();
       solid.add(hardware);
@@ -474,7 +480,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
         if (surface.name === "Oiled walnut handguard") installWalnut(surface, this.millGrain);
         else installMetal(surface, this.millGrain, relief, surface === hardware.material);
       }
-      this.uniformKit = fitUniform(finish.clothing, this.millGrain);
+      this.uniformKit = fitUniform(finish.clothing, this.millGrain, gltf.scene);
       for (const material of finish.heldSurfaces) this.street.install(material);
       for (const material of finish.clothing) this.street.install(material, false);
       this.buffGlow = createAk47BuffGlow(gltf.scene, this.viewModelCamera, this.glowMap, this.caseMaterial, finish);
@@ -523,15 +529,13 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.ejection!.position.fromArray(mount.ejection);
     this.flashLight.position.x = .12 * FLASH_SIZE * mount.flame;
     this.fireAction!.timeScale = WEAPONS[id].rpm / 600;
-    for (const item of this.cases) {
-      item.mesh.scale.setScalar(VIEWMODEL_SCALE);
-      if (id === "smg") item.mesh.scale.y *= .5;
-      if (id === "m4") item.mesh.scale.set(.88, 1.15, .88).multiplyScalar(VIEWMODEL_SCALE);
-    }
+    this.caseGeometry.dispose();
+    this.caseGeometry = casingGeometry(id);
+    for (const item of this.cases) item.mesh.geometry = this.caseGeometry;
     if (id !== "ak47") {
       const parts = makePrimary(id);
       installContactShade(root, [parts.material]);
-      const relief = receiverRelief([parts.receiver.geometry]);
+      const relief = receiverRelief([parts.receiver.geometry], id);
       this.kitRelief = relief;
       installMetal(parts.material, this.millGrain, relief, true);
       this.street.install(parts.material);
@@ -695,6 +699,8 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
 
   triggerShotFx(event?: Ak47MotionShot, bloodlust = 0): void {
     if (!this.alignment.loaded) return;
+    const reduced = this.reducedMotion && this.reducedMotion.matches;
+    const { flash, brass, smoke: vapor } = SHOT_EFFECTS[this.weapon];
     this.motion.shot(event);
     this.fireAction?.reset().play();
     this.flashAge = 0;
@@ -702,33 +708,51 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.flash.visible = true;
     this.flashVariant = (this.flashVariant + this.rng.int(1, FLASH_VARIANTS)) % FLASH_VARIANTS;
     this.flashCoreMaterial.map = this.flashTextures[this.flashVariant]!;
-    this.flashCoreMaterial.rotation = this.rng.range(-Math.PI, Math.PI);
+    const turn = this.rng.range(-1, 1);
+    this.flashCoreMaterial.rotation = reduced ? turn * Math.PI : flash.angle + flash.spread * turn;
     this.flashPlume.material.map = this.flashTextures[(this.flashVariant + 1) % FLASH_VARIANTS]!;
     this.flashPlume.material.rotation = this.flashCoreMaterial.rotation + 1.4;
+    this.flashPlume.material.color.setHex(reduced ? 0xff9c47 : flash.tint);
     this.flash.scale.setScalar(FLASH_SIZE * MOUNTS[this.weapon].flame);
     this.flashScale = this.rng.range(.34, .44);
     this.flashStrength = this.rng.range(.8, 1);
     this.viewModelCamera.updateMatrixWorld(true);
     const casing = this.cases[this.caseIndex++ % this.cases.length]!;
     this.ejection!.getWorldPosition(casing.mesh.position);
-    // Ejection: right, up and slightly back relative to the view, then world physics.
-    // Open up the fan at higher rates while ejecting one case per actual round.
-    const spray = this.reducedMotion && this.reducedMotion.matches ? 0 : bloodlust;
-    casing.velocity.set(this.rng.range(1.1 - .3 * spray, 1.55 + .45 * spray),
-      this.rng.range(.55 + .2 * spray, .9 + 1.35 * spray), this.rng.range(.05 - .46 * spray, .35))
-      .applyQuaternion(this.viewModelCamera.quaternion);
-    casing.spin.set(this.rng.range(-8, 8), this.rng.range(14, 26), this.rng.range(18, 32)).multiplyScalar(1 + .65 * spray);
+    // Keep the low, unboosted arc in reduced motion. Otherwise leave the
+    // port along the rifle's own axis and tumble around one constant axis.
+    if (reduced) {
+      casing.velocity.set(this.rng.range(1.1, 1.55), this.rng.range(.55, .9), this.rng.range(.05, .35))
+        .applyQuaternion(this.viewModelCamera.quaternion);
+      casing.spin.set(this.rng.range(-8, 8), this.rng.range(14, 26), this.rng.range(18, 32));
+      casing.rate = 0;
+      casing.mesh.quaternion.copy(this.viewModelCamera.quaternion);
+      casing.mesh.rotateZ(Math.PI / 2 + this.rng.range(-.25, .25));
+    } else {
+      casing.velocity.set(brass.right + this.rng.range(-.17 - .3 * bloodlust, .17 + .45 * bloodlust),
+        brass.up + this.rng.range(-.13 + .2 * bloodlust, .13 + 1.35 * bloodlust),
+        brass.back + this.rng.range(-.13 - .46 * bloodlust, .13)).applyQuaternion(this.viewModelCamera.quaternion);
+      casing.spin.set(this.rng.range(.74, 1.12), this.rng.range(-.38, .42), this.rng.range(.25, .80));
+      casing.rate = brass.tumble * casing.spin.length() * (1 + .65 * bloodlust);
+      casing.spin.normalize();
+      this.ejection!.getWorldQuaternion(casing.mesh.quaternion);
+      casing.mesh.rotateZ(-Math.PI / 2 + this.rng.range(-.19, .19));
+    }
     casing.age = 0;
-    casing.mesh.quaternion.copy(this.viewModelCamera.quaternion);
-    casing.mesh.rotateZ(Math.PI / 2 + this.rng.range(-.25, .25));
+    casing.mesh.castShadow = true;
     casing.mesh.visible = true;
     const smoke = this.smoke[this.smokeIndex++ % this.smoke.length]!;
     this.muzzle!.getWorldPosition(smoke.sprite.position);
-    smoke.velocity.set(this.rng.range(-.15, .08), this.rng.range(.15, .32), this.rng.range(-.42, -.2))
-      .applyQuaternion(this.viewModelCamera.quaternion);
+    if (reduced) {
+      smoke.velocity.set(this.rng.range(-.15, .08), this.rng.range(.15, .32), this.rng.range(-.42, -.2))
+        .applyQuaternion(this.viewModelCamera.quaternion);
+    } else {
+      smoke.velocity.set(vapor.forward * this.rng.range(.78, 1.22), vapor.rise * this.rng.range(.74, 1.18),
+        this.rng.range(-vapor.fan, vapor.fan)).applyQuaternion(this.muzzle!.getWorldQuaternion(this.worldQuaternion));
+    }
     smoke.spin = this.rng.range(-1.5, 1.5);
-    smoke.sprite.material.rotation = this.rng.range(-Math.PI, Math.PI);
-    smoke.width = this.rng.range(.13, .21);
+    smoke.sprite.material.rotation = reduced ? this.rng.range(-Math.PI, Math.PI) : this.rng.range(-.92, .16);
+    smoke.width = reduced ? this.rng.range(.13, .21) : vapor.width * this.rng.range(.8, 1.17);
     smoke.age = 0;
   }
 
@@ -761,6 +785,9 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.weaponRoot.position.y -= .075 * this.narrowView;
     this.weaponRoot.rotation.set(pose.pitch, pose.yaw, BASE_ROLL + pose.roll);
     this.advanceReloadClip(dt);
+    if (this.reloadShown && !this.motion.reducedMotion) {
+      loadShoulder(this.weaponRoot, this.weapon, this.clipTimeS, this.emptyReload, this.viewModelCamera.aspect);
+    }
     for (const arm of this.arms) arm.restore();
     // Keep the bolt's first visible pose even when a slow frame spans its entire cycle.
     this.mixer?.update(this.shotPending ? Math.min(dt, 1 / 60) : dt);
@@ -768,50 +795,77 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     for (const arm of this.arms) arm.apply(this.motion.armPose);
     if (!this.shotPending) this.flashAge += dt;
     this.shotPending = false;
-    const life = Math.max(0, 1 - this.flashAge / FLASH_SECONDS);
+    const reduced = this.motion.reducedMotion;
+    const { flash, smoke: vapor } = SHOT_EFFECTS[this.weapon];
+    const life = Math.max(0, 1 - this.flashAge / (reduced ? .06 : flash.seconds));
     this.flash.visible = life > 0;
     const glow = life * life * this.flashStrength;
-    this.flashAmount = glow;
+    this.flashAmount = glow * (reduced ? 1 : flash.spill);
     // The tips peel off as the core expands. Keep the spill in step with
     // the short pulse, then let the independently moving smoke take over.
-    this.flashCore.scale.setScalar(this.flashScale * (.97 + .22 * (1 - life)));
+    const core = this.flashScale * (.97 + .22 * (1 - life));
+    if (reduced) this.flashCore.scale.setScalar(core);
+    else this.flashCore.scale.set(core * flash.width, core * flash.height, core);
     this.flashCoreMaterial.alphaTest = .015 + .12 * (1 - life);
     this.flashCoreMaterial.opacity = (.62 + .38 * this.flashStrength) * life ** 2.7;
-    this.flashPlume.position.x = .08 + .14 * (1 - life);
-    this.flashPlume.scale.setScalar(this.flashScale * (.95 + .42 * (1 - life)));
+    this.flashPlume.position.x = .08 + (reduced ? .14 : flash.travel) * (1 - life);
+    const plume = this.flashScale * (.95 + .42 * (1 - life));
+    if (reduced) this.flashPlume.scale.setScalar(plume);
+    else this.flashPlume.scale.set(plume * flash.height, plume * flash.width, plume);
     this.flashPlume.material.opacity = (.30 + .85 * (1 - life)) * glow;
     this.flashGlow.scale.setScalar(this.flashScale * (1.22 + .49 * (1 - life)));
-    this.flashGlowMaterial.opacity = .21 * glow;
-    // World light keeps its existing intensity. The near field needs a shorter,
-    // quieter fill to keep the fabric and knuckles out of specular clipping.
-    this.flashLight.intensity = (.19 + .09 * this.sunVisibility) * glow;
+    this.flashGlowMaterial.opacity = .21 * this.flashAmount;
+    this.flashLight.intensity = (.19 + .09 * this.sunVisibility) * this.flashAmount;
     this.updateLighting(dt);
     for (const casing of this.cases) {
       if (casing.age >= CASING_LIFE_S) continue;
       casing.age += dt;
-      casing.velocity.y -= dt * GRAVITY_MPS2;
-      casing.mesh.position.addScaledVector(casing.velocity, dt).sub(this.cameraDelta);
-      casing.mesh.rotateX(casing.spin.x * dt);
-      casing.mesh.rotateY(casing.spin.y * dt);
-      casing.mesh.rotateZ(casing.spin.z * dt);
+      if (casing.rate) {
+        stepBrass(casing.mesh.position, casing.velocity, dt);
+        casing.mesh.rotateOnAxis(casing.spin, casing.rate * dt);
+        casing.mesh.castShadow = casing.age <= CASING_CONTACT_S;
+      } else {
+        casing.velocity.y -= dt * 9.81;
+        casing.mesh.position.addScaledVector(casing.velocity, dt);
+        casing.mesh.rotateX(casing.spin.x * dt);
+        casing.mesh.rotateY(casing.spin.y * dt);
+        casing.mesh.rotateZ(casing.spin.z * dt);
+      }
+      casing.mesh.position.sub(this.cameraDelta);
       // Below the eye by a body height it has hit the ground out of view.
       casing.mesh.visible = casing.age < CASING_LIFE_S && casing.mesh.position.y > -1.4;
       if (!casing.mesh.visible) casing.age = CASING_LIFE_S;
     }
+    const smokeLife = reduced ? SMOKE_LIFE_S : vapor.seconds;
     for (const smoke of this.smoke) {
       if (smoke.age >= SMOKE_LIFE_S) continue;
       smoke.age += dt;
-      const t = Math.min(1, smoke.age / SMOKE_LIFE_S);
-      smoke.velocity.multiplyScalar(Math.exp(-dt * 2.5));
-      smoke.velocity.y += dt * .08;
-      smoke.sprite.position.addScaledVector(smoke.velocity, dt).sub(this.cameraDelta);
-      smoke.sprite.visible = smoke.age > .03 && smoke.age < SMOKE_LIFE_S;
+      if (smoke.age >= smokeLife) {
+        smoke.age = SMOKE_LIFE_S;
+        smoke.sprite.visible = false;
+        smoke.sprite.material.opacity = 0;
+        continue;
+      }
+      const t = smoke.age / smokeLife;
+      if (reduced) {
+        smoke.velocity.multiplyScalar(Math.exp(-dt * 2.5));
+        smoke.velocity.y += dt * .08;
+        smoke.sprite.position.addScaledVector(smoke.velocity, dt);
+      } else stepSmoke(smoke.sprite.position, smoke.velocity, vapor.drag, dt);
+      smoke.sprite.position.sub(this.cameraDelta);
+      smoke.sprite.visible = smoke.age > .03;
       const width = .046 + Math.sqrt(t) * smoke.width;
-      smoke.sprite.scale.set(width, width * (1.05 + 1.18 * t), 1);
-      smoke.sprite.material.rotation += smoke.spin * dt * (2.4 - 2.2 * t);
+      // The high-velocity carbine puff stretches along the bore first.
+      // The compact vents a short curl. Both rise as the gas slows.
+      const jet = reduced ? 0 : vapor.forward * (1 - t) ** 2;
+      smoke.sprite.scale.set(width * (1 + .66 * jet), width * (1.05 + 1.18 * t - .67 * jet), 1);
+      const spinPhase = reduced ? t : t - .5 * dt / smokeLife;
+      smoke.sprite.material.rotation += smoke.spin * dt * (2.4 - 2.2 * spinPhase);
       const swell = Math.min(1, (smoke.age - .03) / .055);
-      smoke.sprite.material.opacity = Math.max(0, swell) * (1 - t) ** 1.65 * .43;
-      smoke.sprite.material.color.setScalar(.56 + .44 * this.sunVisibility);
+      smoke.sprite.material.opacity = Math.max(0, swell) * (1 - t) ** 1.65 * (reduced ? .43 : vapor.opacity);
+      const shade = .56 + .44 * this.sunVisibility;
+      const heat = reduced ? 0 : (1 - t) ** 4;
+      smoke.sprite.material.color.setRGB(shade, shade * (1 - .08 * heat), shade * (1 - .2 * heat));
     }
     this.viewModelCamera.updateMatrixWorld(true);
     this.buffGlow?.update();
@@ -912,7 +966,11 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.flash.visible = false;
     this.flashLight.intensity = 0;
     for (const item of this.cases) { item.age = CASING_LIFE_S; item.mesh.visible = false; }
-    for (const item of this.smoke) { item.age = SMOKE_LIFE_S; item.sprite.visible = false; }
+    for (const item of this.smoke) {
+      item.age = SMOKE_LIFE_S;
+      item.sprite.visible = false;
+      item.sprite.material.opacity = 0;
+    }
   }
 
   private disposeModel(): void {
@@ -944,6 +1002,7 @@ class Ak47AnimatedViewModel implements WeaponViewModel {
     this.arms.length = 0;
     this.idleContactMaterials.length = 0;
     this.idleContact.length = 0;
+    this.magazines.length = 0;
     this.model = null;
   }
 

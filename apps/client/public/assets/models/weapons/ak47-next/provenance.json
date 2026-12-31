@@ -1,7 +1,7 @@
 {
   "name": "AK47 Slate two-hand viewmodel",
   "source": "repo://assets/source/ak47/build.py",
-  "sourceMd5": "d8844c46ab42e6482fd91a46d3c24828",
+  "sourceMd5": "12a9e5c8774206be01d316b32915bf87",
   "blendSource": "repo://assets/source/ak47/ak47.blend",
   "blendMd5": "244b38d4a2195573fcbd17fa17f7ae64",
   "maxEmbeddedTextureSize": 2048,
@@ -198,14 +198,18 @@
         "md5": "0452089e151e8c38b724a1e92baf1f8c"
       },
       {
+        "file": "assets/source/ak47/glove_detail.py",
+        "md5": "255f51138b14388588219b873225a933"
+      },
+      {
         "file": "assets/source/ak47/finish_materials.py",
-        "md5": "32aaeab6faad51b4db1339dc8ebd5076"
+        "md5": "1db1b44ad6ed6d565c21ca5067cfacc0"
       }
     ],
-    "construction": "Slate camouflage, fitted webbing cuffs and box stitching use the retained cloth atlases. Two palm joints and three skin correctives shape the thumb base, dorsal arch and wrist. The yoke follows the fabric underneath. The glove cap and suede bridge fit the resting grip together.",
+    "construction": "Two palm joints and three skin correctives shape the thumb base, dorsal arch and wrist. The yoke follows the knit. Export contours the fingers and heel, rolls the elastic between fitted hems and follows the original seams with crowned strips in one mesh per glove. Sleeve topstitch and webbing use the retained cloth atlases.",
     "materials": {
       "contactOcclusionMin": 0.122,
-      "finish": "Charcoal glove with segmented thumb ribs, slate camouflage ripstop, woven cinch and box stitching. Worn blued steel with tapered pressed ribs, smaller seated rivets, inset brass claw marks and lengthwise walnut grain.",
+      "finish": "Charcoal glove with crowned thumb ribs, finger gathers, burnished suede and rolled elastic. Slate ripstop with a woven cinch, sewn tab and two baked topstitch rows. Worn blued steel with tapered pressed ribs, smaller seated rivets, inset brass claw marks and lengthwise walnut grain.",
       "resolution": "2048 cloth atlases, 1664 by 768 trim and fasteners, 2000 by 320 receiver panel with separate colour, roughness, metalness and normal maps. Glove ORM blue stores fore-end contact on the fitted idle pose.",
       "process": "Deterministic in-memory export pass over the retained scene. Right glove ambient contact baked to mesh colours. No external textures."
     }
@@ -262,7 +266,8 @@
         "coverage": 0.466,
         "texelMm": 0.2398
       },
-      "armTriangles": 119843
+      "armTriangles": 99662,
+      "stitchTriangles": 8360
     },
     "construction": "Moulded knuckle bridge and proximal finger guards, flexible segmented relief over each thumb, reinforced suede palm with grip print, arched dorsal panel, fitted cuff and slate ripstop sleeves with a continuous hem and double topstitch",
     "bakes": "Cycles rest-pose surface position, normal, ambient occlusion and guard curvature. The export pass updates the contact mask on the posed support hand and bakes the flexible thumb ribs into the existing maps.",
@@ -361,12 +366,12 @@
       ],
       "usage": "reload-fit defines the two grip poses and their motion. The idle file defines the handguard grip. The remove, insert and reach files document earlier poses."
     },
-    "armTriangles": "119843 for both arms with the guards and sleeve folds (source 634k)"
+    "armTriangles": "99662 for both arms with the guards and sleeve folds (source 634k)"
   },
   "files": [
     {
       "file": "ak47.glb",
-      "md5": "65242e3d1409a2bd63fdb34f053a42c8"
+      "md5": "a2b6400250e4edd33b9638cd5e580113"
     }
   ]
 }

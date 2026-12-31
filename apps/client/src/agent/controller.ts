@@ -4,20 +4,27 @@ import {
 } from "../../../shared/agentRanked";
 import type { PublicAgentObserveState } from "../runtime/bootstrap/runtimeState";
 import { normalizeAgentAction, type AgentAction } from "../runtime/input/AgentAction";
-import { createPilot, type PilotStyle } from "./pilot";
+import { LatencyHistogram } from "../shared/latencyHistogram";
+import { createNavigator, createPilot, type PilotStyle } from "./pilot";
+import { controllerView, type ControllerView } from "./observation";
+import { AgentMoments } from "./moments";
 
-type Sample = { tick: number; observation: PublicAgentObserveState; action: AgentAction };
+type Sample = { tick: number; observation: ControllerView; action?: AgentAction };
 type Decision = {
   baseline: AgentAction; observation: PublicAgentObserveState; at: number; reply?: AgentAction | null;
   lead?: { yaw: number; tilt: number; until: number };
 };
-export type ChooseAction = (obs: PublicAgentObserveState, baseline: AgentAction, timing: { tick: number; minYawDelta: number; maxYawDelta: number }) =>
+export type ChooseAction = (obs: ControllerView, baseline: AgentAction, timing: { tick: number; minYawDelta: number; maxYawDelta: number }) =>
   Promise<AgentAction | null>;
 
 // Spread a 5-tick look input over a short ease-in and ease-out. Adjacent
 // movements overlap, so an uninterrupted pan still travels at constant speed.
 // Remaining fraction of the angle at each 60 Hz simulation boundary.
-const LOOK_REMAINDER = [1, .95, .8, .6, .4, .2, .05, 0] as const;
+const LOOK_REMAINDER = [1, .95, .8, .6, .4, .2, .05, 0, 0, 0] as const;
+// A five-tick triangular blend damps alternating small corrections. Its
+// overlapping velocities sum to one, so continuous travel does not pulse.
+// Fade it out from 10 to 20 degrees so larger turns retain their quick lead.
+const FINE_REMAINDER = [1, .96, .88, .76, .6, .4, .24, .12, .04, 0] as const;
 const LOOK_RADIANS = Math.PI / 1_800_000;
 const DECISION_MS = 42;
 
@@ -43,8 +50,19 @@ export class SearchTurns {
 // allow a late reply to steer a different frame. Default control is local.
 export class AgentController {
   readonly tape: Control[] = [];
+  readonly moments = new AgentMoments();
+  get clockTick() { return this.ticks; }
+  get pursuitArmed() { return !!((this.tape.at(-1)?.[4] ?? 0) & 16); }
   readonly samples: Sample[] = [];
-  readonly metrics = { decisions: 0, peakKillsPer10s: 0, damageTaken: 0, pickups: 0, blockedTicks: 0, limitedTurns: 0 };
+  map: NonNullable<PublicAgentObserveState["navigation"]>["map"];
+  readonly metrics = { decisions: 0, peakKillsPer10s: 0, damageTaken: 0, pickups: 0, blockedTicks: 0, limitedTurns: 0, zonesVisited: 0, huntMisses: 0 };
+  private readonly observationTime = new LatencyHistogram();
+  private readonly decisionTime = new LatencyHistogram();
+  private readonly frameTime = new LatencyHistogram();
+  private lastPresented: number | null = null;
+  private timeouts = 0;
+  private graphicsLosses = 0;
+  private readonly visited = new Set<string>();
   private readonly turns = new AgentTurnBudget();
   private readonly search = new SearchTurns();
   private readonly kills: number[] = [];
@@ -56,11 +74,28 @@ export class AgentController {
   changed = 0;
 
   constructor(style: PilotStyle, private readonly custom?: ChooseAction) {
-    this.pilot = createPilot(style);
+    // A live policy owns combat for the entire life. Falling back after a
+    // missed decision must also release a previously held trigger.
+    this.pilot = custom ? createNavigator(style) : createPilot(style);
   }
 
   get awaitingReply(): boolean {
     return this.pending !== null && this.pending.reply === undefined;
+  }
+
+  // Only exported to the local SDK after a life. Never part of the input
+  // recording, a policy observation, or a score request.
+  performanceSummary() {
+    return {
+      observationP95Ms: this.observationTime.percentile(95), decisionP95Ms: this.decisionTime.percentile(95),
+      decisionTimeouts: this.timeouts, frameIntervals: this.frameTime.count, frameStalls: this.frameTime.stalls,
+      frameP95Ms: this.frameTime.percentile(95), frameP99Ms: this.frameTime.percentile(99), graphicsLosses: this.graphicsLosses,
+    };
+  }
+
+  breakPresentation(graphicsLost = false): void {
+    this.lastPresented = null;
+    if (graphicsLost) this.graphicsLosses++;
   }
 
   // Only a bullet leaving the barrel needs exact visual alignment. Holding
@@ -70,18 +105,27 @@ export class AgentController {
   }
 
   present(camera: PerspectiveCamera, draw: () => void, fraction = 0, nowMs = performance.now()) {
+    if (this.lastPresented !== null && nowMs > this.lastPresented) this.frameTime.record(nowMs - this.lastPresented);
+    this.lastPresented = nowMs;
     let yaw = 0, tilt = 0;
     for (let i = this.tape.length - 1; i >= this.settled; i--) {
       const age = this.ticks - i * AGENT_TICKS;
       if (age >= LOOK_REMAINDER.length - 1) break;
-      const remaining = LOOK_REMAINDER[age]! * (1 - fraction) + LOOK_REMAINDER[age + 1]! * fraction;
       const command = this.tape[i]!;
+      const magnitude = Math.max(Math.abs(command[2]), Math.abs(command[3]));
+      const fine = Math.min(1, Math.max(0, (200_000 - magnitude) / 100_000));
+      const quick = LOOK_REMAINDER[age]! * (1 - fraction) + LOOK_REMAINDER[age + 1]! * fraction;
+      const slow = FINE_REMAINDER[age]! * (1 - fraction) + FINE_REMAINDER[age + 1]! * fraction;
+      const remaining = quick + (slow - quick) * fine;
       yaw += command[2] * remaining;
       tilt += command[3] * remaining;
     }
     const lead = this.pending?.lead;
     if (lead) {
-      const t = Math.max(0, Math.min(1, 1 - (lead.until - nowMs) / DECISION_MS));
+      const phase = Math.max(0, Math.min(1, 1 - (lead.until - nowMs) / DECISION_MS));
+      // Ease the endpoints of a flick even on back-to-back reversals.
+      // A shorter, late-rendered approach never changes the shot deadline.
+      const t = phase * phase * (3 - 2 * phase);
       yaw += (-lead.yaw - yaw) * t;
       tilt += (-lead.tilt - tilt) * t;
     }
@@ -98,7 +142,8 @@ export class AgentController {
     }
   }
 
-  recordKill() {
+  recordKill(hp = 100) {
+    this.moments.kill(this.ticks, hp);
     this.kills.push(this.ticks);
     while (this.kills[0]! <= this.ticks - 10 * 60) this.kills.shift();
     this.metrics.peakKillsPer10s = Math.max(this.metrics.peakKillsPer10s, this.kills.length);
@@ -114,7 +159,10 @@ export class AgentController {
     const tick = this.tape.length;
     let decision = this.pending;
     if (!decision) {
+      const start = performance.now();
       const observation = observe();
+      this.observationTime.record(performance.now() - start);
+      if (!tick) this.map = observation.navigation?.map;
       const baseline = this.pilot.decide(observation, this.turns);
       decision = { baseline, observation, at: performance.now() };
       if (this.custom) {
@@ -122,18 +170,25 @@ export class AgentController {
         this.pending = request;
         const reply = (value: AgentAction | null) => {
           if (this.pending !== request) return;
-          request.reply = performance.now() - request.at < DECISION_MS ? normalizeAgentAction(value) : null;
+          const elapsed = performance.now() - request.at;
+          this.decisionTime.record(elapsed);
+          if (elapsed >= DECISION_MS) this.timeouts++;
+          request.reply = elapsed < DECISION_MS ? normalizeAgentAction(value) : null;
           wake();
         };
         const { minYawDelta, maxYawDelta } = this.turns;
-        void this.custom(observation, baseline, { tick, minYawDelta, maxYawDelta }).then(reply, () => reply(null));
+        void this.custom(controllerView(observation), { ...baseline }, { tick, minYawDelta, maxYawDelta }).then(reply, () => reply(null));
         return false;
       }
     }
     const now = performance.now();
     if (this.pending && decision.reply === undefined && now - decision.at < DECISION_MS) return false;
+    if (this.pending && decision.reply === undefined) {
+      this.decisionTime.record(now - decision.at);
+      this.timeouts++;
+    }
     const { baseline, observation, reply } = decision;
-    const control = packControl(reply ?? baseline);
+    const control = packControl(reply ? { ...baseline, ...reply } : baseline);
     // A controller may turn and shoot in a single decision. Use the unused
     // portion of that same decision window to show the approach. Its deadline
     // is tied to the simulation clock, never reset by a new frame or reply.
@@ -163,10 +218,17 @@ export class AgentController {
     const action = unpackControl(control);
     apply(action);
     this.metrics.decisions++;
+    this.moments.observe(observation.perception.visibleTargets.length > 0, observation.perception.movementBlocked);
+    if (observation.navigation?.zone) {
+      this.visited.add(observation.navigation.zone);
+      this.metrics.zonesVisited = this.visited.size;
+    }
     if (observation.perception.movementBlocked) this.metrics.blockedTicks++;
+    // Uniform sampling only. Neither scene annotations nor starter commands
+    // are a training signal, including on a failed or missing decision.
     if (tick % (AGENT_HZ / 2) === 0) {
       if (this.samples.length === 24) this.samples.shift();
-      this.samples.push({ tick, observation, action });
+      this.samples.push({ tick, observation: controllerView(observation), ...(this.custom ? { action } : {}) });
     }
     this.ticks++;
     return true;

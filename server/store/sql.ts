@@ -52,19 +52,50 @@ export const CREATE_SUBMISSIONS_LOG_INDEX_SQL = `
   ON champion_submissions_log (client_ip_fingerprint, submitted_at);
 `;
 
-export const RATE_LIMIT_CHECK_SQL = `
-  SELECT COUNT(*) AS recent
-  FROM champion_submissions_log
-  WHERE client_ip_fingerprint = $1 AND submitted_at > NOW() - ($2::int * INTERVAL '1 millisecond');
+// Keep only the most recent reservations for the namespaced fingerprint.
+// PostgreSQL rechecks the oldest time under the conflict row lock. Use
+// clock_timestamp() after that wait, never an earlier statement snapshot.
+export const RESERVE_RATE_LIMIT_SQL = `
+  INSERT INTO shared_champion_rate_limits AS b (bucket, attempts)
+  VALUES ($1, ARRAY[clock_timestamp()])
+  ON CONFLICT (bucket) DO UPDATE SET
+    attempts = array_append(b.attempts[greatest(1, cardinality(b.attempts) - $3::integer + 2):], clock_timestamp()),
+    updated_at = clock_timestamp()
+  WHERE cardinality(b.attempts) < $3::integer
+     OR b.attempts[greatest(1, cardinality(b.attempts) - $3::integer + 1)] <=
+        clock_timestamp() - $2::integer * INTERVAL '1 millisecond'
+  RETURNING 1;
 `;
 
-export const RATE_LIMIT_INSERT_SQL = `
-  INSERT INTO champion_submissions_log (client_ip_fingerprint) VALUES ($1);
-`;
-
-export const RATE_LIMIT_CLEANUP_SQL = `
-  DELETE FROM champion_submissions_log
-  WHERE submitted_at < NOW() - INTERVAL '24 hours';
+// Single bounded statement on a sampled successful reservation. Old logs
+// and audit rows are immutable, so cleanup needs no UPDATE grants on them.
+// Skip live locks on the mutable token and rate-limit rows.
+export const RETENTION_SWEEP_SQL = `
+  WITH retired AS (
+    DELETE FROM champion_submissions_log WHERE id IN (
+      SELECT id FROM champion_submissions_log WHERE submitted_at < now() - interval '24 hours'
+      ORDER BY submitted_at LIMIT 2048
+    )
+  ), buckets AS (
+    DELETE FROM shared_champion_rate_limits WHERE bucket IN (
+      SELECT bucket FROM shared_champion_rate_limits WHERE updated_at < now() - interval '24 hours'
+      ORDER BY updated_at LIMIT 2048 FOR UPDATE SKIP LOCKED
+    )
+  ), tokens AS (
+    DELETE FROM shared_champion_run_tokens WHERE run_id IN (
+      SELECT run_id FROM shared_champion_run_tokens WHERE expires_at < now() - interval '7 days'
+      ORDER BY expires_at LIMIT 2048 FOR UPDATE SKIP LOCKED
+    )
+  ), reasons AS (
+    DELETE FROM shared_champion_rejections WHERE (day,event_type,reason) IN (
+      SELECT day,event_type,reason FROM shared_champion_rejections
+      WHERE day < (now() AT TIME ZONE 'UTC')::date - 90 ORDER BY day LIMIT 2048
+    )
+  )
+  DELETE FROM shared_champion_run_audit WHERE id IN (
+    SELECT id FROM shared_champion_run_audit WHERE created_at < now() - interval '30 days'
+    ORDER BY created_at LIMIT 2048
+  );
 `;
 
 export const CREATE_RUN_TOKEN_TABLE_SQL = `
@@ -116,11 +147,6 @@ export const CREATE_RUN_TOKEN_INDEX_SQL = `
     ON shared_champion_run_tokens (board_key, issued_at DESC);
 `;
 
-export const RUN_TOKEN_CLEANUP_SQL = `
-  DELETE FROM shared_champion_run_tokens
-  WHERE expires_at < NOW() - INTERVAL '7 days';
-`;
-
 export const CREATE_AUDIT_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS shared_champion_run_audit (
     id BIGSERIAL PRIMARY KEY,
@@ -149,11 +175,6 @@ export const DROP_LEGACY_AUDIT_COLUMNS_SQL = `
 export const CREATE_AUDIT_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_shared_champion_run_audit_created_at
     ON shared_champion_run_audit (created_at);
-`;
-
-export const AUDIT_CLEANUP_SQL = `
-  DELETE FROM shared_champion_run_audit
-  WHERE created_at < NOW() - INTERVAL '30 days';
 `;
 
 export const CREATE_RUNS_TABLE_SQL = `
@@ -285,6 +306,7 @@ export const UPSERT_CHAMPION_SQL = `
 `;
 
 export const INSERT_RUN_TOKEN_SQL = `
+  WITH issued AS (
   INSERT INTO shared_champion_run_tokens (
     run_id,
     token_hash,
@@ -301,7 +323,16 @@ export const INSERT_RUN_TOKEN_SQL = `
     created_user_agent_fingerprint
   )
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-  RETURNING run_id, player_name, control_mode, map_id, ruleset, balance_season, profile_id, tuning_revision, board_key, issued_at, expires_at, claimed_at;
+  RETURNING run_id, player_name, control_mode, map_id, ruleset, balance_season, profile_id, tuning_revision, board_key, issued_at, expires_at, claimed_at
+  ), audited AS (
+    INSERT INTO shared_champion_run_audit(event_type,outcome,run_id,ip_fingerprint,user_agent_fingerprint,payload)
+    SELECT 'run-start','accepted',run_id,$12,$13,
+      jsonb_build_object('playerName',player_name,'controlMode',control_mode,'mapId',map_id,
+        'profileId',profile_id,'tuningRevision',tuning_revision,'balanceSeason',balance_season,
+        'boardKey',board_key,'ruleset',ruleset,'expiresAt',expires_at)
+    FROM issued
+  )
+  SELECT * FROM issued;
 `;
 
 export const CLAIM_RUN_TOKEN_SQL = `
@@ -317,10 +348,17 @@ export const CLAIM_RUN_TOKEN_SQL = `
 `;
 
 export const SELECT_RUN_TOKEN_SQL = `
-  SELECT run_id, player_name, control_mode, map_id, ruleset, balance_season, profile_id, tuning_revision, board_key, issued_at, expires_at, claimed_at
+  SELECT run_id, player_name, control_mode, map_id, ruleset, balance_season, profile_id, tuning_revision, board_key,
+         issued_at, expires_at, claimed_at, finish_digest, finish_receipt
   FROM shared_champion_run_tokens
   WHERE token_hash = $1
   LIMIT 1;
+`;
+
+export const AGGREGATE_REJECTION_SQL = `
+  INSERT INTO shared_champion_rejections AS r (day, event_type, reason)
+  VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2)
+  ON CONFLICT (day, event_type, reason) DO UPDATE SET total = r.total + 1;
 `;
 
 export const INSERT_AUDIT_EVENT_SQL = `
@@ -334,6 +372,19 @@ export const INSERT_AUDIT_EVENT_SQL = `
     payload
   )
   VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb);
+`;
+
+// A receipt and its audit event always commit with the score transaction.
+// Never store the raw token or checkpoint authenticator.
+export const SAVE_FINISH_RECEIPT_SQL = `
+  WITH sealed AS (
+    UPDATE shared_champion_run_tokens SET finish_digest=$8, finish_receipt=$9::jsonb
+    WHERE run_id=$3 AND token_hash=$10 AND claimed_at IS NOT NULL AND finish_digest IS NULL
+    RETURNING run_id
+  )
+  INSERT INTO shared_champion_run_audit
+    (event_type,outcome,run_id,ip_fingerprint,user_agent_fingerprint,reason,payload)
+    SELECT $1,$2,run_id,$4,$5,$6,$7::jsonb FROM sealed;
 `;
 
 // Ordered to match getRunInsertValues in records.ts. Run history reads the same fields.
@@ -365,23 +416,26 @@ export const RUN_COLUMNS_SQL = `run_id,
     user_agent_fingerprint,
     created_at,
     buff_usage,
-    extra_kills`;
+    extra_kills,
+    headshots_per_wave,
+    score_evidence,
+    review_reason,
+    review_status,
+    reviewed_at`;
 
 const INSERT_RUN = `
   INSERT INTO shared_champion_runs (
     ${RUN_COLUMNS_SQL}
   )
   VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31::jsonb, $32, $33, $34
   )`;
 
 export const INSERT_RUN_SQL = `${INSERT_RUN}
-  RETURNING
-    ${RUN_COLUMNS_SQL};
+  RETURNING run_id;
 `;
 
 export const INSERT_RUN_IF_MISSING_SQL = `${INSERT_RUN}
   ON CONFLICT (run_id) DO NOTHING
-  RETURNING
-    ${RUN_COLUMNS_SQL};
+  RETURNING run_id;
 `;

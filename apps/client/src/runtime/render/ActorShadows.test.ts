@@ -138,13 +138,27 @@ test("boot prepares the actual morph and rigid programs even with every enemy hi
     },
   });
   const subject = Object.create(Renderer.prototype) as Renderer;
-  Object.assign(subject, { renderer: Object.assign(webgl, { info: {} }), aoPass: { actorShadows: pass } });
+  const fullscreenMaterials = [new ShaderMaterial()];
+  let fullscreenCalls = 0;
+  Object.assign(subject, {
+    renderer: Object.assign(webgl, { info: {} }), aoPass: { actorShadows: pass, fullscreenMaterials },
+  });
   const world = root.parent;
   assert.ok(world instanceof Scene);
   const compile = webgl.compileAsync;
-  webgl.compileAsync = async scene => scene === world ? world : compile(scene);
+  webgl.compileAsync = async scene => {
+    if (scene === world) return world;
+    if (scene instanceof Mesh) {
+      assert.equal(scene.material, fullscreenMaterials);
+      assert.equal(renderer.target, previous);
+      fullscreenCalls++;
+      return scene;
+    }
+    return compile(scene);
+  };
   try {
     const preparing = subject.compileSceneAsync(world, new PerspectiveCamera(), null, null, false);
+    assert.equal(fullscreenCalls, 1);
     assert.ok(bound);
     assert.equal(renderer.target, previous);
     await preparing;
@@ -163,5 +177,5 @@ test("boot prepares the actual morph and rigid programs even with every enemy hi
     assert.equal(draws.length, 2);
     assert.ok(pass.uniforms.sunRange.value > 0);
     assert.equal(material.uniforms.strength!.value, 1);
-  } finally { pass.dispose(); }
+  } finally { pass.dispose(); fullscreenMaterials[0]!.dispose(); }
 });

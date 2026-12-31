@@ -8,6 +8,8 @@
   "ignore": ["scripts/sdk/template/**"],
   "workspaces": {
     ".": {
+      // cloudflare:workers is a built-in module provided by workerd.
+      "ignoreDependencies": ["cloudflare"],
       "entry": ["api/**/*.ts", "server/**/*.test.ts", "scripts/**/*.test.{ts,mjs}", "scripts/cloudflare/worker.ts", "apps/shared/*.test.ts"],
       "project": ["api/**/*.ts", "server/**/*.ts", "scripts/**/*.{ts,mjs}", "apps/shared/**/*.ts"]
     },

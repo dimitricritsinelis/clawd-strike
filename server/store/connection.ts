@@ -146,57 +146,53 @@ function hasPgConnectionString(kind: PoolKind): boolean {
   }
 }
 
+function parseConnectionTarget(connectionString: string) {
+  // node-postgres gives URL parameters precedence over the supplied ssl
+  // object, and a host parameter overrides the authority. Validate before
+  // constructing any client. Never include connection details in errors.
+  let url: URL;
+  try { url = new URL(connectionString); }
+  catch { throw new Error("Expected a valid PostgreSQL connection URL."); }
+  const params = url.searchParams;
+  if (!["postgres:", "postgresql:"].includes(url.protocol)
+      || ["host", "sslmode", "ssl"].some(key => params.getAll(key).length > 1)) {
+    throw new Error("Expected an unambiguous PostgreSQL connection URL.");
+  }
+  const host = (params.get("host") || url.hostname).toLowerCase();
+  if (!host) throw new Error("Expected an explicit PostgreSQL target.");
+  const local = host.startsWith("/") || ["localhost", "127.0.0.1", "[::1]", "::1"].includes(host);
+  const mode = params.get("sslmode")?.trim().toLowerCase() ?? null;
+  if (!local) {
+    const ssl = params.get("ssl");
+    if ((mode !== null && !["prefer", "require", "verify-ca", "verify-full"].includes(mode))
+        || (ssl !== null && ssl !== "true" && ssl !== "1")
+        || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
+      throw new Error("Remote PostgreSQL connections require verified TLS.");
+    }
+  }
+  return { url, local, mode };
+}
+
 export function normalizePgConnectionString(connectionString: string): {
   connectionString: string;
   sslModeBefore: string | null;
   sslModeAfter: string | null;
 } {
-  try {
-    const parsedUrl = new URL(connectionString);
-    const sslModeBefore = parsedUrl.searchParams.get("sslmode")?.trim().toLowerCase() ?? null;
-    const isLocalHost = parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1";
-
-    if (isLocalHost || sslModeBefore === null || sslModeBefore === "disable" || sslModeBefore === "verify-full") {
-      return {
-        connectionString,
-        sslModeBefore,
-        sslModeAfter: sslModeBefore,
-      };
-    }
-
-    if (sslModeBefore === "prefer" || sslModeBefore === "require" || sslModeBefore === "verify-ca") {
-      parsedUrl.searchParams.set("sslmode", "verify-full");
-      return {
-        connectionString: parsedUrl.toString(),
-        sslModeBefore,
-        sslModeAfter: "verify-full",
-      };
-    }
-
-    return {
-      connectionString,
-      sslModeBefore,
-      sslModeAfter: sslModeBefore,
-    };
-  } catch {
-    return {
-      connectionString,
-      sslModeBefore: null,
-      sslModeAfter: null,
-    };
+  const { url, local, mode } = parseConnectionTarget(connectionString);
+  if (!local && mode !== null && url.searchParams.get("sslmode") !== "verify-full") {
+    url.searchParams.set("sslmode", "verify-full");
+    return { connectionString: url.toString(), sslModeBefore: mode, sslModeAfter: "verify-full" };
   }
+  return { connectionString, sslModeBefore: mode, sslModeAfter: mode };
 }
 
 export function resolveSslConfig(connectionString: string): PoolConfig["ssl"] {
-  try {
-    const parsedUrl = new URL(connectionString);
-    const sslMode = parsedUrl.searchParams.get("sslmode")?.trim().toLowerCase();
-    const isLocalHost = parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1";
-    if (sslMode === "disable" || isLocalHost) return undefined;
-    return { rejectUnauthorized: true };
-  } catch {
-    return { rejectUnauthorized: true };
+  const { url, local, mode } = parseConnectionTarget(connectionString);
+  if (local) return undefined;
+  if (mode !== null && url.searchParams.get("sslmode") !== "verify-full") {
+    throw new Error("Normalize the remote PostgreSQL URL before opening a verified TLS connection.");
   }
+  return { rejectUnauthorized: true };
 }
 
 const pools: Partial<Record<PoolKind, Pool>> = {};

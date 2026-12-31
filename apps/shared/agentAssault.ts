@@ -1,4 +1,4 @@
-/** Agent pressure advances on either milestone. Points depend on kills alone. */
+/** Agent pressure advances on either milestone. Managed play also rewards kills inside the hunt district. */
 export const ASSAULT_DURATION_S = 120;
 export const ASSAULT_CALL_S = 1.25;
 

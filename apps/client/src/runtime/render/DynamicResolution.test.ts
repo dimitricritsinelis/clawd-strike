@@ -21,6 +21,16 @@ test("hardware that holds 60 fps never leaves full resolution", () => {
   assert.equal(controller.pixelRatio, 2);
 });
 
+test("an opt-in spectator at its intentional 30 Hz cap keeps native detail", () => {
+  const controller = new DynamicResolution({
+    maxPixelRatio: 1, minPixelRatio: .75, targetFrameMs: 1000 / 30,
+    desktop: { ao: true, msaa: true },
+  });
+  assert.deepEqual(run(controller, { now: 0 }, 1000 / 30, 60), []);
+  assert.equal(controller.aoPixelRatio, 1);
+  assert.equal(controller.allowMsaa, true);
+});
+
 test("a GPU-bound frame steps down until it holds, never below the floor", () => {
   const controller = new DynamicResolution({ maxPixelRatio: 2, minPixelRatio: 1.1 });
   const clock = { now: 0 };

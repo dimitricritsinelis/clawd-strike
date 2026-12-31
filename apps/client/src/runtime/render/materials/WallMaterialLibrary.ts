@@ -11,16 +11,50 @@ import {
   parseTextureSet,
 } from "./pbrManifest";
 import {
+  DataTexture,
   MeshStandardMaterial,
   NoColorSpace,
   RepeatWrapping,
+  RGBAFormat,
+  RGFormat,
   SRGBColorSpace,
   Texture,
   TextureLoader,
+  UnsignedByteType,
   Vector2,
 } from "three";
 
 export type WallTextureQuality = "1k" | "2k";
+
+/** Wall kits choose their final metalness after taking a material from the
+ * library. Inspect all static uses before uploading, leaving the cached
+ * original intact for other levels, rebuilds and metallic finishes. */
+export function compactWallMasks(materials: ReadonlySet<MeshStandardMaterial>): void {
+  const uses = new Map<Texture, MeshStandardMaterial[]>();
+  for (const material of materials) {
+    const arm = material.aoMap;
+    if (material.userData.wallAlbedoBoost === undefined || !arm || material.roughnessMap !== arm
+      || material.metalnessMap !== arm || arm.format !== RGBAFormat || arm.type !== UnsignedByteType
+      || arm.colorSpace !== NoColorSpace || arm instanceof DataTexture) continue;
+    const consumers = uses.get(arm) ?? [];
+    consumers.push(material);
+    uses.set(arm, consumers);
+  }
+  if (!uses.size) return;
+  for (const material of materials) {
+    for (const slot in material) {
+      const texture = material[slot as keyof MeshStandardMaterial];
+      if (!(texture instanceof Texture) || !uses.has(texture)) continue;
+      if (slot === "aoMap" || slot === "roughnessMap" || (slot === "metalnessMap" && material.metalness === 0)) continue;
+      uses.delete(texture);
+    }
+  }
+  for (const [arm, consumers] of uses) {
+    const mask = arm.clone();
+    mask.format = RGFormat;
+    for (const material of consumers) material.aoMap = material.roughnessMap = material.metalnessMap = mask;
+  }
+}
 
 export type WallTextureSet = PbrTextureSet;
 
@@ -32,6 +66,7 @@ export type WallTextureResolution = {
 };
 
 export type WallMaterialLoadOptions = {
+  headlessAgent?: boolean;
   materialIds?: ReadonlySet<string>;
   requestObserver?: WallTexturePreloadOptions["requestObserver"];
 };
@@ -208,7 +243,13 @@ export class WallMaterialLibrary {
   private readonly materialsById = new Map<string, WallMaterialEntry>();
   private readonly textureLoader = new TextureLoader();
 
-  private constructor(private readonly baseDirUrl: string, materials: WallMaterialEntry[]) {
+  private readonly pending: Map<string, Promise<Texture>>;
+  private readonly resolved: Map<string, Texture>;
+
+  private constructor(private readonly baseDirUrl: string, materials: WallMaterialEntry[], private readonly headlessAgent = false) {
+    // Empty CPU-scene samplers can never satisfy a later visible session.
+    this.pending = headlessAgent ? new Map() : WallMaterialLibrary.textureCache;
+    this.resolved = headlessAgent ? new Map() : WallMaterialLibrary.resolvedTextureCache;
     for (const material of materials) {
       this.materialIds.push(material.id);
       this.materialsById.set(material.id, material);
@@ -248,7 +289,7 @@ export class WallMaterialLibrary {
       }
     }
     const baseDirUrl = new URL("./", resolvedManifestUrl).toString();
-    return new WallMaterialLibrary(baseDirUrl, materials);
+    return new WallMaterialLibrary(baseDirUrl, materials, options.headlessAgent);
   }
 
   getMaterialIds(): readonly string[] {
@@ -366,6 +407,7 @@ export class WallMaterialLibrary {
   async loadFacadeNormal(materialId: string, embedded: Texture): Promise<Texture> {
     const entry = this.materialsById.get(materialId);
     if (!entry) throw new Error(`Wall material '${materialId}' not found`);
+    if (this.headlessAgent) return embedded;
     const { normal } = resolveWallTextureSetForQuality(entry.textures, "2k").textures;
     const url = this.resolveTextureUrl(normal);
     const texture = !embedded.flipY && sceneAssetUrl(url) !== url
@@ -420,7 +462,7 @@ export class WallMaterialLibrary {
 
   private getResolvedTexture(relativeOrAbsoluteUrl: string): Texture | null {
     const resolvedUrl = this.resolveTextureUrl(relativeOrAbsoluteUrl);
-    return WallMaterialLibrary.resolvedTextureCache.get(resolvedUrl) ?? null;
+    return this.resolved.get(resolvedUrl) ?? null;
   }
 
   private assignMaps(
@@ -441,22 +483,23 @@ export class WallMaterialLibrary {
 
   private loadTexture(url: string, colorSpace: Texture["colorSpace"], aniso = 16): Promise<Texture> {
     const resolvedUrl = this.resolveTextureUrl(url);
-    let promise = WallMaterialLibrary.textureCache.get(resolvedUrl);
+    let promise = this.pending.get(resolvedUrl);
     if (!promise) {
-      promise = loadSurfaceMap(this.textureLoader, resolvedUrl).then((texture) => {
+      const image = this.headlessAgent ? Promise.resolve(new Texture()) : loadSurfaceMap(this.textureLoader, resolvedUrl);
+      promise = image.then((texture) => {
         texture.colorSpace = colorSpace;
         texture.wrapS = RepeatWrapping;
         texture.wrapT = RepeatWrapping;
         texture.anisotropy = aniso;
         texture.needsUpdate = true;
-        WallMaterialLibrary.resolvedTextureCache.set(resolvedUrl, texture);
+        this.resolved.set(resolvedUrl, texture);
         return texture;
       }).catch((error: unknown) => {
-        WallMaterialLibrary.textureCache.delete(resolvedUrl);
-        WallMaterialLibrary.resolvedTextureCache.delete(resolvedUrl);
+        this.pending.delete(resolvedUrl);
+        this.resolved.delete(resolvedUrl);
         throw error;
       });
-      WallMaterialLibrary.textureCache.set(resolvedUrl, promise);
+      this.pending.set(resolvedUrl, promise);
     }
     return promise;
   }

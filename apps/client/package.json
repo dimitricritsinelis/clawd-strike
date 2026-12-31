@@ -13,6 +13,7 @@
     "gen:maps": "node scripts/gen-map-runtime.mjs",
     "gen:maps:check": "node scripts/gen-map-runtime.mjs --check",
     "assets:weapon-light": "node scripts/bakeWeaponLight.mjs",
+    "assets:rifle-magazines": "node --import tsx scripts/bakeRifleMagazines.mjs",
     "assets:uniform-ao": "node --import tsx scripts/bakeUniformOcclusion.mjs",
     "test:e2e:smoke": "node scripts/run-qa.mjs test --grep @smoke",
     "test:e2e": "node scripts/run-qa.mjs test",
@@ -46,8 +47,8 @@
     "ffmpeg-static": "^5.3.0",
     "playwright": "^1.58.2",
     "pngjs": "^7.0.0",
-    "sharp": "^0.34.5",
+    "sharp": "0.35.5",
     "typescript": "^5.7.3",
-    "vite": "^6.0.11"
+    "vite": "6.4.6"
   }
 }

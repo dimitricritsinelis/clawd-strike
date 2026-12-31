@@ -90,6 +90,31 @@ test("one shot has a snappy shoulder kick, a firm muzzle rise, and a small sprin
   assert.ok(followPitch > 1.3 * DEG && followPitch < 1.5 * DEG, `1.3-1.5 degrees follow-up rise: ${followPitch / DEG}`);
 });
 
+test("the stock leads the barrel and fore-end, then unloads at the same rate across frame clocks", () => {
+  const motion = new Ak47Motion(nominal);
+  motion.shot();
+  const peaks = [0, 0, 0], times = [0, 0, 0];
+  for (let ms = 1; ms <= 400; ms++) {
+    motion.update(.001, 0, true, 0, 0);
+    const { z, pitch, y } = motion.armPose;
+    [z, pitch, y].forEach((v, i) => {
+      if (v > peaks[i]!) { peaks[i] = v; times[i] = ms; }
+    });
+  }
+  const [stock, muzzle, hand] = times;
+  assert.ok(stock! >= 22 && stock! < muzzle! && muzzle! + 6 <= hand! && hand! <= 55, times.join(", "));
+  assert.ok(peaks[2]! > .005 && peaks[2]! < .007);
+  assert.ok(Math.abs(motion.armPose.y) < .00005);
+  // Compare the return, before the held-fire layer changes target.
+  const samples = [30, 60, 120, 240].map(fps => {
+    const m = new Ak47Motion(nominal);
+    m.shot();
+    for (let i = 0; i < fps / 10; i++) m.update(1 / fps, 0, true, 0, 0);
+    return m.armPose.y;
+  });
+  for (const y of samples) assert.ok(Math.abs(y - samples[0]!) < 1e-9);
+});
+
 test("shot yaw and roll vary within their caps; roll leans clockwise and yaw follows the view's pattern", () => {
   const motion = new Ak47Motion();
   let clockwise = 0, withPattern = 0;

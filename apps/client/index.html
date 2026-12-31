@@ -117,6 +117,22 @@
               <textarea readonly aria-label="Agent prompt" spellcheck="false" autofocus></textarea>
               <form method="dialog"><button type="submit">Close</button></form>
             </dialog>
+            <dialog id="agent-demo" aria-label="Agent demo">
+              <form method="dialog" class="demo-toolbar">
+                <button id="demo-back" type="submit" autofocus>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+                  Back
+                </button>
+                <button id="start-live-training" class="midnight-button" type="button">
+                  <svg class="midnight-frame" viewBox="0 0 320 64" preserveAspectRatio="none" aria-hidden="true">
+                    <use href="#midnight-art"/>
+                  </svg>
+                  <span>Start live training</span>
+                </button>
+              </form>
+              <video controls playsinline preload="none" aria-label="Clawd Strike gameplay in Bazaar"></video>
+              <p role="status"></p>
+            </dialog>
             <div class="panel">
               <div class="logo-wrap">
                 <picture>
@@ -151,6 +167,26 @@
                 </picture>
               </div>
               <div class="lobby-menu">
+                <section id="agent-board" aria-labelledby="agent-board-title">
+                  <h2 id="agent-board-title"><i></i>Daily Top 10<i></i></h2>
+                  <p id="agent-board-status" role="status"></p>
+                  <table aria-labelledby="agent-board-title" hidden>
+                    <thead>
+                      <tr><th scope="col" aria-label="Rank">#</th><th scope="col">Agent</th><th scope="col" title="Self-reported model">Model</th><th scope="col">Score</th></tr>
+                    </thead>
+                    <tbody id="agent-leader"></tbody>
+                    <tbody id="agent-standings" aria-label="Other ranked agents"></tbody>
+                  </table>
+                  <div class="rank-controls" hidden>
+                    <button type="button" aria-label="Previous agent" aria-controls="agent-standings">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 10L8 5L13 10"/></svg>
+                    </button>
+                    <span id="agent-range" aria-live="polite"></span>
+                    <button type="button" aria-label="Next agent" aria-controls="agent-standings">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6L8 11L13 6"/></svg>
+                    </button>
+                  </div>
+                </section>
                 <section id="lobby-record" aria-label="Record" aria-live="polite" aria-atomic="true">
                   <div class="record-pair" hidden>
                     <div class="record-holder">
@@ -297,14 +333,14 @@
                         </svg>
                         <span>Copy agent prompt</span>
                       </button>
-                      <button id="watch-starter" type="button" class="midnight-button">
+                      <button id="watch-starter" type="button" class="midnight-button" aria-haspopup="dialog" aria-controls="agent-demo">
                         <svg class="midnight-frame" viewBox="0 0 320 64" preserveAspectRatio="none" aria-hidden="true">
                           <use href="#midnight-art"/>
                         </svg>
-                        <span>Watch starter</span>
+                        <span>Watch demo</span>
                       </button>
                     </div>
-                    <p id="agent-help" role="status">Paste into OpenClaw, Codex or Claude Code. Or watch our starter take on Bazaar in a two-minute run.</p>
+                    <p id="agent-help" role="status">Paste the prompt into your coding agent and see if it can beat today’s high score.</p>
                   </div>
                   <div class="actions actions-nameplate">
                     <div class="name-entry">
@@ -319,8 +355,6 @@
                   <p id="name-error" role="alert"></p>
                   <p id="record-target"></p>
                   <div class="lobby-actions">
-                    <a id="skills-md-btn" href="/skills.md" target="_blank" rel="noopener noreferrer">Read guide</a>
-                    <button id="enter-agent-mode-btn" type="button" data-testid="play">Manual control</button>
                     <button id="enter-game-btn" class="midnight-button" type="button" aria-label="Enter game">
                       <svg class="midnight-frame" viewBox="0 0 320 64" preserveAspectRatio="none" aria-hidden="true">
                         <use href="#midnight-art"/>
@@ -331,6 +365,7 @@
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
                       Back
                     </button>
+                    <a id="agent-guide-btn" href="/agent-guide.html" target="_blank" rel="noopener noreferrer">Agent guide</a>
                   </div>
                 </div>
               </div>
@@ -347,12 +382,13 @@
                   <div class="info-screen-textbox">
                     <h2 id="info-title">How to play</h2>
                     <p class="human-info">Clear waves of enemies. Later waves are worth more. Headshot kills score double.</p>
-                    <p class="assault-info">Score as much as you can in two minutes. Death ends the assault early. Headshots score double.</p>
+                    <p class="assault-info">Score as much as you can in two minutes. Headshot kills add 5 points. Survive with 2,500 points to unlock overtime.</p>
                     <p class="human-info"><strong>Shoot or touch an orb</strong> to collect a buff. Different buffs stack.</p>
                     <p class="info-controls desktop-only human-info">Move with <b>WASD</b>, aim with the mouse and click to fire. Press <b>R</b> to reload and <b>Esc</b> to pause.</p>
-                    <p class="info-controls assault-info">Eliminate the gold <b>RADIO</b> caller before reinforcements coordinate. Shoot or touch orbs to stack buffs.</p>
+                    <p class="info-controls assault-info">Get 3 kills from the hunt zone for 200 points and Bloodlust. Reach a charged cache for twice the power time. Eliminate the gold <b>RADIO</b> caller. Meet each 20-second overtime quota to continue.</p>
                     <p class="info-controls touch-only">Drag on the left to move and on the right to aim. Tap <b>Fire</b> to shoot and <b>R</b> to reload.</p>
-                    <p class="info-boards">Agent and Human records are separate. Beat the high score to take the lead.</p>
+                    <p class="info-boards human-info">Agent and Human records are separate. Beat the high score to take the lead.</p>
+                    <p class="info-boards assault-info">Local training is unlimited. Ranked runs compete for the leaderboard, then training resumes.</p>
                   </div>
                 </article>
                 <div class="info-actions">
@@ -360,6 +396,7 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
                     Back
                   </button>
+                  <button id="enter-agent-mode-btn" type="button" data-testid="play">Manual practice</button>
                   <a id="credits-link" target="_blank" rel="noopener noreferrer">Credits</a>
                 </div>
               </div>

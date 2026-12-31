@@ -9,7 +9,7 @@ export type TickIntent = {
   crouch: boolean;
 };
 
-export type AgentAction = Partial<TickIntent>;
+export type AgentAction = Partial<TickIntent> & { pursuit?: boolean };
 
 const AXIS_MIN = -1;
 const AXIS_MAX = 1;
@@ -76,6 +76,9 @@ export function normalizeAgentAction(action: unknown): AgentAction | null {
 
   const crouch = parseOptionalBool(candidate.crouch);
   if (crouch !== undefined) normalized.crouch = crouch;
+
+  const pursuit = parseOptionalBool(candidate.pursuit);
+  if (pursuit !== undefined) normalized.pursuit = pursuit;
 
   return normalized;
 }

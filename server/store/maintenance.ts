@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   PLAYER_NAME_MAX_LENGTH,
 } from "../../apps/shared/playerName.js";
@@ -382,6 +383,7 @@ export async function runSharedChampionSchemaMaintenance(client: QueryableClient
   await client.query(ALTER_RUNS_PROFILE_TABLE_SQL);
   await migrateLegacyHalfPointScoreColumn(client, "shared_champion_runs");
   await client.query(CREATE_RUNS_INDEX_SQL);
+  await client.query(readFileSync(new URL("./human-run-upgrade.sql", import.meta.url), "utf8"));
   await ensureTableConstraint(
     client,
     "shared_champion_runs",
@@ -563,7 +565,9 @@ export async function reconcileSharedChampionStorage(options: {
   connectionString?: string;
 } = {}): Promise<SharedChampionStorageReconcileReport> {
   const env = options.env ?? process.env;
-  const connectionString = options.connectionString ?? resolveSharedChampionReconcileConnectionString(env);
+  const connectionString = options.connectionString
+    ? normalizePgConnectionString(options.connectionString).connectionString
+    : resolveSharedChampionReconcileConnectionString(env);
   const pool = new Pool({
     connectionString,
     max: 1,

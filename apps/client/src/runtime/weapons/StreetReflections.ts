@@ -87,10 +87,24 @@ export class StreetReflections {
 
   install(material: MeshStandardMaterial, reflective = true): void {
     const compile = material.onBeforeCompile;
-    const key = material.customProgramCacheKey() + (reflective ? "-street" : "-canopy");
+    // GLTFLoader binds the same packed texture to up to three slots.
+    // Reuse the filtered roughness sample only for identical UV transforms.
+    const packed = !!material.roughnessMap && material.roughnessMap === material.metalnessMap;
+    const occlusion = packed && material.roughnessMap === material.aoMap;
+    const key = material.customProgramCacheKey() + (reflective ? "-street" : "-canopy")
+      + (occlusion ? "-orm" : packed ? "-rm" : "");
     material.customProgramCacheKey = () => key;
     material.onBeforeCompile = (shader, renderer) => {
       compile.call(material, shader, renderer);
+      if (packed) {
+        // The glove also reads the blue channel for its animated grip shadow.
+        shader.fragmentShader = shader.fragmentShader
+          .replace("#include <metalnessmap_fragment>", ShaderChunk.metalnessmap_fragment)
+          .replaceAll("texture2D( metalnessMap, vMetalnessMapUv )", "texelRoughness");
+        if (occlusion) shader.fragmentShader = shader.fragmentShader
+          .replace("#include <aomap_fragment>", ShaderChunk.aomap_fragment)
+          .replace("texture2D( aoMap, vAoMapUv )", "texelRoughness");
+      }
       shader.uniforms.streetSun = this.shadow;
       shader.uniforms.streetSunSize = { value: this.shadowSize };
       shader.uniforms.streetSunMatrix = { value: this.sunMatrix };
@@ -135,10 +149,19 @@ const STREET = /* glsl */ `
 
 // Only the directional key casts a shadow. Keep a small bounce term under
 // canvas while the direct light follows the actual outline of the awning.
+// A key facing away from the surface contributes zero irradiance. Avoid
+// both shadow kernels there. The muzzle light remains installed to keep
+// the program warm and skips the lighting calculation between shots.
 const SUN = ShaderChunk.lights_fragment_begin.replace(
+  "getDirectionalLightInfo( directionalLight, directLight );", /* glsl */ `
+  getDirectionalLightInfo( directionalLight, directLight );
+  #ifndef USE_CLEARCOAT
+    directLight.visible = dot(geometryNormal, directLight.direction) > 0.;
+  #endif
+  `).replace(
   "directionalLightShadow = directionalLightShadows[ i ];", /* glsl */ `
   directionalLightShadow = directionalLightShadows[ i ];
-  if (streetSunSize.x > 0.) {
+  if (directLight.visible && streetSunSize.x > 0.) {
     directLight.color *= getShadow(streetSun, streetSunSize, .87, -.00008, 1.,
       streetSunMatrix * vec4(geometryPosition, 1.));
-  }`);
+  }`).replaceAll("RE_Direct( directLight,", "if (directLight.visible) RE_Direct( directLight,");

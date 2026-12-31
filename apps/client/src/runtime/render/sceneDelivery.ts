@@ -67,8 +67,8 @@ function loadPackedBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer>
   return transfer;
 }
 
-export async function loadSceneModel(loader: GLTFLoader, original: string) {
-  const packed = sceneAssetUrl(original);
+export async function loadSceneModel(loader: GLTFLoader, original: string, alternate?: string) {
+  const packed = (alternate && packedEntry(sceneAssets, alternate)) || sceneAssetUrl(original);
   if (packed === original || typeof DecompressionStream === "undefined") return loader.loadAsync(original);
   const { manager } = loader;
   const { signal } = manager.abortController;

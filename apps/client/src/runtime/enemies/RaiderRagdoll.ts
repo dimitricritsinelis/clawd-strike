@@ -31,6 +31,10 @@ export class FallGround {
     return origin.y - ((p.x - origin.x) * normal.x + (p.z - origin.z) * normal.z) / normal.y;
   }
 
+  get level(): boolean {
+    return !this.surfaces && this.normal.x === 0 && this.normal.z === 0;
+  }
+
   normalAt(p: Vector3, out: Vector3): Vector3 {
     const n = this.surfaces?.sample(p.x, p.z, this.origin.y)?.normal ?? this.normal;
     return out.set(n.x, n.y, n.z);
@@ -113,6 +117,11 @@ export class Joint {
     this.velocity.multiplyScalar(.96);
     this.velocity.y -= 9.81 * STEP * (1 - support);
     this.p.addScaledVector(this.velocity, STEP).lerp(this.goal, drive);
+  }
+
+  resistSlide(weight: number): void {
+    this.p.x += (this.previous.x - this.p.x) * weight;
+    this.p.z += (this.previous.z - this.p.z) * weight;
   }
 
   finish(ground: FallGround, friction = .56): void {

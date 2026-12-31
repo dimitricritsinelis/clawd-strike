@@ -1,6 +1,8 @@
 import {
   Color,
   DepthTexture,
+  FloatType,
+  NearestFilter,
   NoBlending,
   PerspectiveCamera,
   RedFormat,
@@ -9,7 +11,7 @@ import {
   Vector2,
   type Texture,
   type WebGLRenderer,
-  type WebGLRenderTarget,
+  WebGLRenderTarget,
 } from "three";
 import { ActorShadows, actorShadowGLSL } from "./ActorShadows";
 import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
@@ -45,6 +47,8 @@ export class SceneDepthGtaoPass extends GTAOPass {
   private devicePixelRatio = 1;
   private readonly compositeMaterial: ShaderMaterial;
   private readonly blurMaterial: ShaderMaterial;
+  private nativeDepth: { target: WebGLRenderTarget; material: ShaderMaterial } | null = null;
+  private depthCopyRejected = false;
   private boundDepth: Texture | null = null;
   private readonly previousClearColor = new Color();
 
@@ -176,6 +180,69 @@ export class SceneDepthGtaoPass extends GTAOPass {
     });
   }
 
+  // GTAO samples depth dozens of times per pixel. On some hardware the
+  // resolved depth attachment is much slower to sample than R32F. Copy
+  // every value exactly, once. Keep the original depth for all other passes.
+  prepareNativeDepth(renderer: WebGLRenderer, world: WebGLRenderTarget): void {
+    const { width, height, depthTexture } = world;
+    const pixels = width * height;
+    const eligible = this.devicePixelRatio === 1 && this.aoPixelRatio === 1 && world.samples === 4
+      && pixels > 1920 * 1080 && pixels <= 2560 * 1440
+      && width === this.gtaoRenderTarget.width && height === this.gtaoRenderTarget.height
+      && depthTexture?.minFilter === NearestFilter && depthTexture.magFilter === NearestFilter;
+    if (eligible && this.nativeDepth?.target.width === width && this.nativeDepth.target.height === height) return;
+    this.releaseNativeDepth();
+    if (!eligible || this.depthCopyRejected || !renderer.extensions.has("EXT_color_buffer_float")) return;
+
+    const gl = renderer.getContext();
+    const previous = renderer.getRenderTarget();
+    const target = new WebGLRenderTarget(width, height, {
+      format: RedFormat, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false,
+    });
+    let ready = false;
+    try {
+      renderer.setRenderTarget(target);
+      ready = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    } catch (error) {
+      if (gl.isContextLost()) throw error;
+    } finally {
+      renderer.setRenderTarget(previous);
+      if (!ready) {
+        target.dispose();
+        this.depthCopyRejected = true;
+      }
+    }
+    if (!ready) {
+      console.info("[renderer:depth] R32F unavailable, retaining the original depth path", gl.getError());
+      return;
+    }
+    const material = new ShaderMaterial({
+      uniforms: { sourceDepth: { value: depthTexture } },
+      vertexShader: this.blurMaterial.vertexShader,
+      fragmentShader: /* glsl */ `
+        uniform highp sampler2D sourceDepth;
+        void main() {
+          float depth = texelFetch(sourceDepth, ivec2(gl_FragCoord.xy), 0).x;
+          gl_FragColor = vec4(depth, 0., 0., 1.);
+        }`,
+      blending: NoBlending, depthTest: false, depthWrite: false,
+    });
+    this.nativeDepth = { target, material };
+  }
+
+  private releaseNativeDepth(): void {
+    this.nativeDepth?.target.dispose();
+    this.nativeDepth?.material.dispose();
+    this.nativeDepth = null;
+  }
+
+  /** These full-screen shaders are absent from the world scene graph. */
+  get fullscreenMaterials(): ShaderMaterial[] {
+    const materials = [this.gtaoMaterial, this.blurMaterial, this.compositeMaterial];
+    if (this.nativeDepth) materials.push(this.nativeDepth.material);
+    return materials;
+  }
+
   /** The composer calls setSize on addPass and setPixelRatio. Applying the new
    * ratio to the old world dimensions first would discard an unchanged AO grid. */
   setDevicePixelRatio(dpr: number, resize: "now" | "composer" = "now"): void {
@@ -216,7 +283,17 @@ export class SceneDepthGtaoPass extends GTAOPass {
     gtao.cameraProjectionMatrix!.value.copy(camera.projectionMatrix);
     gtao.cameraProjectionMatrixInverse!.value.copy(camera.projectionMatrixInverse);
     gtao.cameraWorldMatrix!.value.copy(camera.matrixWorld);
-    this.renderFullscreen(renderer, this.gtaoMaterial, this.gtaoRenderTarget, true);
+    if (this.nativeDepth) {
+      const { target, material } = this.nativeDepth;
+      material.uniforms.sourceDepth!.value = depth;
+      this.renderFullscreen(renderer, material, target, false);
+      gtao.tDepth!.value = target.texture;
+    }
+    try {
+      this.renderFullscreen(renderer, this.gtaoMaterial, this.gtaoRenderTarget, true);
+    } finally {
+      gtao.tDepth!.value = depth;
+    }
     const blur = this.blurMaterial.uniforms;
     blur.tDepth!.value = depth;
     blur.cameraNear!.value = camera.near;
@@ -239,6 +316,7 @@ export class SceneDepthGtaoPass extends GTAOPass {
   }
 
   override dispose(): void {
+    this.releaseNativeDepth();
     super.dispose();
     this.actorShadows?.dispose();
     this.compositeMaterial.dispose();

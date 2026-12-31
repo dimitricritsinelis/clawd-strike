@@ -18,8 +18,10 @@ const mobileLimits = { maxDelta: 12, minPsnr: 45 };
 const recipe = digest(JSON.stringify([sharp.versions, sizes, color, data, mobileColor, mobileLossless, mobileLimits]));
 // Albedo carries visible grain. Normal and ARM store independent channels,
 // so they must never share a subsampled chroma plane.
-const avifColor = { quality: 58, chromaSubsampling: "4:2:0", effort: 4 };
-const avifData = { quality: 53, chromaSubsampling: "4:4:4", effort: 4 };
+// Pin the encoder metric. With automatic tuning, libheif changed the
+// error distribution enough to send dozens of maps to much larger fallbacks.
+const avifColor = { quality: 58, chromaSubsampling: "4:2:0", effort: 5, tune: "ssim" };
+const avifData = { quality: 53, chromaSubsampling: "4:4:4", effort: 5, tune: "ssim" };
 const surfaceLimits = {
   albedo: { maxDelta: 48, minPsnr: 36 },
   normal: { maxDelta: 56, minPsnr: 30 },
@@ -29,8 +31,16 @@ const halfLimits = {
   albedo: { maxDelta: 28, minPsnr: 42 },
   data: { maxDelta: 32, minPsnr: 40 },
 };
+// Near the acceptance floor, plaster can lose grain and packed masks can
+// lose edge contrast. Spend some of the saved bytes on a second encoding.
+const detailTargets = {
+  albedo: { minPsnr: 36.2, maxDelta: 44, quality: 68 },
+  arm: { minPsnr: 34.3, maxDelta: 37, quality: 63 },
+};
+const compactBytes = 64 * 1024;
 const imageThreads = 1;
 const surfaceRecipe = digest(JSON.stringify([recipe, avifColor, avifData, surfaceLimits, halfLimits, imageThreads]));
+const detailRecipe = digest(JSON.stringify([surfaceRecipe, detailTargets, compactBytes]));
 
 // Preserve the existing lossless mobile files for QA, older builds and retries.
 export function resizeMobileFacade(source, size) {
@@ -47,19 +57,20 @@ async function smallerMobileColor(lossless) {
   if (result.length >= lossless.length) return null;
   const pixels = bytes => sharp(bytes).raw().toBuffer();
   const [before, after] = await Promise.all([pixels(lossless), pixels(result)]);
-  return passesLimits(before, after, mobileLimits) ? result : null;
+  return measureCandidate(before, after, mobileLimits) ? result : null;
 }
 
-function passesLimits(before, after, { maxDelta, minPsnr }) {
-  if (before.length !== after.length) return false;
-  let squared = 0;
+function measureCandidate(before, after, { maxDelta, minPsnr }) {
+  if (before.length !== after.length) return null;
+  let squared = 0, peak = 0;
   for (let i = 0; i < before.length; i++) {
     const delta = before[i] - after[i];
-    if (Math.abs(delta) > maxDelta) return false;
+    peak = Math.max(peak, Math.abs(delta));
+    if (peak > maxDelta) return null;
     squared += delta * delta;
   }
   const psnr = 10 * Math.log10(255 ** 2 * before.length / squared);
-  return psnr >= minPsnr;
+  return psnr >= minPsnr ? { psnr, peak } : null;
 }
 
 // Unclassified and cutout textures can carry data even under zero alpha.
@@ -92,24 +103,36 @@ async function encode(source, role) {
   const scale = size / Math.max(meta.width, meta.height);
   if (role !== "ui" && size >= 1024 && Math.min(meta.width, meta.height) * scale >= 512) {
     const { data: pixels, info } = await resized(size).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-    const accepts = async (bytes, limits) => {
-      if (bytes.length >= limit) return false;
+    const measure = async (bytes, limits) => {
+      if (bytes.length >= limit) return null;
       const sample = await sharp(bytes).resize(info.width, info.height, { fit: "fill", kernel: "linear" })
         .removeAlpha().raw().toBuffer();
-      return passesLimits(pixels, sample, limits);
+      return measureCandidate(pixels, sample, limits);
     };
     // Only remove the finest mip when bilinear sampling recovers the detail.
     // A stricter color limit preserves fine timber grain at close range.
     const half = await standard(Math.ceil(size / 2));
-    if (await accepts(half, role === "albedo" ? halfLimits.albedo : halfLimits.data)) return half;
-    const full = await resized(size).removeAlpha().avif(role === "albedo" ? avifColor : avifData).toBuffer();
-    if (await accepts(full, surfaceLimits[role])) return full;
+    if (await measure(half, role === "albedo" ? halfLimits.albedo : halfLimits.data)) return half;
+    const settings = role === "albedo" ? avifColor : avifData;
+    const full = await resized(size).removeAlpha().avif(settings).toBuffer();
+    const accepted = await measure(full, surfaceLimits[role]);
+    if (accepted) {
+      const target = detailTargets[role];
+      if (target && (accepted.psnr < target.minPsnr || (full.length <= compactBytes && accepted.peak > target.maxDelta))) {
+        // Tiny masks can afford the full color quality. Keep data at 4:4:4.
+        const quality = full.length <= compactBytes / 2 ? detailTargets.albedo.quality : target.quality;
+        const detail = await resized(size).removeAlpha().avif({ ...settings, quality }).toBuffer();
+        const improved = await measure(detail, surfaceLimits[role]);
+        if (improved && improved.psnr > accepted.psnr) return detail;
+      }
+      return full;
+    }
   }
   return fallback.length < source.length ? fallback : null;
 }
 
 async function cachedImage(cache, source, role, encodeImage) {
-  const version = Object.hasOwn(surfaceLimits, role) ? surfaceRecipe : recipe;
+  const version = Object.hasOwn(detailTargets, role) ? detailRecipe : role === "normal" ? surfaceRecipe : recipe;
   const file = join(cache, version + "-" + role + "-" + digest(source));
   try {
     const cached = await readFile(file);
@@ -125,14 +148,14 @@ async function cachedImage(cache, source, role, encodeImage) {
   return bytes;
 }
 
-function imageRoles(json) {
+function imageRoles(json, materials = json.materials ?? []) {
   const roles = new Map();
   const register = (texture, role) => {
     if (!texture) return;
     const index = json.textures[texture.index].source;
     roles.set(index, roles.has(index) && roles.get(index) !== role ? "lossless" : role);
   };
-  for (const material of json.materials ?? []) {
+  for (const material of materials) {
     const opaque = !material.alphaMode || material.alphaMode === "OPAQUE";
     register(material.pbrMetallicRoughness?.baseColorTexture, opaque ? "albedo" : "lossless");
     register(material.normalTexture, "normal");
@@ -142,9 +165,27 @@ function imageRoles(json) {
   return roles;
 }
 
+// GLTFLoader parses every scene, but skips unattached nodes and materials.
+// Only start photos for the meshes the parser is about to request.
+function activeModelImages(json) {
+  const pending = (json.scenes ?? []).flatMap(scene => scene.nodes ?? []);
+  const visited = new Set(), used = new Set();
+  while (pending.length) {
+    const index = pending.pop();
+    if (visited.has(index)) continue;
+    visited.add(index);
+    const node = json.nodes[index];
+    if (node.children) pending.push(...node.children);
+    for (const primitive of json.meshes?.[node.mesh]?.primitives ?? []) used.add(primitive.material);
+  }
+  const materials = (json.materials ?? []).filter((_, index) => used.has(index));
+  return [...imageRoles(json, materials).keys()].map(index => json.images?.[index]?.uri)
+    .filter(uri => uri?.startsWith("/") && /\.(?:png|jpe?g|webp)$/i.test(uri));
+}
+
 // Source catalogs, QA and installed source assets stay untouched. A small URL
 // table in the hashed game bundle selects immutable derivatives for this build.
-export async function packScene(dir, cache, paths, emit) {
+export async function packScene(dir, cache, paths, emit, onModelImages) {
   const urls = {};
   const emitted = new Set();
   const read = url => readFile(join(dir, url));
@@ -238,10 +279,25 @@ export async function packScene(dir, cache, paths, emit) {
       } else {
         urls[source] = modelUrl(writeGlb(json, bin));
       }
+      // Start the active model's referenced photos alongside its geometry.
+      // Keep the source URLs so mobile and fallback selection stay in the loader.
+      if (onModelImages) {
+        const images = activeModelImages(json);
+        if (images.length) onModelImages(urls[source], images);
+      }
     }
   }
   // Preserve all character and first-person pixels, sockets and animation data.
-  for (const path of paths.characters ?? []) urls[path] = modelUrl(await read(path));
+  for (const path of paths.characters ?? []) {
+    const source = await read(path);
+    urls[path] = modelUrl(source);
+    if (path === paths.headlessCharacter) {
+      // The windowless loader supplies texture slots locally. Keep all
+      // material, animation and mesh data, including both levels of detail.
+      const rig = externalizeGlbImages(source, "headless/");
+      if (rig.changed) urls[path + ".rig"] = modelUrl(rig.glb);
+    }
+  }
 
   await mkdir(cache, { recursive: true });
   const pending = new Set(images.keys());

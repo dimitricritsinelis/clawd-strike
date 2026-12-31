@@ -1,5 +1,5 @@
 import {
-  BufferAttribute, Color, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Vector3, Vector4,
+  BufferAttribute, Color, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Vector3, Vector4,
   type BufferGeometry, type Object3D, type Texture,
 } from "three";
 
@@ -55,9 +55,9 @@ function weaveFolds(geometry: BufferGeometry): void {
 const CONTACTS = [
   // Joint centres can sit a full phalanx away from the surface. Use the
   // exported grip pads on the fingertips, keeping the joints at the web.
-  ["L_thumb02", .038], ["L_thumb03", .033], ["GripContact_thumb", .023],
+  ["L_thumb02", .042], ["L_thumb03", .037], ["GripContact_thumb", .028],
   ["GripContact_f_index", .025], ["GripContact_f_middle", .023],
-  ["GripContact_f_ring", .023], ["GripContact_f_pinky", .021], ["L_f_index01", .039],
+  ["GripContact_f_ring", .023], ["GripContact_f_pinky", .021],
   ["R_thumb03", .031], ["R_f_middle03", .029], ["R_f_ring03", .028],
   ["R_f_pinky03", .026], ["R_f_index02", .023],
 ] as const;
@@ -69,9 +69,21 @@ export function installContactShade(root: Object3D, materials: MeshStandardMater
     return { bone, falloff: 1 / (radius * radius) };
   });
   const centres = bones.map(() => new Vector4());
+  // The near-side contact across the padded finger roots is continuous
+  // even when the fingertips wrap all the way onto the hidden face.
+  const index = root.getObjectByName("L_f_index01")!;
+  const pinky = root.getObjectByName("L_f_pinky01")!;
+  const base = new Vector3(), span = new Vector4();
   const point = new Vector3();
+  let sampledFrame = -1;
   for (const material of materials) {
-    material.onBeforeRender = (_renderer, _scene, camera) => {
+    material.onBeforeRender = (renderer, _scene, camera) => {
+      // All surfaces share the same camera and grip frames for this draw.
+      if (sampledFrame === renderer.info.render.frame) return;
+      sampledFrame = renderer.info.render.frame;
+      base.setFromMatrixPosition(index.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+      point.setFromMatrixPosition(pinky.matrixWorld).applyMatrix4(camera.matrixWorldInverse).sub(base);
+      span.set(point.x, point.y, point.z, 1 / Math.max(1e-8, point.lengthSq()));
       for (let i = 0; i < bones.length; i++) {
         const { bone, falloff } = bones[i]!;
         point.setFromMatrixPosition(bone.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
@@ -81,15 +93,18 @@ export function installContactShade(root: Object3D, materials: MeshStandardMater
     material.customProgramCacheKey = () => "ak47-contact-shade";
     material.onBeforeCompile = shader => {
       shader.uniforms.handContacts = { value: centres };
-      shader.fragmentShader = `uniform vec4 handContacts[${bones.length}];\n` + shader.fragmentShader.replace(
+      shader.uniforms.webBase = { value: base };
+      shader.uniforms.webSpan = { value: span };
+      shader.fragmentShader = `uniform vec4 handContacts[${bones.length}], webSpan; uniform vec3 webBase;\n` + shader.fragmentShader.replace(
         "#include <opaque_fragment>",
-        `float contact = 0.0;
+        `vec3 knuckleOffset = -vViewPosition - webBase;
+        knuckleOffset -= webSpan.xyz * clamp(dot(knuckleOffset, webSpan.xyz) * webSpan.w, 0., 1.);
+        float contact = max(0., 1. - dot(knuckleOffset, knuckleOffset) / (.039 * .039));
         for (int i = 0; i < ${bones.length}; ++i) {
           vec3 delta = handContacts[i].xyz + vViewPosition;
-          float proximity = max(0.0, 1.0 - dot(delta, delta) * handContacts[i].w);
-          contact = max(contact, proximity * proximity);
+          contact = max(contact, 1.0 - dot(delta, delta) * handContacts[i].w);
         }
-        outgoingLight *= 1.0 - 0.83 * contact;
+        outgoingLight *= 1.0 - 0.83 * (contact * contact);
         #include <opaque_fragment>`,
       );
     };
@@ -143,9 +158,9 @@ export function applyFirstPersonFinish(root: Object3D) {
       material.roughness = 1;
       material.normalScale.setScalar(.94);
       heldSurfaces.push(material);
-    } else if (material.name === "Waxed flax stitching" || material.name === "Olive topstitch thread") {
+    } else if (material.name === "Waxed flax stitching") {
       clothing.push(material);
-      material.color.setHex(material.name === "Waxed flax stitching" ? 0x686b6d : 0x58636b);
+      material.color.setHex(0x575a5c);
     }
   }
   installContactShade(root, heldSurfaces);
@@ -177,8 +192,7 @@ const FABRICS: Record<string, readonly [number, number]> = {
   "Navy rolled binding": [0x4c3e2c, 0x151a22],
   "Saddle leather closure": [0x4a452a, 0x262c32],
   "Khaki ripstop sleeve": [0x41442c, 0x25303c],
-  "Olive topstitch thread": [0x827b53, 0x474e53],
-  "Waxed flax stitching": [0x9e7e50, 0x56595a],
+  "Waxed flax stitching": [0x896d48, 0x56595a],
 };
 
 // Cuff and glove share the knit map. Only the cuff occupies this island.
@@ -221,8 +235,51 @@ const CLOSURE = /* glsl */ `
     cloth = mix(cloth, vec3(.26, .094, .022) * (.59 + sqrt(value)), tabMask * bar);
   }`;
 
-export function fitUniform(clothing: MeshStandardMaterial[], grain: Texture) {
+// Inverse contact on the cloth. Measure the skinned vertex against the
+// fitted surfaces in their own frames, in mm. The sleeve, cuff hardware
+// and stitches do not need these calculations.
+const GRIP_SHADE = /* glsl */ `
+  vec3 gun = (viewToGun * mvPosition).xyz * 1000.;
+  vec3 box = (viewToMagazine * mvPosition).xyz * 1000.;
+  bool compactGrip = uniformKit > 1.5;
+  vec3 guard = compactGrip ? vec3(17., 66., 0.) : vec3(142., 63., 0.);
+  vec3 guardSize = compactGrip ? vec3(56., 17., 19.) : vec3(82., 21., 18.);
+  vec3 handguard = max(vec3(0.), abs(gun - guard) - guardSize);
+  vec3 handle = max(vec3(0.), abs(vec3(gun.x + 176. - .35 * gun.y, gun.y + 25., gun.z)) - vec3(18., 45., 15.));
+  vec3 halfSize;
+  if (uniformKit < .5) {
+    float depth = clamp(-box.y, 0., 180.);
+    box.x += 46. - .0026 * depth * depth;
+    box.y += 86.;
+    halfSize = vec3(33., 87., 14.);
+  } else {
+    box.x += compactGrip ? 80. : 30. + .225 * box.y;
+    box.y += compactGrip ? 47. : 39.;
+    halfSize = compactGrip ? vec3(18., 94., 13.) : vec3(27., 86., 13.);
+  }
+  vec3 mag = max(vec3(0.), abs(box) - halfSize);
+  float distanceMm = sqrt(min(dot(handle, handle), dot(mag, mag)));
+  // The exported support glove already has its broad idle occlusion.
+  vGripShade = min(.55 + .45 * smoothstep(0., 17., distanceMm),
+                   .64 + .36 * smoothstep(0., 17., length(handguard)));
+`;
+
+export function fitUniform(clothing: MeshStandardMaterial[], grain: Texture, root: Object3D) {
   const kit = { value: 0 };
+  const rig = root.getObjectByName("AK47_Rig")!;
+  const seated = root.getObjectByName("Magazine")!, spare = root.getObjectByName("MagazineSpare")!;
+  const gun = new Matrix4(), magazine = new Matrix4();
+  let straight: Object3D | undefined;
+  let frame = -1;
+  const update: MeshStandardMaterial["onBeforeRender"] = (renderer, _scene, camera) => {
+    if (frame === renderer.info.render.frame) return;
+    frame = renderer.info.render.frame;
+    gun.copy(rig.matrixWorld).invert().multiply(camera.matrixWorld);
+    if (kit.value && !straight?.parent) straight = rig.children.find(part => part.name === "Box magazine");
+    const part = kit.value ? straight : seated.scale.x > spare.scale.x ? seated : spare;
+    if (part?.visible && part.scale.x > .001) magazine.copy(part.matrixWorld).invert().multiply(camera.matrixWorld);
+    else magazine.makeTranslation(0, 3, 0);
+  };
   for (const material of clothing) {
     const colours = FABRICS[material.name];
     if (!colours) continue;
@@ -231,11 +288,21 @@ export function fitUniform(clothing: MeshStandardMaterial[], grain: Texture) {
     const cuff = material.name.endsWith("Urban Breacher glove");
     const palm = material.name === "Graphite suede reinforcement";
     const closure = material.name === "Saddle leather closure";
+    const touch = palm || cuff || material.name === "Moulded knuckle guard";
+    if (touch) material.onBeforeRender = update;
     const key = material.customProgramCacheKey() + "-" + material.name;
     material.customProgramCacheKey = () => key;
     material.onBeforeCompile = (shader, renderer) => {
       compile.call(material, shader, renderer);
       shader.uniforms.uniformKit = kit;
+      if (touch) {
+        shader.uniforms.viewToGun = { value: gun };
+        shader.uniforms.viewToMagazine = { value: magazine };
+        shader.vertexShader = "uniform mat4 viewToGun, viewToMagazine; uniform float uniformKit; varying float vGripShade;\n" +
+          shader.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\n" + GRIP_SHADE);
+        shader.fragmentShader = "varying float vGripShade;\n" + shader.fragmentShader.replace(
+          "#include <opaque_fragment>", "outgoingLight *= vGripShade;\n#include <opaque_fragment>");
+      }
       shader.uniforms.oliveFabric = { value: new Color(colours[0]) };
       shader.uniforms.graphiteFabric = { value: new Color(colours[1]) };
       if (TEXTILES[material.name] && material.map) {

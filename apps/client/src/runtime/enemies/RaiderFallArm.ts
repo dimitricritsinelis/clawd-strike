@@ -224,6 +224,18 @@ export class RaiderFallArm {
       this.offset.set(.44, sign > 0 && !prone ? (wide ? -.015 : .13) : .225, -sign * .33).applyQuaternion(rotation).add(shoulder);
       wrist.goal.lerp(this.offset, sweep);
     }
+    const sideCatch = motion === "side" && wide && unobstructed && !this.ground.hasSteps;
+    if (sideCatch) {
+      // Reach just outside the loaded knee before the hip comes down.
+      // The elbow opens first, then yields as the sleeve meets the floor.
+      const brace = smoothstep(age, .026, .19) * (1 - smoothstep(t, .373, .487));
+      this.offset.copy(shoulder).addScaledVector(lateral, lane * .138).addScaledVector(direction, .088);
+      this.offset.y -= .234;
+      forearm.goal.lerp(this.offset, brace);
+      this.offset.addScaledVector(lateral, lane * .124).addScaledVector(direction, .101);
+      this.offset.y -= .263;
+      wrist.goal.lerp(this.offset, brace);
+    }
     // When the hand reaches the floor the weight shifts to the elbow.
     // Reduce the reach drive rather than keeping the arm braced.
     const release = (hangingArm ? .69 : reach ? .425 : .51) - yieldArm + .26 * sweep;
@@ -249,6 +261,10 @@ export class RaiderFallArm {
     // The arm pulled out by the fall opens farther. Keep a softer bend on
     // the trailing side, which stopped carrying the rifle separately.
     const loaded = this.ground.hasSteps ? 0 : 1 - smoothstep(this.gap(shoulder, overCover), .06, .135);
+    const resting = !prone && unobstructed && !this.ground.hasSteps
+      ? smoothstep(age, .31, .49) * (1 - smoothstep(this.gap(shoulder), .12, .17))
+        * smoothstep(clearance - wrist.radius, .001, .04) : 0;
+    if (resting) wrist.p.y -= resting * Math.min(.012, (clearance - wrist.radius) * .3);
     const softness = .18 * space * (1 - smoothstep(age, .21, .52));
     const releaseRate = 5 + 8 * smoothstep(this.flex, .18, .8);
     const minFlex = Math.max(MathUtils.lerp(hangingArm || wide ? .38 : .74, .27, loaded) + (outside ? 0 : .33) * sweep + softness, this.flex - releaseRate * STEP);
@@ -262,7 +278,8 @@ export class RaiderFallArm {
     const pad = .05 * this.offset.x - .15 * this.offset.y + sign * .118 * this.offset.z;
     // Heel of the hand, thumb and fingertips have different clearance.
     // Once the falling palm stops turning, let the unloaded wrist settle.
-    const relax = smoothstep(age, overCover || fold ? .23 : .395, overCover || fold ? .56 : .71);
+    const relax = sideCatch ? smoothstep(t, .368, .534)
+      : smoothstep(age, overCover || fold ? .23 : .395, overCover || fold ? .56 : .71);
     const { x, y, z } = this.offset;
     const fingers = sign < 0 ? -.034*x - .221*y - .062*z + .016 : -.195*y + .014*z + .018;
     const thumb = sign < 0 ? .035*x - .16*y + .015*z + .014 : .042*x - .14*y + .052*z + .021;
@@ -273,8 +290,10 @@ export class RaiderFallArm {
     const palm = Math.max(.045, (1 - .56 * heel) * Math.max(pad * .77, fingers, thumb));
     wrist.radius = MathUtils.lerp(Math.max(.112 + .062 * smoothstep(elbowDrop, .65, .99),
       Math.min(.197, pad + .007)), Math.min(.215, palm), relax);
-    // The long support glove can land fingertips first, before the wrist relaxes.
+    // On a side catch either glove can land fingertips first. The
+    // trigger fingers are still curling back as the palm rolls down.
     if (sign < 0 && !overCover) wrist.radius = Math.max(wrist.radius, Math.min(.235, fingers));
+    else if (sideCatch) wrist.radius = Math.max(wrist.radius, fingers - .016);
     // Under a loaded shoulder the sleeve flattens. Slide the hand out
     // along the floor instead of lifting the trunk on a trapped elbow.
     forearm.radius = .106 - .022 * loaded;
@@ -297,6 +316,9 @@ export class RaiderFallArm {
     // The left arm releases first. Its current pose guides the trailing hand.
     const other = sign > 0 && body.arms.length === 2 ? body.arms[0] : undefined;
     for (let i = 0; i < 4; i++) {
+      // Let the wrist drop under gravity without pushing the settled
+      // elbow sideways. The final two-link solve still enforces reach.
+      if (i === 3 && resting && t > .84) wrist.resistSlide(smoothstep(t, .84, 1.14));
       this.offset.subVectors(forearm.p, shoulder);
       const across = this.offset.dot(this.axis);
       const limit = -(.52 + .40 * roll) * a;
@@ -304,7 +326,7 @@ export class RaiderFallArm {
       link(shoulder, forearm.p, a);
       link(forearm.p, wrist.p, b, .40);
       link(shoulder, wrist.p, clamp(wrist.p.distanceTo(shoulder), minReach, maxReach));
-      this.articulate(i === 3, age, grounded);
+      this.articulate(i === 3, age, grounded, resting);
       if (i < 3) {
         this.clear(forearm.p, body.chest, body.head, .221, contactWeight);
         this.clearBody(0, hangingArm ? .19 : sign < 0 ? .137 : .113 + .027 * seated, contactWeight);
@@ -432,7 +454,7 @@ export class RaiderFallArm {
 
   /** Carry the last bend plane through extension. Solve the two bones
    * together, allowing the elbow to swivel but never bend backward. */
-  private articulate(commit: boolean, age: number, grounded: number): void {
+  private articulate(commit: boolean, age: number, grounded: number, resting: number): void {
     const { shoulder, forearm, wrist, ray, pole, plane, swing, offset, target } = this;
     const a = this.upperLength, b = this.lowerLength;
     ray.subVectors(wrist.p, shoulder);
@@ -454,10 +476,17 @@ export class RaiderFallArm {
     const range = 1.88 - .38 * smoothstep(this.flex, .86, 2.4);
     // When the shoulder is down, let the elbow swivel toward the floor
     // instead of supporting an upright forearm on the tip of the elbow.
-    const flat = Math.atan2(offset.y * Math.sign(target.y), Math.abs(target.y));
     const free = 1 - .76 * smoothstep(Math.abs(twist), range - .48, range);
-    const swivel = MathUtils.lerp(turn, clamp(twist + turn * free, -range, range) - twist, correction)
-      + clamp(flat - twist, -1, 1) * grounded * .075;
+    let swivel = MathUtils.lerp(turn, clamp(twist + turn * free, -range, range) - twist, correction);
+    if (grounded) {
+      // The sleeve is thicker than the glove. Roll the bend plane a
+      // little past horizontal so both can rest, instead of levering
+      // the wrist up as the elbow compresses beneath the shoulder.
+      const flat = Math.atan2(offset.y * Math.sign(target.y), Math.abs(target.y));
+      const angle = clamp(flat - .24 * Math.sign(target.y), -range, range);
+      swivel += clamp(flat - twist, -1, 1) * grounded * .075;
+      swivel = MathUtils.lerp(swivel, clamp(angle - twist, -1, 1) * .15, resting);
+    }
     const limit = 11 * STEP * (1 - smoothstep(age, .65, .96));
     pole.applyAxisAngle(ray, clamp(swivel, -limit, limit));
     const along = (a*a - b*b + d*d) / (2*d);
@@ -480,9 +509,12 @@ export class RaiderFallArm {
   // elbow or wrist angles, or feeding a render correction into the next tick.
   settlePalm(lift: number): void {
     const { wrist, forearm, shoulder, offset, axis } = this;
-    const contact = 1 - smoothstep(this.gap(wrist.p) - wrist.radius, .004, .03);
-    const free = smoothstep(this.gap(shoulder), .15, .28);
-    if (!contact || !free) return;
+    const socket = this.gap(shoulder);
+    const free = smoothstep(socket, .15, .28);
+    const clearance = this.gap(wrist.p) - wrist.radius;
+    const contact = free * (1 - smoothstep(clearance, .004, .03));
+    const flat = smoothstep(socket, .05, .095) * (1 - free) * (1 - smoothstep(clearance, .033, .08));
+    if (!contact && !flat) return;
     offset.subVectors(wrist.p, shoulder);
     axis.crossVectors(UP, offset);
     const lever = axis.length();
@@ -491,8 +523,12 @@ export class RaiderFallArm {
     const { x, y, z } = this.ground.normalAt(wrist.p, this.target).applyQuaternion(this.rotation);
     const knuckles = this.sign < 0 ? .057*x - .15*y - .095*z : .053*x - .14*y - .042*z + .012;
     const room = this.gap(wrist.p) - Math.max(wrist.radius, knuckles);
-    const drop = lift + Math.min(0, room, this.gap(forearm.p) - forearm.radius);
-    const angle = clamp(drop / (lever + .115), 0, .20) * free * contact;
+    const elbow = this.gap(forearm.p) - forearm.radius;
+    // Even a compressed sleeve is clear once the thigh lifts the skin.
+    // Share that correction with the glove until the elbow bears weight.
+    const drop = contact * (lift + Math.min(0, room, elbow))
+      + flat * Math.min(lift + room, 1.45 * (lift + elbow), 1.6 * lift);
+    const angle = clamp(drop / (lever + .115), 0, .20);
     const upper = this.hand.parent!.parent!;
     upper.parent!.getWorldQuaternion(this.rotation).invert();
     this.swing.setFromAxisAngle(axis.normalize(), angle);

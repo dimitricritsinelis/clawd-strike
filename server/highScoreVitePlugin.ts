@@ -9,12 +9,14 @@ import {
 } from "./highScoreAdminApi";
 import { handleSharedChampionRequest } from "./highScoreApi";
 import {
+  handleSharedChampionRunCheckpointRequest, MAX_CHECKPOINT_BODY_BYTES, MAX_START_BODY_BYTES, MAX_RUN_BODY_BYTES,
   handleSharedChampionRunFinishRequest,
   handleSharedChampionRunStartRequest,
 } from "./highScoreRunApi";
 import { createInMemorySharedChampionStore } from "./highScoreStoreImpl";
 
-import { handleAgentRequest, AGENT_MAX_BYTES } from "./agent/api";
+import { handleAgentCourse, handleAgentRequest, AGENT_MAX_BYTES } from "./agent/api";
+import { AGENT_COURSE_ENDPOINT } from "../apps/shared/agentRanked";
 import { createMemoryAgentStore } from "./agent/store";
 
 const ranked = createMemoryAgentStore();
@@ -26,9 +28,11 @@ type SharedChampionRouteHandler = (
 ) => Promise<Response>;
 
 const routeHandlers = new Map<string, SharedChampionRouteHandler>([
+  [AGENT_COURSE_ENDPOINT, async request => handleAgentCourse(request)],
   ["/api/agent", request => handleAgentRequest(request, ranked)],
   ["/api/high-score", handleSharedChampionRequest],
   ["/api/run/start", handleSharedChampionRunStartRequest],
+  ["/api/run/checkpoint", handleSharedChampionRunCheckpointRequest],
   ["/api/run/finish", handleSharedChampionRunFinishRequest],
   ["/api/admin/stats/overview", handleSharedChampionStatsOverviewRequest],
   ["/api/admin/stats/runs", handleSharedChampionStatsRunsRequest],
@@ -42,7 +46,9 @@ async function readRequestBody(request: IncomingMessage): Promise<string | undef
   }
 
   const chunks: Buffer[] = [];
-  const limit = request.url?.split("?")[0] === "/api/agent" ? AGENT_MAX_BYTES : 256 * 1024;
+  const path = request.url?.split("?")[0];
+  const limit = path === "/api/agent" ? AGENT_MAX_BYTES : path === "/api/run/checkpoint" ? MAX_CHECKPOINT_BODY_BYTES
+    : path === "/api/run/start" ? MAX_START_BODY_BYTES : MAX_RUN_BODY_BYTES;
   let size = 0;
   for await (const chunk of request) {
     size += Buffer.byteLength(chunk);
@@ -94,7 +100,7 @@ export function createSharedChampionDevPlugin(): Plugin {
       const pathname = request.url ? new URL(request.url, "http://127.0.0.1").pathname : "";
 
       const handler = routeHandlers.get(pathname);
-      if (!handler || (preview && pathname !== "/api/agent")) {
+      if (!handler || (preview && pathname !== "/api/agent" && pathname !== AGENT_COURSE_ENDPOINT)) {
         next();
         return;
       }
