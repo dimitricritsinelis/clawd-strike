@@ -8,8 +8,16 @@ async function observe(page: Page): Promise<ControllerView> {
 }
 
 async function ready(page: Page) {
-  await page.waitForFunction(() => JSON.parse(window.agent_observe?.() ?? "null")?.runtimeReady,
-    undefined, { polling: 100, timeout: 110_000 });
+  // The pilot keeps moving during Playwright round trips. Keep the first
+  // ready observation so spawn assertions refer to the launch itself.
+  const first = await page.waitForFunction(() => {
+    const state: ControllerView | null = JSON.parse(window.agent_observe?.() ?? "null");
+    return state?.runtimeReady ? state : null;
+  }, undefined, { polling: 100, timeout: 110_000 });
+  const state = await first.jsonValue();
+  await first.dispose();
+  if (!state) throw new Error("Missing ready observation");
+  return state;
 }
 
 test("an expensive first draw cannot make an immediate SDK shot time out", async ({ page }) => {
@@ -131,7 +139,8 @@ test("windowless SDK training keeps the unlabelled view and firing clock without
 
 test("@smoke a personalized browser-only link launches the ordinary first-person FPS with a narrow control surface", async ({ page }) => {
   await page.goto("/?autostart=agent&pilot=1&name=Arc7&precision=.85&ranked=1", { waitUntil: "domcontentloaded" });
-  await ready(page);
+  const state = await ready(page);
+  await expect(page.getByTestId("agent-hunt")).toContainText(/Caravan Court|Covered Dyers Souk/);
   const caption = page.getByTestId("agent-progress");
   await expect(page.getByTestId("game-canvas")).toBeVisible();
   await expect(caption).toContainText("Steady fire");
@@ -142,7 +151,6 @@ test("@smoke a personalized browser-only link launches the ordinary first-person
   await expect(page.getByTestId("agent-world")).toBeVisible();
   await expect(page.getByTestId("agent-pace")).toHaveText("–");
   await expect(page.getByRole("button", { name: "Agent sound" })).toHaveAttribute("aria-pressed", "false");
-  const state = await observe(page);
   expect(state.profile).toEqual(AGENT_PROFILE);
   expect(state.kit).toMatchObject({ weapon: "ak47", squad: "raiders" });
   expect(state.assault?.remainingS).toBeLessThanOrEqual(120);
@@ -153,7 +161,6 @@ test("@smoke a personalized browser-only link launches the ordinary first-person
   expect(new Set(state.perception.view.join("")).size).toBeGreaterThan(2);
   expect(JSON.stringify(state)).not.toMatch(/yawOffsetDeg|pitchOffsetDeg|hitY|headOnly|visibleTargets|visibleOrbs|pitchDeg|verticalFovDeg/);
   expect(state.navigation?.exits.some(e => e.to === "FOUNTAIN_COURT")).toBe(true);
-  await expect(page.getByTestId("agent-hunt")).toContainText(/Caravan Court|Covered Dyers Souk/);
   expect(state.perception.nearWall).toEqual({ left: expect.any(Boolean), front: expect.any(Boolean), right: expect.any(Boolean) });
   expect(Object.keys(state.perception).sort()).toEqual(["movementBlocked", "nearWall", "view"]);
   expect(await page.evaluate(() => [
