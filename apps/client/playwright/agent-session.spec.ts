@@ -8,16 +8,8 @@ async function observe(page: Page): Promise<ControllerView> {
 }
 
 async function ready(page: Page) {
-  // The pilot keeps moving during Playwright round trips. Keep the first
-  // ready observation so spawn assertions refer to the launch itself.
-  const first = await page.waitForFunction(() => {
-    const state: ControllerView | null = JSON.parse(window.agent_observe?.() ?? "null");
-    return state?.runtimeReady ? state : null;
-  }, undefined, { polling: 100, timeout: 110_000 });
-  const state = await first.jsonValue();
-  await first.dispose();
-  if (!state) throw new Error("Missing ready observation");
-  return state;
+  await page.waitForFunction(() => JSON.parse(window.agent_observe?.() ?? "null")?.runtimeReady,
+    undefined, { polling: 100, timeout: 110_000 });
 }
 
 test("an expensive first draw cannot make an immediate SDK shot time out", async ({ page }) => {
@@ -138,8 +130,22 @@ test("windowless SDK training keeps the unlabelled view and firing clock without
 });
 
 test("@smoke a personalized browser-only link launches the ordinary first-person FPS with a narrow control surface", async ({ page }) => {
+  // On software GL the first paint can block polling for several seconds.
+  // Observe activation in the same task, before the pilot's first frame or timer.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const root = document.getElementById("runtime-root");
+      if (!root || root.inert || !window.agent_observe) return;
+      observer.disconnect();
+      Object.assign(window, { launchObservation: window.agent_observe() });
+    });
+    observer.observe(document, { subtree: true, attributeFilter: ["inert"] });
+  });
   await page.goto("/?autostart=agent&pilot=1&name=Arc7&precision=.85&ranked=1", { waitUntil: "domcontentloaded" });
-  const state = await ready(page);
+  await ready(page);
+  const state: ControllerView = await page.evaluate(() =>
+    JSON.parse((window as typeof window & { launchObservation: string }).launchObservation));
+  expect(state.runtimeReady).toBe(true);
   await expect(page.getByTestId("agent-hunt")).toContainText(/Caravan Court|Covered Dyers Souk/);
   const caption = page.getByTestId("agent-progress");
   await expect(page.getByTestId("game-canvas")).toBeVisible();
@@ -153,7 +159,7 @@ test("@smoke a personalized browser-only link launches the ordinary first-person
   await expect(page.getByRole("button", { name: "Agent sound" })).toHaveAttribute("aria-pressed", "false");
   expect(state.profile).toEqual(AGENT_PROFILE);
   expect(state.kit).toMatchObject({ weapon: "ak47", squad: "raiders" });
-  expect(state.assault?.remainingS).toBeLessThanOrEqual(120);
+  expect(state.assault?.remainingS).toBe(120);
   expect(state.assault).toMatchObject({ overtime: 0, overtimeTarget: 2500, hunt: { goal: 3, reward: 200 } });
   expect(state.navigation?.zone).toBe("SPICE_STREET");
   expect(state.perception.view).toHaveLength(45);
@@ -174,12 +180,16 @@ test("@smoke a personalized browser-only link launches the ordinary first-person
   expect(await page.evaluate(() => !document.cookie.includes("clawd-agent"))).toBe(true);
   // The spectator starts muted. Hearing still works, with no source, range,
   // aim point or actor identifier attached to the transient sector.
-  await expect.poll(async () => {
-    const feedback = (await observe(page)).feedback;
-    return feedback?.recentEvents?.some(event => event.type === "footstep" || event.type === "gunshot");
-  }, { timeout: 20_000 }).toBe(true);
-  const sounds = (await observe(page)).feedback?.recentEvents?.filter(event =>
+  // Validate the same transient events that satisfied the poll.
+  const readSounds = async () => (await observe(page)).feedback?.recentEvents?.filter(event =>
     event.type === "footstep" || event.type === "gunshot") ?? [];
+  let sounds = await readSounds();
+  if (!sounds.length) {
+    await expect.poll(async () => {
+      sounds = await readSounds();
+      return sounds.length;
+    }, { timeout: 20_000 }).toBeGreaterThan(0);
+  }
   expect(sounds.length).toBeGreaterThan(0);
   for (const sound of sounds) {
     expect(Object.keys(sound).sort()).toEqual(["direction", "id", "type"]);
